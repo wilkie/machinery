@@ -375,8 +375,11 @@ impl<'a> Gen<'a> {
                 let body = self.block_stmts(&cx, &f.body)?;
                 let _ = write!(
                     st,
-                    "    /// `fn {}` of the model.\n    pub fn fn_{fname}<P: {name}Ports>(&mut self, ctx: &mut P{ps}){ret} {{\n{body}{tail}    }}\n",
-                    f.name
+                    "    /// `fn {}` of the model.\n{}    pub fn fn_{fname}<P: {name}Ports>(&mut self, ctx: &mut P{ps}){ret} {{\n{body}{tail}    }}\n",
+                    f.name,
+                    // (One that starts transactions: inlined into its
+                    // callers, so a flattened access is one function.)
+                    if f.starts_transaction { "    #[inline]\n" } else { "" }
                 );
             }
             if rec_copy {
@@ -458,9 +461,17 @@ impl<'a> Gen<'a> {
                 ref t if opt => (format!(" -> Option<{}>", self.rty(t)?), "        #[allow(unreachable_code)]\n        { unreachable!(\"handler fell off its end\") }\n"),
                 ref t => (format!(" -> {}", self.rty(t)?), "        #[allow(unreachable_code)]\n        { unreachable!(\"handler fell off its end\") }\n"),
             };
+            // (A transaction's or a space access's handler that starts
+            // transactions itself, a bridge's: inlined, as above.)
+            let starts = matches!(h.kind, HandlerKind::Transaction { .. } | HandlerKind::SpaceRead { .. } | HandlerKind::SpaceWrite { .. }) && {
+                let mut e = Effects::default();
+                self.effects(model, &h.body, None, &mut e, &mut Vec::new());
+                e.bus
+            };
+            let inl = if starts { "    #[inline]\n" } else { "" };
             let _ = write!(
                 st,
-                "    pub fn {mname}<P: {name}Ports>(&mut self, ctx: &mut P{ps}){ret} {{\n{body}{tail}    }}\n"
+                "{inl}    pub fn {mname}<P: {name}Ports>(&mut self, ctx: &mut P{ps}){ret} {{\n{body}{tail}    }}\n"
             );
         }
         st.push_str("}\n");
@@ -950,6 +961,12 @@ impl<'a> Gen<'a> {
             /// Proved: (the bridge's handler: port, transaction), the space,
             /// and the address interval.
             sel: Vec<(u32, DefId, Option<i128>, i128, i128)>,
+            /// The devices it holds (besides the signals and marks).
+            devs: Vec<usize>,
+            /// The processor's: the bridge's variant it calls the bridge
+            /// with (by index), when the processor's own access is proved
+            /// to reach it (`cpu_sel`).
+            inner: Option<usize>,
         }
         let overlap = |a: &hir::AddressRange, b: &hir::AddressRange| -> bool {
             (a.space.is_none() || b.space.is_none() || a.space == b.space) && a.lo <= b.hi && b.lo <= a.hi
@@ -1053,11 +1070,128 @@ impl<'a> Gen<'a> {
                             bus: bi,
                             slave: (*si, *sp),
                             sel,
+                            devs: vec![*si as usize],
+                            inner: None,
                         });
                     }
                 }
             }
         }
+
+        // Flattening at the processor: its own context again for each such
+        // variant of a bridge on the bus it masters, holding the bridge and
+        // the device, its decode the bridge alone, which it calls with the
+        // variant: the board uses it for a space access whose handler the
+        // generator proved (as above) makes only transactions the bridge
+        // takes (no other device's range) and the variant was proved for,
+        // while the masters the bridge would catch up first are not due.
+        // (bits, write, space, the address interval, the variant, the guard)
+        let mut cpu_sel: Vec<(DefId, u32, bool, i128, i128, usize, String)> = Vec::new();
+        let mut cpu_flat: Vec<FlatV> = Vec::new();
+        if std::env::var_os("MACHINE_GEN_NOFLAT").is_none() {
+            let cpu_model = insts[proc_idx].model;
+            for (bi, b) in sys.buses.iter().enumerate() {
+                let Some(&(_, pm)) = b.masters.iter().find(|(m, _)| *m as usize == proc_idx) else { continue };
+                if !has_txns[bi] {
+                    continue;
+                }
+                let info = self.bus(b.bus)?;
+                for ((si, sp), branges) in &b.slaves {
+                    let si_ = *si as usize;
+                    if si_ == proc_idx || flat[si_].is_empty() {
+                        continue;
+                    }
+                    let others: Vec<&hir::AddressRange> = b.slaves.iter().filter(|((s, _), _)| *s != *si).flat_map(|(_, r)| r.iter()).collect();
+                    // The masters the bridge's arm catches up first: when
+                    // each is not due (scheduled), nothing is.
+                    let mut guard = String::new();
+                    let mut ok = true;
+                    for &m in &reach[si_] {
+                        if m != proc_idx && full(m) && ticking(m) && reach[proc_idx].contains(&m) && !catch_in(m, proc_idx).is_empty() {
+                            let mn = ident(&insts[m].name);
+                            for t in ticks.iter().filter(|t| t.0 == m) {
+                                if !scheduled.contains(&(m, t.1)) {
+                                    ok = false;
+                                }
+                                let _ = write!(guard, " && self.sig.now < self.marks.due_{mn}_{}", method_tick(insts[m].comp, t.1));
+                            }
+                        }
+                    }
+                    if !ok {
+                        continue;
+                    }
+                    for (k, v) in flat[si_].iter().enumerate() {
+                        let mut sel = Vec::new();
+                        for h in &cpu_model.handlers {
+                            let (space, bits, write) = match h.kind {
+                                HandlerKind::SpaceRead { space, bits } => (space, bits, false),
+                                HandlerKind::SpaceWrite { space, bits } => (space, bits, true),
+                                _ => continue,
+                            };
+                            // (The device's own ranges first, then those the
+                            // variant was proved for.)
+                            let own = sys.buses[v.bus].slaves.iter().find(|(x, _)| *x == v.slave).map(|(_, r)| r.clone()).unwrap_or_default();
+                            let mut cands: Vec<(i128, i128)> = own.iter().map(|r| (r.lo as i128, r.hi as i128)).collect();
+                            cands.extend(v.sel.iter().map(|x| (x.3, x.4)));
+                            cands.sort();
+                            cands.dedup();
+                            let mut proved: Vec<(i128, i128)> = Vec::new();
+                            for (lo, hi) in cands {
+                                if proved.iter().any(|p| p.0 <= lo && hi <= p.1) {
+                                    continue;
+                                }
+                                for shrink in [0i128, 1, 3, 7] {
+                                    if hi - shrink < lo {
+                                        break;
+                                    }
+                                    let Some(calls) = self.flat_calls(cpu_model, h, &[(0, (lo, hi - shrink))]) else { break };
+                                    let good = !calls.is_empty() && calls.iter().all(|(port, td, args)| {
+                                        if *port != pm {
+                                            return false;
+                                        }
+                                        let Some(t) = info.transactions.iter().find(|t| t.def == *td) else { return false };
+                                        let at = |n: &str| t.params.iter().position(|(x, _)| x == n);
+                                        let Some(ak) = at("addr") else { return false };
+                                        let Some(Some((a0, a1))) = args.get(ak) else { return false };
+                                        let sv = match at("space") {
+                                            Some(sk) => match args.get(sk) {
+                                                Some(Some((x, y))) if x == y => Some(*x),
+                                                _ => return false,
+                                            },
+                                            None => None,
+                                        };
+                                        // The bridge takes it (no other device's
+                                        // range, its own if it has any), and the
+                                        // variant was proved for it.
+                                        let theirs = others.iter().any(|r| (r.space.is_none() || sv.is_none() || r.space == sv) && *a0 <= r.hi as i128 && r.lo as i128 <= *a1);
+                                        let mine = branges.is_empty() || branges.iter().any(|r| (r.space.is_none() || r.space == sv) && *a0 >= r.lo as i128 && *a1 <= r.hi as i128);
+                                        !theirs && mine && v.sel.iter().any(|x| x.0 == *sp && x.1 == *td && (x.2.is_none() || x.2 == sv) && *a0 >= x.3 && *a1 <= x.4)
+                                    });
+                                    if good {
+                                        sel.push((space, bits, write, lo, hi - shrink));
+                                        proved.push((lo, hi - shrink));
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if sel.is_empty() {
+                            continue;
+                        }
+                        let vi = flat[proc_idx].len() + cpu_flat.len();
+                        let mut devs = vec![si_];
+                        devs.extend(v.devs.iter().copied());
+                        let name = format!("FlatCpu_{}", v.name.trim_start_matches("Flat_"));
+                        cpu_flat.push(FlatV { name, bus: bi, slave: (*si, *sp), sel: Vec::new(), devs, inner: Some(k) });
+                        for (space, bits, write, lo, hi) in sel {
+                            cpu_sel.push((space, bits, write, lo, hi, vi, guard.clone()));
+                        }
+                    }
+                }
+            }
+        }
+
+        flat[proc_idx].extend(cpu_flat);
 
         // One context per instance.
         for (ii, i) in insts.iter().enumerate() {
@@ -1082,8 +1216,11 @@ impl<'a> Gen<'a> {
             for variant in std::iter::once(None).chain(flat[ii].iter().map(Some)) {
             let (sname, fields) = match variant {
                 Some(v) => {
-                    let d = &insts[v.slave.0 as usize];
-                    (v.name.clone(), format!("        pub sig: &'a mut Signals,\n        pub marks: &'a mut Marks,\n        pub {}: Option<&'a mut {}>,\n", ident(&d.name), ident(&d.comp.name)))
+                    let mut f = String::from("        pub sig: &'a mut Signals,\n        pub marks: &'a mut Marks,\n");
+                    for &d in &v.devs {
+                        let _ = writeln!(f, "        pub {}: Option<&'a mut {}>,", ident(&insts[d].name), ident(&insts[d].comp.name));
+                    }
+                    (v.name.clone(), f)
                 }
                 None => (format!("Ctx_{n}"), all_fields.clone()),
             };
@@ -1170,7 +1307,8 @@ impl<'a> Gen<'a> {
                             // it, while this context can still lend what their
                             // transfers reach.
                             let mut behind = String::new();
-                            if full(si) {
+                            // (A variant's: the board's guard saw them not due.)
+                            if full(si) && variant.is_none() {
                                 for &m in &reach[si] {
                                     if m != ii && full(m) && ticking(m) && reach[ii].contains(&m) {
                                         let c = catch_in(m, ii);
@@ -1214,8 +1352,19 @@ impl<'a> Gen<'a> {
                                 .map(|(k, v)| (k, v, v.sel.iter().filter(|x| x.0 == *sp && x.1 == tr.def).map(|x| (x.2, x.3, x.4)).collect::<Vec<_>>()))
                                 .filter(|x| !x.2.is_empty())
                                 .collect();
-                            let sel_call = match (&addr, fv.is_empty()) {
-                                (Some(a), false) => {
+                            let inner = variant.and_then(|v| v.inner.filter(|_| v.slave.0 as usize == si));
+                            let sel_call = match (&addr, fv.is_empty(), inner) {
+                                (_, _, Some(k)) => {
+                                    let v = &flat[si][k];
+                                    let mut ctx = format!("{} {{ sig: &mut *self.sig, marks: &mut *self.marks", v.name);
+                                    for &d in &v.devs {
+                                        let hn = ident(&insts[d].name);
+                                        let _ = write!(ctx, ", {hn}: self.{hn}.as_deref_mut()");
+                                    }
+                                    ctx.push_str(" }");
+                                    ctx_call(&ctx)
+                                }
+                                (Some(a), false, None) => {
                                     let mut arms = String::new();
                                     for (k, v, _) in &fv {
                                         let hn = ident(&insts[v.slave.0 as usize].name);
@@ -1332,9 +1481,12 @@ impl<'a> Gen<'a> {
                         }
                         let _ = writeln!(body, "        self.sig.now += {base} * {period};");
                     }
+                    // (A variant's: inlined into the bridge or processor
+                    // compiled for it, so the chain is one function.)
+                    let inl = if variant.is_some() { "        #[inline(always)]\n" } else { "" };
                     let _ = write!(
                         m,
-                        "        fn {}_{}(&mut self, {}) -> {ret} {{\n{body}        {open}\n        }}\n",
+                        "{inl}        fn {}_{}(&mut self, {}) -> {ret} {{\n{body}        {open}\n        }}\n",
                         ident(&p.name),
                         ident(&tr.name),
                         self.params_text(&tr.params)?
@@ -1718,10 +1870,33 @@ impl<'a> Gen<'a> {
                 };
                 let is_code = self.isa.istream.as_ref().is_some_and(|i| i.space == sp.def);
                 let hook = match (is_code, write) {
-                    (false, _) => "",
-                    (true, false) => direct_hooks.0.as_str(),
-                    (true, true) => direct_hooks.1.as_str(),
+                    (false, _) => String::new(),
+                    (true, false) => direct_hooks.0.clone(),
+                    (true, true) => direct_hooks.1.clone(),
                 };
+                // Flattening at the processor (above): the access straight
+                // to the bridge's variant, where proved.
+                let mut hook = hook;
+                for (space, bits, w, lo, hi, vi, guard) in &cpu_sel {
+                    if *space != sp.def || *w != write {
+                        continue;
+                    }
+                    let v = &flat[proc_idx][*vi];
+                    let mut ctx = format!("{} {{ sig: &mut self.sig, marks: &mut self.marks", v.name);
+                    for &d in &v.devs {
+                        let hn = ident(&insts[d].name);
+                        let _ = write!(ctx, ", {hn}: Some(&mut self.{hn})");
+                    }
+                    ctx.push_str(" }");
+                    let call = if write {
+                        let (_, vty) = native(*bits, false);
+                        format!("self.{cpu_name}.{n}_write_u{bits}(&mut ctx, (addr & {amask}) as {aty}, value as {vty}); return;")
+                    } else {
+                        format!("return self.{cpu_name}.{n}_read_u{bits}(&mut ctx, (addr & {amask}) as {aty}) as u128;")
+                    };
+                    let _ = writeln!(hook, "        if bits == {bits} && (addr & {amask}) >= {lo:#x} && (addr & {amask}) <= {hi:#x}{guard} {{ let mut ctx = {ctx}; {call} }}");
+                }
+                let hook = hook.as_str();
                 if write {
                     let _ = write!(
                         bus_impl,
@@ -2414,9 +2589,13 @@ impl Gen<'_> {
     /// Flattening's proof: the bus calls `handler` makes (through the model
     /// fns it calls), with an interval for each argument (None: unknown),
     /// given intervals for some of its parameters (`known`, by position).
-    /// Flow-insensitive: a local's interval holds every value assigned to
-    /// it anywhere; an operation that may wrap, or that is not followed, is
-    /// unknown. None when it does not settle.
+    /// A local's interval holds every value assigned to it on the paths
+    /// taken; an `if` statement whose condition the intervals decide is
+    /// walked only where it goes (and what follows a branch that returns,
+    /// not at all); a model fn's value is every value it returns, its
+    /// parameters every value passed. Additions and subtractions that
+    /// cannot wrap, casts that fit, masks whose effect the interval decides,
+    /// comparisons; anything else is unknown. None when it does not settle.
     #[allow(clippy::type_complexity)]
     fn flat_calls(&self, model: &hir::ModelBody, handler: &hir::Handler, known: &[(usize, (i128, i128))]) -> Option<Vec<(u32, DefId, Vec<Option<(i128, i128)>>)>> {
         use hir::ExprKind as H;
@@ -2453,7 +2632,11 @@ impl Gen<'_> {
                 _ => V::Top,
             }
         }
-        // Bodies: 0 the handler, 1 + i model fn i.
+        fn b2(t: bool, f: bool) -> V {
+            V::I(if f { 0 } else { 1 }, if t { 1 } else { 0 })
+        }
+        // A model fn's returned values: under its body, local `RET`.
+        const RET: u32 = u32::MAX;
         let env: RefCell<HashMap<(usize, u32), V>> = RefCell::new(HashMap::new());
         for &(k, iv) in known {
             let l = *handler.params.get(k)?;
@@ -2465,7 +2648,14 @@ impl Gen<'_> {
             }
         }
         let enums = |d: DefId, i: u32| self.enums[&d].variants[i as usize].1;
+        fn tail(b: &hir::Block) -> Option<&hir::Expr> {
+            match b.stmts.last().map(|s| &s.kind) {
+                Some(hir::StmtKind::Expr(e)) => Some(e),
+                _ => None,
+            }
+        }
         fn eval(e: &hir::Expr, body: usize, env: &HashMap<(usize, u32), V>, enums: &dyn Fn(DefId, u32) -> i128) -> V {
+            let ev = |x: &hir::Expr| eval(x, body, env, enums);
             let v = match &e.kind {
                 H::Int(v) => V::I(*v, *v),
                 H::Bool(b) => V::I(*b as i128, *b as i128),
@@ -2474,18 +2664,62 @@ impl Gen<'_> {
                     V::I(x, x)
                 }
                 H::Local(l) => env.get(&(body, *l)).copied().unwrap_or(V::Bot),
-                H::Cast(x) => return fit(eval(x, body, env, enums), &e.ty),
-                H::Ternary(_, a, b) => join(eval(a, body, env, enums), eval(b, body, env, enums)),
-                H::Binary(op @ (B::Add | B::Sub | B::BitAnd), a, b) => match (eval(a, body, env, enums), eval(b, body, env, enums)) {
+                H::Cast(x) => return fit(ev(x), &e.ty),
+                H::Ternary(c, a, b) => match ev(c) {
+                    V::I(1, 1) => ev(a),
+                    V::I(0, 0) => ev(b),
+                    _ => join(ev(a), ev(b)),
+                },
+                H::If(c, t, f) => {
+                    let tv = tail(t).map(&ev).unwrap_or(V::Top);
+                    let fv = f.as_ref().map(|f| ev(f)).unwrap_or(V::Top);
+                    match ev(c) {
+                        V::I(1, 1) => tv,
+                        V::I(0, 0) => fv,
+                        _ => join(tv, fv),
+                    }
+                }
+                H::Block(b) => tail(b).map(&ev).unwrap_or(V::Top),
+                H::ModelFnCall(i, _) => env.get(&(1 + *i as usize, RET)).copied().unwrap_or(V::Bot),
+                H::Unary(machine_syntax::ast::UnaryOp::Not, x) if matches!(e.ty, Ty::Bool) => match ev(x) {
+                    V::I(0, 0) => V::I(1, 1),
+                    V::I(1, 1) => V::I(0, 0),
+                    V::Bot => V::Bot,
+                    _ => V::I(0, 1),
+                },
+                H::Binary(op, a, b) => match (ev(a), ev(b)) {
                     (V::Bot, _) | (_, V::Bot) => V::Bot,
                     (V::I(a, b), V::I(c, d)) => match op {
                         B::Add => V::I(a + c, b + d),
                         B::Sub => V::I(a - d, b - c),
-                        // (A constant mask of high bits: monotone.)
-                        _ if c == d && c >= 0 && a >= 0 && {
+                        B::BitAnd if c == d && c >= 0 && a >= 0 => {
+                            // The bits the mask clears: none set anywhere in
+                            // the interval (the bits above where its ends
+                            // differ are its ends'): it changes nothing.
+                            let clear = range(&e.ty).map(|r| r.1 & !c).unwrap_or(0);
+                            let common = !((1i128 << (128 - ((a ^ b) as u128).leading_zeros())) - 1);
                             let w = range(&e.ty).map(|r| r.1).unwrap_or(-1);
-                            w > 0 && (w & !c).count_ones() == (w & !c).trailing_ones()
-                        } => V::I(a & c, b & c),
+                            if clear & common == clear && a & clear == 0 {
+                                V::I(a, b)
+                            } else if w > 0 && (w & !c).count_ones() == (w & !c).trailing_ones() {
+                                // A mask of high bits: monotone.
+                                V::I(a & c, b & c)
+                            } else {
+                                V::I(0, c.min(b))
+                            }
+                        }
+                        B::Eq if a == b && c == d => b2(a == c, a != c),
+                        B::Eq => b2(a <= d && c <= b, true),
+                        B::Ne => match (a == b && c == d, a == c) {
+                            (true, eq) => b2(!eq, eq),
+                            _ => b2(true, !(a > d || c > b) || true),
+                        },
+                        B::Lt => b2(a < d, b >= c),
+                        B::Le => b2(a <= d, b > c),
+                        B::Gt => b2(b > c, a <= d),
+                        B::Ge => b2(b >= c, a < d),
+                        B::And => b2(b == 1 && d == 1, a == 0 || c == 0),
+                        B::Or => b2(b == 1 || d == 1, a == 0 && c == 0),
                         _ => V::Top,
                     },
                     _ => V::Top,
@@ -2498,20 +2732,20 @@ impl Gen<'_> {
             }
         }
         let calls: RefCell<Vec<(u32, DefId, Vec<Option<(i128, i128)>>)>> = RefCell::new(Vec::new());
-        let walk = |body: usize, b: &hir::Block, record: bool| -> bool {
-            let mut changed = false;
-            let set = |key: (usize, u32), v: V, changed: &mut bool| {
-                let mut env = env.borrow_mut();
-                let old = env.get(&key).copied().unwrap_or(V::Bot);
-                let new = join(old, v);
-                if new != old {
-                    env.insert(key, new);
-                    *changed = true;
-                }
-            };
-            let ch = RefCell::new(false);
-            hir::visit_block(
-                b,
+        let set = |key: (usize, u32), v: V, changed: &mut bool| {
+            let mut env = env.borrow_mut();
+            let old = env.get(&key).copied().unwrap_or(V::Bot);
+            let new = join(old, v);
+            if new != old {
+                env.insert(key, new);
+                *changed = true;
+            }
+        };
+        // A statement outside the `if`s walked below, and the expressions
+        // within: locals, fn parameters, bus calls.
+        let plain = |body: usize, st: &hir::Stmt, record: bool, ch: &RefCell<bool>| {
+            hir::visit_stmt(
+                st,
                 &mut |st| {
                     let mut c = ch.borrow_mut();
                     match &st.kind {
@@ -2538,6 +2772,10 @@ impl Gen<'_> {
                             }
                         }
                         hir::StmtKind::For(l, lo, hi, _) => set((body, *l), V::I(*lo, (*hi - 1).max(*lo)), &mut c),
+                        hir::StmtKind::Return(Some(e)) => {
+                            let x = eval(e, body, &env.borrow(), &enums);
+                            set((body, RET), x, &mut c);
+                        }
                         _ => {}
                     }
                 },
@@ -2563,9 +2801,39 @@ impl Gen<'_> {
                     _ => {}
                 },
             );
-            changed |= *ch.borrow();
-            changed
         };
+        // A block's statements, an `if` whose condition settles walked only
+        // where it goes; whether the block always leaves (a return).
+        fn walk(b: &hir::Block, body: usize, record: bool, ch: &RefCell<bool>, plain: &dyn Fn(usize, &hir::Stmt, bool, &RefCell<bool>), cond: &dyn Fn(&hir::Expr, usize) -> V) -> bool {
+            for st in &b.stmts {
+                match &st.kind {
+                    hir::StmtKind::If(c, t, f) => {
+                        // (The condition's own calls.)
+                        plain(body, &hir::Stmt { kind: hir::StmtKind::Expr(c.clone()), span: st.span }, record, ch);
+                        let fb = f.as_ref().map(|f| hir::Block { stmts: vec![(**f).clone()], span: t.span });
+                        let ends = match cond(c, body) {
+                            V::I(1, 1) => walk(t, body, record, ch, plain, cond),
+                            V::I(0, 0) => fb.as_ref().is_some_and(|f| walk(f, body, record, ch, plain, cond)),
+                            _ => {
+                                let a = walk(t, body, record, ch, plain, cond);
+                                let b = fb.as_ref().is_some_and(|f| walk(f, body, record, ch, plain, cond));
+                                a && b
+                            }
+                        };
+                        if ends {
+                            return true;
+                        }
+                    }
+                    hir::StmtKind::Return(_) | hir::StmtKind::Decline => {
+                        plain(body, st, record, ch);
+                        return true;
+                    }
+                    _ => plain(body, st, record, ch),
+                }
+            }
+            false
+        }
+        let cond = |c: &hir::Expr, body: usize| eval(c, body, &env.borrow(), &enums);
         // The fns the handler reaches.
         let callees = |b: &hir::Block| {
             let mut v = Vec::new();
@@ -2584,13 +2852,17 @@ impl Gen<'_> {
                 todo.extend(callees(&model.fns[i as usize].body));
             }
         }
+        let pass = |record: bool| -> bool {
+            let ch = RefCell::new(false);
+            walk(&handler.body, 0, record, &ch, &plain, &cond);
+            for &i in &fns {
+                walk(&model.fns[i as usize].body, 1 + i as usize, record, &ch, &plain, &cond);
+            }
+            ch.into_inner()
+        };
         let mut settled = false;
         for _ in 0..32 {
-            let mut changed = walk(0, &handler.body, false);
-            for &i in &fns {
-                changed |= walk(1 + i as usize, &model.fns[i as usize].body, false);
-            }
-            if !changed {
+            if !pass(false) {
                 settled = true;
                 break;
             }
@@ -2598,10 +2870,7 @@ impl Gen<'_> {
         if !settled {
             return None;
         }
-        walk(0, &handler.body, true);
-        for &i in &fns {
-            walk(1 + i as usize, &model.fns[i as usize].body, true);
-        }
+        pass(true);
         Some(calls.into_inner())
     }
 

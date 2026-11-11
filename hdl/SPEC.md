@@ -2021,6 +2021,21 @@ drives), and `system::System`:
   memory accesses (the DMA's) for RAM and the boot ROM: Xmas Lemmings'
   window 7.6% cheaper undrawn, Jetpack's 3.5%, every result the same
   (`MACHINE_GEN_NOFLAT` turns it off).
+  The processor's side is flattened the same way: a context holding the
+  bridge and the device, its bus decode the bridge alone, which it calls
+  with the bridge's variant. The board uses it for a space access (a
+  read or write of one width) whose address is in a range proved for the
+  processor's handler: every transaction the handler starts (through
+  the model fns it calls, an `if` the intervals decide walked only where
+  it goes) goes to the bridge, outside every other device's ranges, and
+  within what the bridge's variant was proved for; and only while the
+  masters the bridge's arm catches up first (the DMA controllers) are
+  not due. On the 386 AT the VGA's memory and ports, the PIT's, the fixed
+  disk's and the Sound Blaster's, at each width the proof allows (the A20
+  gate is a wire, but its AND changes nothing in those ranges). Model
+  fns and handlers that start transactions are marked `#[inline]`, so a
+  flattened access compiles to one function: Xmas Lemmings' window (with
+  `devices: lazy`) 5% cheaper again.
 - `step()` runs one instruction, or an interrupt the isa's `boundary` fn
   took, and catches the devices up; a halted processor waits one cycle
   of its clock per step. `run(n)` runs until the processor halts and

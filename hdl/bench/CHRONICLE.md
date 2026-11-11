@@ -118,6 +118,7 @@ Games (host instructions an emulated second, `blocks`, drawing none;
 | 2026-11-11 | JIT | superblocks: a hot run compiled with the runs that followed it, joined by seams | exact; One Must Fall's hops halved, but Lemmings +2%, One Must Fall +2.9%, Jetpack 0 | not kept | experiments/2026-11-11-superblocks.patch |
 | 2026-11-11 | devices | `devices: lazy` (profile `lazy`): a write to what the ticks read skips the catch-up when that is `mem` alone (video memory, as DOSBox keeps it) | Lemmings −19.5% undrawn, −8% drawn; Jetpack −1.4%, One Must Fall −1.3% | kept (a concession) | dab3cbe |
 | 2026-11-11 | buses | `bus: approximate`: only the processor's bus charges time (the ISA cycles and waits free) | Lemmings, Jetpack about 2x an emulated second: the PC runs faster and spins more; 273 a guest instruction against 264 | not kept | experiments/2026-11-11-bus-approximate.patch |
+| 2026-11-11 | buses | flattening at the processor: its context again per bridge variant (bridge and device), proved for its space handlers; transaction-starting model code `#[inline]` | `lazy`: Lemmings 0.557 → 0.529 G (−5%), drawn −1.9%, Jetpack −0.8%, One Must Fall 0 | kept | (this entry's commit) |
 
 ## Entries
 
@@ -540,6 +541,36 @@ bus cycles, the devices caught up to it) and the hops between runs.
   rate (`cycles=`), which keeps a faster bus from turning into more
   spinning. Making accesses free without that is `cycles=max`.
 - Code: `experiments/2026-11-11-bus-approximate.patch`.
+
+### 2026-11-11: flattening at the processor
+
+- Idea: the other part of the hand-flattened path (5c14dd4): the board
+  building the processor's 17-device context, the local bus's decode,
+  the DMA controllers' due checks, then the bridge; the bridge's side is
+  flattened (e543fc9).
+- Change: the processor's context again for each bridge variant, holding
+  the bridge and the device; its local bus decode is the bridge alone,
+  called with the bridge's variant. The board tries it before the full
+  path for a space access whose width and address the proof admits,
+  while the DMA controllers are not due (the bridge's arm would catch
+  them up). The proof (`flat_calls`) learned what the processor model
+  needs: model fns' return values, `if` expressions, comparisons, masks
+  that change nothing in the interval (the A20 gate's) or keep low bits,
+  and `if` statements walked only where the intervals send them (a byte
+  read's `read_n` never splits): the VGA's memory and ports, the PIT's
+  four ports, the fixed disk's, the Sound Blaster's.
+- Measured (`lazy`, none drawn): Lemmings 0.557 → 0.545 G with the
+  contexts; the layers were then separate calls (`fn_read_n`,
+  `on_local_read`, `isa_read`), so model fns and handlers that start
+  transactions are marked `#[inline]` (the variants' methods
+  `#[inline(always)]` alone changed nothing): 0.529 G. Drawn 1.507 →
+  1.478 G, Jetpack 1.098 → 1.089 G, One Must Fall 0.678 → 0.677 G.
+  Lemmings is 202 host instructions a guest instruction (264 under
+  `blocks` before `devices: lazy`).
+- Exact: `jit` at 240 M of Lemmings and Jetpack ends as `trace` did.
+- Left on Lemmings' path: the VGA's status port read (the beam caught
+  up to report the retrace: `catch_up_vga`, `board_sync_due`,
+  `on_port_read`, about 16%), which DOSBox answers from the time.
 
 ## Open leads
 

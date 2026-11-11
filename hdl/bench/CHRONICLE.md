@@ -121,6 +121,7 @@ Games (host instructions an emulated second, `blocks`, drawing none;
 | 2026-11-11 | buses | `bus: approximate`: only the processor's bus charges time (the ISA cycles and waits free) | Lemmings, Jetpack about 2x an emulated second: the PC runs faster and spins more; 273 a guest instruction against 264 | not kept | experiments/2026-11-11-bus-approximate.patch |
 | 2026-11-11 | buses | flattening at the processor: its context again per bridge variant (bridge and device), proved for its space handlers; transaction-starting model code `#[inline]` | `lazy`: Lemmings 0.557 → 0.529 G (−5%), drawn −1.9%, Jetpack −0.8%, One Must Fall 0 | kept | ad19cad |
 | 2026-11-11 | devices | a transaction whose handler writes nothing the device's ticks read leaves its deadline (not made due): the VGA's status reads | `lazy`: Lemmings −12.5%, drawn −4.5%, Jetpack −7.1%; `blocks` with ad19cad: Lemmings 0.692 → 0.608 G, Jetpack 1.114 → 1.029 G | kept | 1e7a6e8 |
+| 2026-11-11 | JIT | a copy kernel into device memory: a `REP`'s writes to a flattened, lazy device range made as a block | exact against `lazy`; no change (Lemmings 0.463 → 0.468 G): its hot copy is `mov al, es:[di]; movsb; loop`, no `REP` | not kept | experiments/2026-11-11-device-kernel.patch |
 
 ## Entries
 
@@ -596,6 +597,38 @@ bus cycles, the devices caught up to it) and the hops between runs.
   0.608 G, Jetpack 1.114 → 1.029 G, One Must Fall 0.687 G.
 - Left: Jetpack's dispatcher (`jit_burst`, 24% of its window, spread
   over its whole body: the hop's bookkeeping, not one spot).
+
+### 2026-11-11: a copy kernel into device memory (not kept)
+
+- Idea: Lemmings copies about 10 M bytes into video memory in 90 s (98%
+  of its `MOVSB` elements, all RAM to VGA), each a compiled step through
+  the instruction and the flattened write; a kernel (`repeat: bulk`)
+  makes a `REP`'s elements as a block, but only on direct memory.
+- Change: under `devices: lazy`, where the board's flattened write to a
+  device is lazy (no catch-up, no deadline: its effect does not depend
+  on the time), the kernel may make it: `Bus::dev_ok`/`dev_write` (the
+  write made through the flattened path with the time held, the time it
+  took returned), each element's time compared with the last flattened
+  access's (the measured period's) and any difference added to the
+  charge (`jit_bulk_extra`). The exact profiles get none (their device
+  writes are not lazy).
+- Exact against `lazy`: Lemmings and Jetpack at 240 M end the same with
+  it and without.
+- Measured: no change (Lemmings 0.463 → 0.468 G, Jetpack 1.013 G, One
+  Must Fall 0.678 G). The kernel ran about 1,500 times in 90 s, never on
+  the video copies.
+- Why: Lemmings' hot copy is not a `REP`. It is a masked blit through
+  the VGA's latches: `mov al, es:[di]` (a read, loading the latches),
+  `movsb`, `loop`, a byte at a time; the run goes round once a byte.
+  (On the way: a run's step after its first has its pc known after the
+  element, so a `REP` there is built as a loop that never goes round;
+  correct, as the run then exits and enters the instruction's own run,
+  but worth knowing.)
+- Next: what such a loop costs a byte in compiled code: the `MOVSB`
+  element is an outlined call to the interpreter's fn (segment checks,
+  then the board's write), and the latch read another; compiled code
+  calling the board's flattened paths for a known segment directly would
+  be DOSBox's one-hop page handler.
 
 ## Open leads
 

@@ -1,0 +1,340 @@
+Kernels that write a device: a REP's elements into a flattened, lazy device range made as a block (not kept).
+
+Applies to 837a153 (git apply from the repository root).
+What it measured: hdl/bench/CHRONICLE.md, 2026-11-11, "a copy kernel into device memory".
+
+diff --git a/hdl/crates/machine-model/src/gen.rs b/hdl/crates/machine-model/src/gen.rs
+index acfe751..f6d6c8d 100644
+--- a/hdl/crates/machine-model/src/gen.rs
++++ b/hdl/crates/machine-model/src/gen.rs
+@@ -1909,7 +1909,7 @@ impl<'a> Gen<'a> {
+             let _ = writeln!(s, "    fn {n}_read(&mut self, addr: u64, bits: u32) -> u128;\n    fn {n}_write(&mut self, addr: u64, bits: u32, value: u128);");
+         }
+         if self.jit {
+-            s.push_str("    /// How the board keeps time, when compiled code can keep it (the JIT\n    /// core).\n    fn jit_board() -> Option<JitBoard> {\n        None\n    }\n    /// The time fetching `n` code bytes from `addr` (in code page `page`)\n    /// takes, when it is known before the step (serial fetches from direct\n    /// memory).\n    #[allow(unused_variables)]\n    fn jit_fetch_time(&self, page: u32, addr: u64, n: u32) -> Option<u128> {\n        None\n    }\n    /// The code units fetching `n` bytes from `addr` spans, and a unit's\n    /// time, when it is direct memory (an overlapped fetch).\n    #[allow(unused_variables)]\n    fn jit_fetch_units(&self, page: u32, addr: u64, n: u32) -> Option<(u64, u64, u128)> {\n        None\n    }\n    /// An `extern fn` the processor model answers with a wire level: where\n    /// the board keeps it (`Ok`, the JIT core loads it), or its value when\n    /// the wire is not driven (`Err`): by name.\n    #[allow(unused_variables)]\n    fn jit_ext(name: &str) -> Option<Result<usize, u128>> {\n        None\n    }\n    /// The istream space's direct memory, by byte (the JIT core).\n    fn jit_mems() -> &'static [JitMem] {\n        &[]\n    }\n    /// The pointers `jit_mems` names: cells and code bitmaps.\n    #[allow(unused_variables)]\n    fn jit_mem_ptrs(&self, out: &mut [usize; 8]) {}\n    /// A compiled write hit recorded code at byte `k` of memory `mem`.\n    #[allow(unused_variables)]\n    fn jit_code_hit(&mut self, mem: u32, k: usize) {}\n    /// The least deadline of the devices `sync: quantum` may not defer\n    /// (those that raise signals or master a bus); 0: every one.\n    fn jit_urgent_due(&self) -> u128 {\n        0\n    }\n    /// The istream space's direct memory, its time not charged (a\n    /// kernel's elements, run as a block): `n` bytes at `addr`, None (false)\n    /// where it is not direct.\n    #[allow(unused_variables)]\n    fn direct_peek(&mut self, addr: u64, n: u64) -> Option<u128> {\n        None\n    }\n    #[allow(unused_variables)]\n    fn direct_poke(&mut self, addr: u64, n: u64, value: u128) -> bool {\n        false\n    }\n    /// What a read (a write, when `write`) of `n` bytes at `addr` costs in\n    /// direct memory, None where it is not direct.\n    #[allow(unused_variables)]\n    fn direct_cost(&mut self, addr: u64, n: u64, write: bool) -> Option<u128> {\n        None\n    }\n    /// The direct memory holding all `len` bytes from `addr` (a write's,\n    /// when `write`, none of them recorded code), and where `addr` is in\n    /// its cells (`direct_cells`): one memory at one cost a unit.\n    #[allow(unused_variables)]\n    fn direct_span(&mut self, addr: u64, len: u64, write: bool) -> Option<(u32, usize)> {\n        None\n    }\n    #[allow(unused_variables)]\n    fn direct_cells(&mut self, mem: u32) -> &mut [u8] {\n        &mut []\n    }\n");
++            s.push_str("    /// How the board keeps time, when compiled code can keep it (the JIT\n    /// core).\n    fn jit_board() -> Option<JitBoard> {\n        None\n    }\n    /// The time fetching `n` code bytes from `addr` (in code page `page`)\n    /// takes, when it is known before the step (serial fetches from direct\n    /// memory).\n    #[allow(unused_variables)]\n    fn jit_fetch_time(&self, page: u32, addr: u64, n: u32) -> Option<u128> {\n        None\n    }\n    /// The code units fetching `n` bytes from `addr` spans, and a unit's\n    /// time, when it is direct memory (an overlapped fetch).\n    #[allow(unused_variables)]\n    fn jit_fetch_units(&self, page: u32, addr: u64, n: u32) -> Option<(u64, u64, u128)> {\n        None\n    }\n    /// An `extern fn` the processor model answers with a wire level: where\n    /// the board keeps it (`Ok`, the JIT core loads it), or its value when\n    /// the wire is not driven (`Err`): by name.\n    #[allow(unused_variables)]\n    fn jit_ext(name: &str) -> Option<Result<usize, u128>> {\n        None\n    }\n    /// The istream space's direct memory, by byte (the JIT core).\n    fn jit_mems() -> &'static [JitMem] {\n        &[]\n    }\n    /// The pointers `jit_mems` names: cells and code bitmaps.\n    #[allow(unused_variables)]\n    fn jit_mem_ptrs(&self, out: &mut [usize; 8]) {}\n    /// A compiled write hit recorded code at byte `k` of memory `mem`.\n    #[allow(unused_variables)]\n    fn jit_code_hit(&mut self, mem: u32, k: usize) {}\n    /// The least deadline of the devices `sync: quantum` may not defer\n    /// (those that raise signals or master a bus); 0: every one.\n    fn jit_urgent_due(&self) -> u128 {\n        0\n    }\n    /// The istream space's direct memory, its time not charged (a\n    /// kernel's elements, run as a block): `n` bytes at `addr`, None (false)\n    /// where it is not direct.\n    #[allow(unused_variables)]\n    fn direct_peek(&mut self, addr: u64, n: u64) -> Option<u128> {\n        None\n    }\n    #[allow(unused_variables)]\n    fn direct_poke(&mut self, addr: u64, n: u64, value: u128) -> bool {\n        false\n    }\n    /// What a read (a write, when `write`) of `n` bytes at `addr` costs in\n    /// direct memory, None where it is not direct.\n    #[allow(unused_variables)]\n    fn direct_cost(&mut self, addr: u64, n: u64, write: bool) -> Option<u128> {\n        None\n    }\n    /// The direct memory holding all `len` bytes from `addr` (a write's,\n    /// when `write`, none of them recorded code), and where `addr` is in\n    /// its cells (`direct_cells`): one memory at one cost a unit.\n    #[allow(unused_variables)]\n    fn direct_span(&mut self, addr: u64, len: u64, write: bool) -> Option<(u32, usize)> {\n        None\n    }\n    #[allow(unused_variables)]\n    fn direct_cells(&mut self, mem: u32) -> &mut [u8] {\n        &mut []\n    }\n    /// A kernel's device write: whether `n` bytes at `addr` go to a\n    /// device by a flattened path whose access is lazy (its effect does not\n    /// depend on the time), and the write made so, its time not charged\n    /// (returned); the time the last flattened access charged.\n    #[allow(unused_variables)]\n    fn dev_ok(&mut self, addr: u64, n: u64) -> bool {\n        false\n    }\n    #[allow(unused_variables)]\n    fn dev_write(&mut self, addr: u64, n: u64, value: u128) -> Option<u128> {\n        None\n    }\n    fn dev_last(&self) -> u128 {\n        0\n    }\n");
+         }
+         s.push_str("    /// An instruction (or an interrupt taken at a boundary) finished, having spent\n    /// `cycles` of execution beyond its bus transfers, to `schedule`.\n    #[allow(unused_variables)]\n    fn retire(&mut self, cycles: u32, schedule: Schedule) {}\n    /// The processor shut down (a fault while delivering a double fault);\n    /// it stays halted until reset.\n    fn shutdown(&mut self) {}\n    /// The processor was reset alone (`istream { reset }`): the\n    /// processor model's state with it.\n    fn processor_reset(&mut self) {}\n    /// After each step, as `System::step` makes it: the devices caught up\n    /// (the JIT core's compiled steps make it themselves).\n    fn after_step(&mut self) {}\n    /// A halted processor's step: one cycle of its clock.\n    fn halted_cycle(&mut self) {}\n");
+         if let Some(ist) = &self.isa.istream {
+diff --git a/hdl/crates/machine-model/src/gen/bulk/emit.rs b/hdl/crates/machine-model/src/gen/bulk/emit.rs
+index 9f02baa..23b39e5 100644
+--- a/hdl/crates/machine-model/src/gen/bulk/emit.rs
++++ b/hdl/crates/machine-model/src/gen/bulk/emit.rs
+@@ -183,6 +183,18 @@ impl<B: Bus> rt::bulk::Element for Bulk_{n}<'_, B> {{
+     fn cells(&mut self, mem: u32) -> &mut [u8] {{
+         self.0.bus.direct_cells(mem)
+     }}
++    fn dev(&mut self, a: u64, n: u64) -> Option<u32> {{
++        if self.0.bus.dev_ok(a, n) {{ Some(self.0.bulk_split(a, n)) }} else {{ None }}
++    }}
++    fn dev_write(&mut self, a: u64, n: u64, v: u128) -> Option<u128> {{
++        self.0.bus.dev_write(a, n, v)
++    }}
++    fn dev_last(&mut self) -> u128 {{
++        self.0.bus.dev_last()
++    }}
++    fn extra(&mut self, dt: i128) {{
++        self.0.jit_bulk_extra = dt;
++    }}
+ }}
+ ",
+             name = i.name,
+@@ -205,7 +217,7 @@ impl<B: Bus> rt::bulk::Element for Bulk_{n}<'_, B> {{
+         let split = if self.isa.split_cycles.is_some() { "self.split_cycles(a as u32, n as u32)" } else { "0" };
+         let _ = write!(
+             out,
+-            "    /// What an access of `n` bytes at `a` costs a kernel's element (the\n    /// split cycles, the direct memory's time): None where it is not direct.\n    #[allow(dead_code)]\n    fn bulk_key(&mut self, a: u64, n: u64, write: bool) -> Option<(u32, u128)> {{\n        let t = self.bus.direct_cost(a, n, write)?;\n        Some(({split}, t))\n    }}\n    /// The dry code's access (`kind`: the space's index, doubled, plus 1 for\n    /// a write): noted; a read reads 0.\n    #[allow(dead_code)]\n    fn probe_access(&mut self, kind: u8, a: u64, bits: u32, v: u128) -> u128 {{\n        if (self.probe_n as usize) < 4 {{ self.probe_acc[self.probe_n as usize] = (kind, bits, a, v); }}\n        self.probe_n = self.probe_n.saturating_add(1);\n        0\n    }}\n"
++            "    /// What an access of `n` bytes at `a` costs a kernel's element (the\n    /// split cycles, the direct memory's time): None where it is not direct.\n    #[allow(dead_code)]\n    fn bulk_key(&mut self, a: u64, n: u64, write: bool) -> Option<(u32, u128)> {{\n        let t = self.bus.direct_cost(a, n, write)?;\n        Some(({split}, t))\n    }}\n    /// The split cycles an access of `n` bytes at `a` costs an element.\n    #[allow(dead_code, unused_variables)]\n    fn bulk_split(&mut self, a: u64, n: u64) -> u32 {{\n        {split}\n    }}\n    /// The dry code's access (`kind`: the space's index, doubled, plus 1 for\n    /// a write): noted; a read reads 0.\n    #[allow(dead_code)]\n    fn probe_access(&mut self, kind: u8, a: u64, bits: u32, v: u128) -> u128 {{\n        if (self.probe_n as usize) < 4 {{ self.probe_acc[self.probe_n as usize] = (kind, bits, a, v); }}\n        self.probe_n = self.probe_n.saturating_add(1);\n        0\n    }}\n"
+         );
+     }
+ }
+diff --git a/hdl/crates/machine-model/src/gen/jit.rs b/hdl/crates/machine-model/src/gen/jit.rs
+index 071ebf8..2699c3d 100644
+--- a/hdl/crates/machine-model/src/gen/jit.rs
++++ b/hdl/crates/machine-model/src/gen/jit.rs
+@@ -46,14 +46,14 @@ impl Gen<'_> {
+         if !self.jit {
+             return "";
+         }
+-        "    /// The JIT core: the code generator, whether the step's prologue left\n    /// the step to the instruction, and a fault to return.\n    pub jit: machine_jit::Engine,\n    pub jit_go: bool,\n    pub jit_err: Option<Fault>,\n    /// The instruction of the last step compiled code made and retired\n    /// itself (a pointer into its run), 0 when none since: `last` is set\n    /// from it when the code returns.\n    pub jit_last: u64,\n    /// The board's direct memory pointers (`Bus::jit_mem_ptrs`), as of\n    /// entering compiled code.\n    pub jit_ptrs: [usize; 8],\n    /// A fn compiled code called raised a fault, delivered: the run ends.\n    pub jit_pending: bool,\n    /// A compiled run's entry guard failed (the speculated registers\n    /// differ from what it was compiled for).\n    pub jit_guard_failed: bool,\n    /// The steps compiled code may make before it returns (a run whose\n    /// end leads to its start goes round while they last).\n    pub jit_left: u64,\n    /// A fault an outlined fn raised, for `jit_deliver_c` to deliver.\n    pub jit_fault: Option<Fault>,\n    /// `sync: quantum(...)`: when the devices are next caught up.\n    pub jit_sync_at: u128,\n    /// `repeat: bulk(n)`: the time as an element ended, a period of elements\n    /// before a kernel runs (its low half); the time the kernel's elements\n    /// took.\n    pub jit_bulk_mark: u64,\n    pub jit_bulk_dt: u128,\n    /// A kernel's dry code: it stopped (a path no kernel takes), and its\n    /// accesses (the kind, the bits, the address, a write's value).\n    pub probe_bad: bool,\n    pub probe_n: u8,\n    pub probe_acc: [(u8, u32, u64, u128); 4],\n"
++        "    /// The JIT core: the code generator, whether the step's prologue left\n    /// the step to the instruction, and a fault to return.\n    pub jit: machine_jit::Engine,\n    pub jit_go: bool,\n    pub jit_err: Option<Fault>,\n    /// The instruction of the last step compiled code made and retired\n    /// itself (a pointer into its run), 0 when none since: `last` is set\n    /// from it when the code returns.\n    pub jit_last: u64,\n    /// The board's direct memory pointers (`Bus::jit_mem_ptrs`), as of\n    /// entering compiled code.\n    pub jit_ptrs: [usize; 8],\n    /// A fn compiled code called raised a fault, delivered: the run ends.\n    pub jit_pending: bool,\n    /// A compiled run's entry guard failed (the speculated registers\n    /// differ from what it was compiled for).\n    pub jit_guard_failed: bool,\n    /// The steps compiled code may make before it returns (a run whose\n    /// end leads to its start goes round while they last).\n    pub jit_left: u64,\n    /// A fault an outlined fn raised, for `jit_deliver_c` to deliver.\n    pub jit_fault: Option<Fault>,\n    /// `sync: quantum(...)`: when the devices are next caught up.\n    pub jit_sync_at: u128,\n    /// `repeat: bulk(n)`: the time as an element ended, a period of elements\n    /// before a kernel runs (its low half); the time the kernel's elements\n    /// took.\n    pub jit_bulk_mark: u64,\n    pub jit_bulk_dt: u128,\n    /// A kernel's device writes: the time they took past the measured one's.\n    pub jit_bulk_extra: i128,\n    /// A kernel's dry code: it stopped (a path no kernel takes), and its\n    /// accesses (the kind, the bits, the address, a write's value).\n    pub probe_bad: bool,\n    pub probe_n: u8,\n    pub probe_acc: [(u8, u32, u64, u128); 4],\n"
+     }
+ 
+     pub(crate) fn jit_init(&self) -> &'static str {
+         if !self.jit {
+             return "";
+         }
+-        "            jit: machine_jit::Engine::default(),\n            jit_go: false,\n            jit_err: None,\n            jit_last: 0,\n            jit_ptrs: [0; 8],\n            jit_pending: false,\n            jit_guard_failed: false,\n            jit_left: 0,\n            jit_fault: None,\n            jit_sync_at: 0,\n            jit_bulk_mark: 0,\n            jit_bulk_dt: 0,\n            probe_bad: false,\n            probe_n: 0,\n            probe_acc: [(0, 0, 0, 0); 4],\n"
++        "            jit: machine_jit::Engine::default(),\n            jit_go: false,\n            jit_err: None,\n            jit_last: 0,\n            jit_ptrs: [0; 8],\n            jit_pending: false,\n            jit_guard_failed: false,\n            jit_left: 0,\n            jit_fault: None,\n            jit_sync_at: 0,\n            jit_bulk_mark: 0,\n            jit_bulk_dt: 0,\n            jit_bulk_extra: 0,\n            probe_bad: false,\n            probe_n: 0,\n            probe_acc: [(0, 0, 0, 0); 4],\n"
+     }
+ 
+     /// The trace's fields for compiled code (inside `Trace`).
+@@ -1478,7 +1478,7 @@ impl Gen<'_> {
+         // (`repeat: bulk`: no further than the devices' deadline.)
+         let cap = if self.repeat_due { "m.jit_due_cap(max, now, per)" } else { "max" };
+         for n in &kernel_names {
+-            let _ = write!(self.out, "    #[allow(clippy::all)]\n    extern \"C\" fn jit_bulk_{n}_c(m: *mut Self, max: u64, now: u64, per: u64) -> u64 {{\n        // SAFETY: called by compiled code with its machine.\n        let m = unsafe {{ &mut *m }};\n        let made = m.bulk_{n}({cap}, per);\n        m.jit_bulk_dt = (made / per.max(1)) as u128 * now.wrapping_sub(m.jit_bulk_mark) as u128;\n        made\n    }}\n");
++            let _ = write!(self.out, "    #[allow(clippy::all)]\n    extern \"C\" fn jit_bulk_{n}_c(m: *mut Self, max: u64, now: u64, per: u64) -> u64 {{\n        // SAFETY: called by compiled code with its machine.\n        let m = unsafe {{ &mut *m }};\n        m.jit_bulk_extra = 0;\n        let made = m.bulk_{n}({cap}, per);\n        m.jit_bulk_dt = ((made / per.max(1)) as u128 * now.wrapping_sub(m.jit_bulk_mark) as u128).wrapping_add_signed(m.jit_bulk_extra);\n        made\n    }}\n");
+         }
+         // The split charge of a data access (`split =>`), lowered.
+         let split = match &self.isa.split_cycles {
+diff --git a/hdl/crates/machine-model/src/gen/system.rs b/hdl/crates/machine-model/src/gen/system.rs
+index d0bea66..ebc1d05 100644
+--- a/hdl/crates/machine-model/src/gen/system.rs
++++ b/hdl/crates/machine-model/src/gen/system.rs
+@@ -1086,7 +1086,7 @@ impl<'a> Gen<'a> {
+         // takes (no other device's range) and the variant was proved for,
+         // while the masters the bridge would catch up first are not due.
+         // (bits, write, space, the address interval, the variant, the guard)
+-        let mut cpu_sel: Vec<(DefId, u32, bool, i128, i128, usize, String)> = Vec::new();
++        let mut cpu_sel: Vec<(DefId, u32, bool, i128, i128, usize, String, bool)> = Vec::new();
+         let mut cpu_flat: Vec<FlatV> = Vec::new();
+         if std::env::var_os("MACHINE_GEN_NOFLAT").is_none() {
+             let cpu_model = insts[proc_idx].model;
+@@ -1122,6 +1122,7 @@ impl<'a> Gen<'a> {
+                     }
+                     for (k, v) in flat[si_].iter().enumerate() {
+                         let mut sel = Vec::new();
++                        let mut lazy_of: Vec<bool> = Vec::new();
+                         for h in &cpu_model.handlers {
+                             let (space, bits, write) = match h.kind {
+                                 HandlerKind::SpaceRead { space, bits } => (space, bits, false),
+@@ -1168,6 +1169,26 @@ impl<'a> Gen<'a> {
+                                         !theirs && mine && v.sel.iter().any(|x| x.0 == *sp && x.1 == *td && (x.2.is_none() || x.2 == sv) && *a0 >= x.3 && *a1 <= x.4)
+                                     });
+                                     if good {
++                                        // Whether the device's access there is
++                                        // lazy (no catch-up, no deadline): its
++                                        // effect does not depend on the time
++                                        // (a kernel may make it as a block).
++                                        let d = *v.devs.last().unwrap();
++                                        let dport = v.slave.1;
++                                        let svs: Vec<i128> = calls.iter().filter_map(|(_, td, args)| {
++                                            let t = info.transactions.iter().find(|t| t.def == *td)?;
++                                            let sk = t.params.iter().position(|(x, _)| x == "space")?;
++                                            args.get(sk).copied().flatten().map(|x| x.0)
++                                        }).collect();
++                                        let lazy = !ticking(d) || svs.iter().all(|sv| insts[d].model.handlers.iter().filter(|h| matches!(h.kind, HandlerKind::Transaction { port, .. } if port == dport)).all(|h| {
++                                            let HandlerKind::Transaction { transaction, .. } = h.kind else { return false };
++                                            let Ok(di) = self.bus(sys.buses[v.bus].bus) else { return false };
++                                            let Some(dt) = di.transactions.iter().find(|t| t.def == transaction) else { return false };
++                                            let Some(sk) = dt.params.iter().position(|(x, _)| x == "space") else { return false };
++                                            let Some(&l) = h.params.get(sk) else { return false };
++                                            self.lazy_access(insts[d].model, h, Some((l, *sv)))
++                                        }));
++                                        lazy_of.push(lazy);
+                                         sel.push((space, bits, write, lo, hi - shrink));
+                                         proved.push((lo, hi - shrink));
+                                         break;
+@@ -1183,8 +1204,8 @@ impl<'a> Gen<'a> {
+                         devs.extend(v.devs.iter().copied());
+                         let name = format!("FlatCpu_{}", v.name.trim_start_matches("Flat_"));
+                         cpu_flat.push(FlatV { name, bus: bi, slave: (*si, *sp), sel: Vec::new(), devs, inner: Some(k) });
+-                        for (space, bits, write, lo, hi) in sel {
+-                            cpu_sel.push((space, bits, write, lo, hi, vi, guard.clone()));
++                        for ((space, bits, write, lo, hi), lazy) in sel.into_iter().zip(lazy_of) {
++                            cpu_sel.push((space, bits, write, lo, hi, vi, guard.clone(), lazy));
+                         }
+                     }
+                 }
+@@ -1622,9 +1643,9 @@ impl<'a> Gen<'a> {
+         let ctx_cpu = |b: &str| ctx_for(proc_idx, b, None);
+ 
+         // The board.
+-        let mut fields = String::from("        pub sig: Signals,\n        pub marks: Marks,\n        /// Time the current instruction spent fetching code (overlapped\n        /// with its execution at retire).\n        pub code_time: clock::Time,\n        /// The bus unit code was last fetched from directly (`memory: direct`).\n        pub direct_code: u64,\n");
++        let mut fields = String::from("        pub sig: Signals,\n        pub marks: Marks,\n        /// Time the current instruction spent fetching code (overlapped\n        /// with its execution at retire).\n        pub code_time: clock::Time,\n        /// The bus unit code was last fetched from directly (`memory: direct`).\n        pub direct_code: u64,\n        /// The time the last flattened access charged (a kernel's device\n        /// writes are measured against it).\n        pub flat_dt: clock::Time,\n");
+         let mut init = String::from(
+-            "            sig: Signals::new(),\n            marks: Marks::default(),\n            code_time: 0,\n            direct_code: u64::MAX,\n",
++            "            sig: Signals::new(),\n            marks: Marks::default(),\n            code_time: 0,\n            direct_code: u64::MAX,\n            flat_dt: 0,\n",
+         );
+         for i in &insts {
+             let _ = writeln!(
+@@ -1862,6 +1883,9 @@ impl<'a> Gen<'a> {
+         }
+         let mut bus_impl = std::mem::take(&mut direct_fwd);
+         bus_impl.push_str(&gate_bus);
++        // A kernel's device writes (flattened, lazy), below.
++        let mut dev_ok = String::new();
++        let mut dev_write = String::new();
+         for sp in &self.isa.spaces {
+             let n = ident(&sp.name);
+             let (abits, aty) = match &sp.addr {
+@@ -1899,7 +1923,7 @@ impl<'a> Gen<'a> {
+                 // Flattening at the processor (above): the access straight
+                 // to the bridge's variant, where proved.
+                 let mut hook = hook;
+-                for (space, bits, w, lo, hi, vi, guard) in &cpu_sel {
++                for (space, bits, w, lo, hi, vi, guard, lazy) in &cpu_sel {
+                     if *space != sp.def || *w != write {
+                         continue;
+                     }
+@@ -1912,11 +1936,18 @@ impl<'a> Gen<'a> {
+                     ctx.push_str(" }");
+                     let call = if write {
+                         let (_, vty) = native(*bits, false);
+-                        format!("self.{cpu_name}.{n}_write_u{bits}(&mut ctx, (addr & {amask}) as {aty}, value as {vty}); return;")
++                        format!("self.{cpu_name}.{n}_write_u{bits}(&mut ctx, (addr & {amask}) as {aty}, value as {vty}); self.flat_dt = self.sig.now - t0; return;")
+                     } else {
+-                        format!("return self.{cpu_name}.{n}_read_u{bits}(&mut ctx, (addr & {amask}) as {aty}) as u128;")
++                        format!("let v = self.{cpu_name}.{n}_read_u{bits}(&mut ctx, (addr & {amask}) as {aty}) as u128; self.flat_dt = self.sig.now - t0; return v;")
+                     };
+-                    let _ = writeln!(hook, "        if bits == {bits} && (addr & {amask}) >= {lo:#x} && (addr & {amask}) <= {hi:#x}{guard} {{ let mut ctx = {ctx}; {call} }}");
++                    let cond = format!("bits == {bits} && (addr & {amask}) >= {lo:#x} && (addr & {amask}) <= {hi:#x}{guard}");
++                    let _ = writeln!(hook, "        if {cond} {{ let t0 = self.sig.now; let mut ctx = {ctx}; {call} }}");
++                    // A kernel's device write: the istream space's, lazy.
++                    if write && *lazy && self.isa.istream.as_ref().is_some_and(|i| i.space == sp.def) {
++                        let (_, vty) = native(*bits, false);
++                        let _ = writeln!(dev_ok, "        if {cond} {{ return true; }}");
++                        let _ = writeln!(dev_write, "        if {cond} {{ let t0 = self.sig.now; let mut ctx = {ctx}; self.{cpu_name}.{n}_write_u{bits}(&mut ctx, (addr & {amask}) as {aty}, value as {vty}); let dt = self.sig.now - t0; self.sig.now = t0; return Some(dt); }}");
++                    }
+                 }
+                 let hook = hook.as_str();
+                 if write {
+@@ -1934,6 +1965,12 @@ impl<'a> Gen<'a> {
+                 }
+             }
+         }
++        if !dev_write.is_empty() {
++            let _ = write!(
++                bus_impl,
++                "    #[allow(unused_variables)]\n    fn dev_ok(&mut self, addr: u64, n: u64) -> bool {{\n        let bits = (n * 8) as u32;\n{dev_ok}        false\n    }}\n    #[allow(unused_variables)]\n    fn dev_write(&mut self, addr: u64, n: u64, value: u128) -> Option<clock::Time> {{\n        let bits = (n * 8) as u32;\n{dev_write}        None\n    }}\n    fn dev_last(&self) -> clock::Time {{ self.flat_dt }}\n"
++            );
++        }
+         // Instruction fetches: the fetch handler (else the read handler),
+         // timed as code; and retire, which overlaps execution with them.
+         if let Some(ist) = &self.isa.istream {
+diff --git a/hdl/crates/machine-runtime/src/bulk.rs b/hdl/crates/machine-runtime/src/bulk.rs
+index fb72639..8e651e2 100644
+--- a/hdl/crates/machine-runtime/src/bulk.rs
++++ b/hdl/crates/machine-runtime/src/bulk.rs
+@@ -94,6 +94,28 @@ pub trait Element {
+     fn cells(&mut self, mem: u32) -> &mut [u8] {
+         &mut []
+     }
++    /// A write to a device (not direct memory) the element may make as a
++    /// block: the split cycles it costs, where the board reaches the device
++    /// by a flattened path whose access is lazy (its effect does not depend
++    /// on the time). None: not so.
++    #[allow(unused_variables)]
++    fn dev(&mut self, a: u64, n: u64) -> Option<u32> {
++        None
++    }
++    /// That write, made, its time not charged: the time it took.
++    #[allow(unused_variables)]
++    fn dev_write(&mut self, a: u64, n: u64, v: u128) -> Option<u128> {
++        None
++    }
++    /// The time the last flattened access took (the period measured's).
++    fn dev_last(&mut self) -> u128 {
++        0
++    }
++    /// The time the elements made took past what the periods measured
++    /// (device writes that took other than the measured one's), for the
++    /// caller to charge.
++    #[allow(unused_variables)]
++    fn extra(&mut self, dt: i128) {}
+ }
+ 
+ fn mask(w: u32) -> u64 {
+@@ -145,14 +167,20 @@ pub fn run<E: Element>(e: &mut E, max: u64, per: u64) -> u64 {
+     if m == 0 {
+         return 0;
+     }
+-    // Where the element is, and whether it reaches direct memory at all.
++    // Where the element is, and whether it reaches direct memory at all
++    // (or, a write, a device it may write as a block).
+     let Some(d0) = e.dry() else { return 0 };
+     let n = sh.bytes;
++    let mut dev = [false; 2];
+     for q in 0..sh.accesses {
+         if e.cost(d0.addrs[q], n, sh.writes[q]).is_none() {
+-            return 0;
++            if !sh.writes[q] || sh.cond || e.dev(d0.addrs[q], n).is_none() {
++                return 0;
++            }
++            dev[q] = true;
+         }
+     }
++    let devs = dev.iter().any(|d| *d);
+     // How it moves them (the count by one down); from the period measured
+     // to the elements made, none carries out of the width it moves in.
+     let mut s = [0i128; MOVING];
+@@ -188,7 +216,7 @@ pub fn run<E: Element>(e: &mut E, max: u64, per: u64) -> u64 {
+     }
+     let at = |q: usize, j: i128| (d0.addrs[q] as i128 + j * step[q]) as u64;
+     // In one direct memory whose costs repeat with the period: a block.
+-    if let Some(made) = block(e, &d0, &step, m, per) {
++    if let Some(made) = if devs { None } else { block(e, &d0, &step, m, per) } {
+         if made == 0 {
+             return 0;
+         }
+@@ -199,23 +227,33 @@ pub fn run<E: Element>(e: &mut E, max: u64, per: u64) -> u64 {
+         e.commit(&end);
+         return made;
+     }
+-    // What each access of the period measured cost.
++    // What each access of the period measured cost (a device write: its
++    // split cycles, and the time the last flattened access took).
++    let last = e.dev_last();
++    let cost = |e: &mut E, q: usize, a: u64| -> Option<(u32, u128)> {
++        if dev[q] {
++            e.dev(a, n).map(|s| (s, last))
++        } else {
++            e.cost(a, n, sh.writes[q])
++        }
++    };
+     let mut paid = [(0u32, 0u128); 128];
+     for jj in 0..per as usize {
+         let j = jj as i128 - per as i128;
+         for q in 0..sh.accesses {
+-            match e.cost(at(q, j), n, sh.writes[q]) {
++            match cost(e, q, at(q, j)) {
+                 Some(x) => paid[jj * 2 + q] = x,
+                 None => return 0,
+             }
+         }
+     }
++    let mut extra: i128 = 0;
+     let mut made: u64 = 0;
+     'run: while made < m {
+         for jj in 0..per as usize {
+             let j = (made as usize + jj) as i128;
+             for q in 0..sh.accesses {
+-                if e.cost(at(q, j), n, sh.writes[q]) != Some(paid[jj * 2 + q]) {
++                if cost(e, q, at(q, j)) != Some(paid[jj * 2 + q]) {
+                     break 'run;
+                 }
+             }
+@@ -234,13 +272,22 @@ pub fn run<E: Element>(e: &mut E, max: u64, per: u64) -> u64 {
+         }
+         for jj in 0..per {
+             let j = (made + jj) as i128;
++            // (A device write: made, its time against the measured one's.)
++            let mut put = |e: &mut E, q: usize, a: u64, v: u128| {
++                if dev[q] {
++                    let dt = e.dev_write(a, n, v).unwrap_or(last);
++                    extra += dt as i128 - last as i128;
++                } else {
++                    e.poke(a, n, v);
++                }
++            };
+             match sh.kind {
+                 Kind::Fill => {
+-                    e.poke(at(0, j), n, d0.value);
++                    put(e, 0, at(0, j), d0.value);
+                 }
+                 Kind::Copy => {
+                     let x = e.peek(at(0, j), n).unwrap_or(0);
+-                    e.poke(at(1, j), n, x);
++                    put(e, 1, at(1, j), x);
+                 }
+                 Kind::Read => {}
+             }
+@@ -255,6 +302,7 @@ pub fn run<E: Element>(e: &mut E, max: u64, per: u64) -> u64 {
+         end[q] = (r0[q] as i128 + made as i128 * s[q]) as u64;
+     }
+     e.commit(&end);
++    e.extra(extra);
+     made
+ }
+ 

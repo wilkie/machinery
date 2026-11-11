@@ -592,4 +592,9 @@ system At386Vga {
     /// (MAME's quantum): a repeated string instruction's batch ends at the
     /// catch-up.
     profile quantum { default: model; memory: direct; core: jit; sync: quantum(1 ms); events: block; repeat: bulk; }
+    /// As `blocks`, with video memory as DOSBox keeps it: a write to it does
+    /// not first bring the VGA's beam up to the present (lines drawn after
+    /// show it, as DOSBox draws lines at its own events), registers still
+    /// caught up.
+    profile lazy { default: model; memory: direct; core: jit; sync: block; events: block; repeat: bulk; devices: lazy; }
 }

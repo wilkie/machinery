@@ -16,7 +16,8 @@ prof, game = sys.argv[1], sys.argv[2]
 # compare_games.py's windows.
 G = {"lemm": ("lemm.img", None, 40, 90, ""), "jetpack": ("jetpack.img", None, 60, 180, ""),
      "omf": ("omf.img", "omf_hd.img", 160, 240, "45:1c")}[game]
-exe = max((os.path.join(d, f) for d in [f"{H}/target/compare/cargo-{prof}/release/deps"] for f in os.listdir(d)
+# (`PROFILE_EXE`: another build's test binary.)
+exe = os.environ.get("PROFILE_EXE") or max((os.path.join(d, f) for d in [f"{H}/target/compare/cargo-{prof}/release/deps"] for f in os.listdir(d)
            if f.startswith("at386-") and not f.endswith(".d")), key=os.path.getmtime)
 PERIOD = 5_000_000
 def cat(dso, sym):

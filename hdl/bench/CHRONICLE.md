@@ -116,6 +116,8 @@ Games (host instructions an emulated second, `blocks`, drawing none;
 | 2026-11-10 | buses | flattening, the bridge alone sized by hand (the processor model's path kept) | Lemmings −7.6% | sizing (exact) | entry below |
 | 2026-11-10 | buses | flattening: the bridge's context again per device holding that device alone, used where the generator proves the handler's calls all go to it | Lemmings −7.6%, Jetpack −3.5%, One Must Fall −0.3% undrawn | kept | e543fc9 |
 | 2026-11-11 | JIT | superblocks: a hot run compiled with the runs that followed it, joined by seams | exact; One Must Fall's hops halved, but Lemmings +2%, One Must Fall +2.9%, Jetpack 0 | not kept | experiments/2026-11-11-superblocks.patch |
+| 2026-11-11 | devices | `devices: lazy` (profile `lazy`): a write to what the ticks read skips the catch-up when that is `mem` alone (video memory, as DOSBox keeps it) | Lemmings −19.5% undrawn, −8% drawn; Jetpack −1.4%, One Must Fall −1.3% | kept (a concession) | (this entry's commit) |
+| 2026-11-11 | buses | `bus: approximate`: only the processor's bus charges time (the ISA cycles and waits free) | Lemmings, Jetpack about 2x an emulated second: the PC runs faster and spins more; 273 a guest instruction against 264 | not kept | experiments/2026-11-11-bus-approximate.patch |
 
 ## Entries
 
@@ -478,6 +480,66 @@ suggested, each measured (`blocks`, drawing none):
   from its hot exits) rather than from the last link, and the key
   compared by value at a seam for far transfers.
 - Code: `experiments/2026-11-11-superblocks.patch`, on e543fc9.
+
+### 2026-11-11: where the games' windows go, again
+
+`profile_game.py` (`PROFILE_EXE`: the e543fc9 crate), `blocks`, drawing
+none, host instructions a guest instruction (2026-11-10's in brackets):
+
+| | Lemmings | Jetpack | One Must Fall |
+|---|---|---|---|
+| total (DOSBox dynamic, whole: 63 / 59 / 36) | 264 (306) | 329 (348) | 128 (139) |
+| compiled code | 60 | 83 | 70 |
+| the VGA | 87 | 33 | 2 |
+| the board's buses | 45 | 20 | 4 |
+| devices | 26 | 27 | 7 |
+| the JIT's glue (entries, shims) | 20 | 82 | 16 |
+| the interpreter | 20 | 53 | 12 |
+| compiling | 5 | 7 | 7 |
+
+Our compiled code alone costs about what DOSBox spends on everything
+(Lemmings, Jetpack); the rest is what DOSBox does not model (an access's
+bus cycles, the devices caught up to it) and the hops between runs.
+
+### 2026-11-11: `devices: lazy` (kept, a concession)
+
+- Idea: DOSBox's VGA writes video memory without drawing anything up to
+  the present; lines are drawn at its own events. Ours catches the VGA
+  up before a write to video memory, because the scanlines it draws
+  later read the planes (lazy catch-up, 2026-11-10, refuses it).
+- Change: a profile option, `devices: lazy`: the lazy catch-up's rule
+  allows writes to what the ticks read where that is a `mem` alone (not a
+  state: registers, which time the beam, still catch it up). With
+  flattening, the VGA's memory writes now take the flattened path with
+  no catch-up and no deadline. A profile `lazy`: `blocks` with it.
+- Measured (windows): Lemmings 0.692 → 0.557 G undrawn (−19.5%), 1.642 →
+  1.507 G drawn (−8%); Jetpack 1.114 → 1.098 G, One Must Fall 0.687 →
+  0.678 G. Per guest instruction, Lemmings 264 → 212: the VGA 87 → 49,
+  devices 26 → 12.
+- What it changes: Lemmings' 18 shots over 90 s, and One Must Fall's 24
+  over 240 s, byte for byte the same as `blocks` (they draw to pages
+  they are not showing); Jetpack's differ in 3 of 18, by 104-176 pixels
+  in 12-20 rows (a sprite, the score, drawn mid-frame). The end state
+  (memory, time) is the same in all three.
+- Outcome: kept, as a concession (`EXACT` false); `blocks` unchanged.
+
+### 2026-11-11: `bus: approximate` (not kept)
+
+- Idea: collapse the bus timing to an approximation, as DOSBox charges
+  an access nothing past its instruction: only the processor's own bus
+  charges time; the transactions a device starts (the AT bus
+  controller's ISA cycles and wait states, the DMA's) are free.
+- Measured: host instructions an emulated second doubled (Lemmings
+  0.692 → 1.346 G, Jetpack 1.114 → 2.263 G; One Must Fall 0.699 G): the
+  PC got faster, so in an emulated second the games ran more instructions
+  (Lemmings 2.62 → 4.93 M), waiting on the retrace and the timer. A guest
+  instruction cost no less (273 against 264): the time arithmetic it
+  drops was never the cost; "the board's buses" is the layers.
+- Learned: DOSBox's cheap accesses are cheap because there are no
+  layers, not because they take no time; and it fixes the instruction
+  rate (`cycles=`), which keeps a faster bus from turning into more
+  spinning. Making accesses free without that is `cycles=max`.
+- Code: `experiments/2026-11-11-bus-approximate.patch`.
 
 ## Open leads
 

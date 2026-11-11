@@ -643,13 +643,13 @@ fn i386_at_boots_dos() {
     assert!(!checked.has_errors());
     // The exact build, and the emulator with the trace core: the same DOS
     // boots and installs on both.
-    for (profile, dir) in [("fast", "at386vga"), ("trace", "at386vga-trace"), ("jit", "at386vga-jit"), ("approx", "at386vga-approx"), ("blocks", "at386vga-blocks"), ("quantum", "at386vga-quantum")] {
+    for (profile, dir) in [("fast", "at386vga"), ("trace", "at386vga-trace"), ("jit", "at386vga-jit"), ("approx", "at386vga-approx"), ("blocks", "at386vga-blocks"), ("quantum", "at386vga-quantum"), ("lazy", "at386vga-lazy")] {
         let src = generate_system(&checked, "At386Vga", Some(profile)).unwrap_or_else(|e| panic!("{e}"));
         // `repeat: bulk(n)`: the memory streams run through kernels; the
         // port streams do not.
         for k in ["Movs", "Stos", "Lods", "Scas", "Cmps"] {
             for w in ["b", "_16", "_32"] {
-                assert_eq!(src.contains(&format!("pub fn bulk_{k}{w}(")), matches!(profile, "blocks" | "quantum"), "{profile}: bulk_{k}{w}");
+                assert_eq!(src.contains(&format!("pub fn bulk_{k}{w}(")), matches!(profile, "blocks" | "quantum" | "lazy"), "{profile}: bulk_{k}{w}");
             }
         }
         assert!(!src.contains("pub fn bulk_Insb(") && !src.contains("pub fn bulk_Outsb("), "a port stream has no kernel");

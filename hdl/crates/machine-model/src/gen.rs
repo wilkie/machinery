@@ -161,6 +161,7 @@ pub struct Gen<'a> {
     sync_quantum: Option<u128>,
     sync_block: bool,
     events_block: bool,
+    devices_lazy: bool,
     /// `repeat: bulk(n)`: n, or 0 (`repeat: bulk`: unbounded).
     repeat_bulk: u32,
     /// `repeat: bulk` (no count): a batch ends where a device is due or an
@@ -221,6 +222,7 @@ pub fn generate_system(
     // The profile's core: the trace core is planned before the processor is
     // emitted (assignments bump its epoch).
     let prof = profile.and_then(|n| sys.profiles.iter().find(|p| p.name == n));
+    g.devices_lazy = prof.is_some_and(|p| p.devices_lazy);
     if prof.is_some_and(|p| matches!(p.core, hir::Core::Trace | hir::Core::Jit)) {
         if !prof.is_some_and(|p| p.direct_memory) {
             return Err(GenError::new("`core: trace` and `core: jit` need `memory: direct` (code pages are counted in direct memory)"));
@@ -322,6 +324,7 @@ impl<'a> Gen<'a> {
             sync_quantum: None,
             sync_block: false,
             events_block: false,
+            devices_lazy: false,
             repeat_bulk: 0,
             repeat_due: false,
             bulk_kernels: Vec::new(),

@@ -1082,6 +1082,11 @@ pub struct Profile {
     /// bulk` (0 here): as many times as come before a device is due or an
     /// edge waits.
     pub repeat_bulk: Option<u32>,
+    /// `devices: lazy`: a transaction skips its responder's catch-up (and
+    /// its deadline's) when the handler reads nothing the device's ticks
+    /// write, and what it writes that they read is `mem` alone (video
+    /// memory, not registers): the ticks see such writes early.
+    pub devices_lazy: bool,
     pub default: Level,
     /// Instance paths (`vga`, `vga.crtc`) and their level.
     pub overrides: Vec<(String, Level)>,

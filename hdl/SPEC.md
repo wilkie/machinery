@@ -1915,6 +1915,19 @@ system PcAt386 {
     istream's `boundary` fn) where a compiled run is entered or goes
     round, not past each compiled step: an interrupt is taken up to a run
     late, a loop's at its back-edge (QEMU's block starts).
+  - `devices: lazy` widens lazy catch-up (section 12, "Lazy
+    catch-up"): a transaction skips its responder's catch-up, and its
+    deadline is unchanged, when its handler reads nothing the device's
+    ticks write, and what it writes that they read is a `mem` alone,
+    never a state (video memory, not the registers that time the
+    beam). The ticks then see such a write early: a line drawn after it
+    shows it though the beam had not reached the line when it was made
+    (DOSBox, whose VGA draws lines at its own events, keeps video memory
+    so). Writes to a device's registers, and reads of what its ticks
+    write (the PIT's counter, the VGA's status), still catch it up. Any
+    core. On the 386 AT the VGA's memory writes qualify: Xmas Lemmings'
+    window 19.5% cheaper undrawn and 8% drawn, its frames the same (it
+    draws to pages it is not showing).
   - `timing: approximate` charges a compiled step its code fetch as if
     the bus were serial and its cycles in one add, with no prefetch
     overlap: emulated time runs differently (on the 386 board, POST

@@ -301,6 +301,7 @@ impl Checker<'_> {
                     let mut sync_block = false;
                     let mut events_block = false;
                     let mut repeat_bulk = None;
+                    let mut devices_lazy = false;
                     for e in &p.entries {
                         let one = |n: &str| e.target.segments.len() == 1 && e.target.segments[0].name == n;
                         if one("repeat") {
@@ -310,6 +311,17 @@ impl Checker<'_> {
                                 ("bulk", None) => repeat_bulk = Some(0),
                                 _ => {
                                     self.error(module, "E1049", e.span, "`repeat:` is `iteration`, `bulk` or `bulk(<n>)`, n a count of at least 1");
+                                    ok = false;
+                                }
+                            }
+                            continue;
+                        }
+                        if one("devices") {
+                            match (e.level.name.as_str(), e.arg.is_some()) {
+                                ("exact", false) => devices_lazy = false,
+                                ("lazy", false) => devices_lazy = true,
+                                (other, _) => {
+                                    self.error(module, "E1049", e.level.span, format!("unknown devices `{other}` (expected `exact` or `lazy`, no argument)"));
                                     ok = false;
                                 }
                             }
@@ -444,6 +456,7 @@ impl Checker<'_> {
                         sync_block,
                         events_block,
                         repeat_bulk,
+                        devices_lazy,
                         default,
                         overrides,
                     });

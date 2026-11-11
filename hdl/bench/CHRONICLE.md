@@ -63,6 +63,7 @@ Games (host instructions an emulated second, `blocks`, drawing none;
 | 2026-11-10 | ed27d7f | 0.80 G | 1.18 G | 0.74 G | the harness's stop test |
 | 2026-11-10 | 857c893 | 0.77 G | 1.17 G | 0.69 G | the VGA's beam, runs back before their start |
 | 2026-11-10 | e543fc9 | 0.69 G | 1.11 G | 0.69 G | lazy catch-up, the chunky copy, flattening |
+| 2026-11-11 | (this entry's commit) | 0.61 G | 1.03 G | 0.69 G | flattening at the processor, deadlines kept after status reads (`lazy`: 0.46 / 1.01 / 0.68 G) |
 
 ## Index
 
@@ -119,6 +120,7 @@ Games (host instructions an emulated second, `blocks`, drawing none;
 | 2026-11-11 | devices | `devices: lazy` (profile `lazy`): a write to what the ticks read skips the catch-up when that is `mem` alone (video memory, as DOSBox keeps it) | Lemmings −19.5% undrawn, −8% drawn; Jetpack −1.4%, One Must Fall −1.3% | kept (a concession) | dab3cbe |
 | 2026-11-11 | buses | `bus: approximate`: only the processor's bus charges time (the ISA cycles and waits free) | Lemmings, Jetpack about 2x an emulated second: the PC runs faster and spins more; 273 a guest instruction against 264 | not kept | experiments/2026-11-11-bus-approximate.patch |
 | 2026-11-11 | buses | flattening at the processor: its context again per bridge variant (bridge and device), proved for its space handlers; transaction-starting model code `#[inline]` | `lazy`: Lemmings 0.557 → 0.529 G (−5%), drawn −1.9%, Jetpack −0.8%, One Must Fall 0 | kept | ad19cad |
+| 2026-11-11 | devices | a transaction whose handler writes nothing the device's ticks read leaves its deadline (not made due): the VGA's status reads | `lazy`: Lemmings −12.5%, drawn −4.5%, Jetpack −7.1%; `blocks` with ad19cad: Lemmings 0.692 → 0.608 G, Jetpack 1.114 → 1.029 G | kept | (this entry's commit) |
 
 ## Entries
 
@@ -571,6 +573,29 @@ bus cycles, the devices caught up to it) and the hops between runs.
 - Left on Lemmings' path: the VGA's status port read (the beam caught
   up to report the retrace: `catch_up_vga`, `board_sync_due`,
   `on_port_read`, about 16%), which DOSBox answers from the time.
+
+### 2026-11-11: a deadline kept after a status read
+
+- Idea: a transaction catches its device up and then makes it due, so
+  the next sync catches it up again and works every device's deadline
+  out anew (`board_sync_due`). That is needed when the handler may have
+  changed what the device schedules; a status read changes nothing its
+  ticks read, and the deadline the catch-up just set stands. Lemmings
+  polls the VGA's status for the retrace: after processor flattening,
+  `catch_up_vga`, `board_sync_due` and `on_port_read` were about 16% of
+  its window.
+- Change: the generator leaves out the make-due after a transaction
+  whose handler, in every space of the responder's ranges, writes
+  nothing the device's ticks read (the effects analysis lazy catch-up
+  uses).
+- Exact: `jit` at 240 M of Lemmings and Jetpack ends as `trace` did; the
+  full test round passes.
+- Measured (none drawn): `lazy`: Lemmings 0.529 → 0.463 G (−12.5%),
+  drawn 1.478 → 1.412 G, Jetpack 1.089 → 1.012 G (−7.1%), One Must Fall
+  0.677 G. `blocks` (with the processor's flattening): Lemmings 0.692 →
+  0.608 G, Jetpack 1.114 → 1.029 G, One Must Fall 0.687 G.
+- Left: Jetpack's dispatcher (`jit_burst`, 24% of its window, spread
+  over its whole body: the hop's bookkeeping, not one spot).
 
 ## Open leads
 

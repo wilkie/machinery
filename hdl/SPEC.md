@@ -1975,7 +1975,13 @@ drives), and `system::System`:
   have passed. Anything that reaches it still catches it up first and
   then makes it due again, so skipping never changes behaviour: a
   transaction it answers, a signal or wire edge delivered to one of its
-  handlers, and a host `with_<instance>` call. A device that must notice
+  handlers, and a host `with_<instance>` call. A transaction whose
+  handler writes nothing its ticks read (in the space the board decodes
+  it in: a status register's read) leaves the deadline the catch-up set:
+  what the ticks do next is unchanged (`MACHINE_GEN_NOSTILL` makes it due
+  again regardless). On the 386 AT the VGA's status reads, polled for the
+  retrace, no longer send the next sync through every device's deadline:
+  Xmas Lemmings 12% cheaper, Jetpack 7%, every result the same. A device that must notice
   an edge it has no other use for declares an empty handler for it (the
   8237 wakes on `on dma.dreq(...) { }`). `catch_up_all()` catches every
   device up regardless, for a host about to read a device's state, such

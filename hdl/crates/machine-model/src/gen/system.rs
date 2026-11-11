@@ -1410,7 +1410,29 @@ impl<'a> Gen<'a> {
                                 }
                                 _ => ctx_call(&base_ctx),
                             };
-                            let call = format!("{{ let r = {sel_call};{} r }}", make_due(si, "self", true));
+                            // The responder may have changed what it schedules:
+                            // it is due again after the access, unless its
+                            // handler (in every space its ranges are in)
+                            // writes nothing its ticks read: caught up, its
+                            // deadline stands.
+                            let still = match dev.model.handlers.iter().find(|h| matches!(h.kind, HandlerKind::Transaction { port, transaction } if port == *sp && transaction == tr.def)) {
+                                Some(h) if ticking(si) && std::env::var_os("MACHINE_GEN_NOSTILL").is_none() => {
+                                    let si_space = tr.params.iter().position(|(n, _)| n == "space").and_then(|k| h.params.get(k).copied());
+                                    let mut vs: Vec<Option<i128>> = ranges.iter().map(|r| r.space).collect();
+                                    vs.sort();
+                                    vs.dedup();
+                                    if vs.is_empty() {
+                                        vs.push(None);
+                                    }
+                                    vs.iter().all(|v| self.writes_nothing_ticks_read(dev.model, h, match (v, si_space) {
+                                        (Some(v), Some(l)) => Some((l, *v)),
+                                        _ => None,
+                                    }))
+                                }
+                                _ => false,
+                            };
+                            let due = if still { String::new() } else { make_due(si, "self", true) };
+                            let call = format!("{{ let r = {sel_call};{due} r }}");
                             let Some(a) = addr.clone() else {
                                 // Not decoded: offered to each responder that
                                 // handles it, in binding order, until one
@@ -2872,6 +2894,21 @@ impl Gen<'_> {
         }
         pass(true);
         Some(calls.into_inner())
+    }
+
+    /// Whether `handler`, in the space `known` gives, writes nothing the
+    /// device's ticks read (so, the device caught up first, its deadline
+    /// stands after it).
+    fn writes_nothing_ticks_read(&self, model: &hir::ModelBody, handler: &hir::Handler, known: Option<(u32, i128)>) -> bool {
+        let mut tick = Effects::default();
+        let mut seen = Vec::new();
+        for h in model.handlers.iter().filter(|h| matches!(h.kind, HandlerKind::Tick { .. })) {
+            self.effects(model, &h.body, None, &mut tick, &mut seen);
+        }
+        let mut acc = Effects::default();
+        let mut seen = Vec::new();
+        self.effects(model, &handler.body, known, &mut acc, &mut seen);
+        !acc.writes.iter().any(|c| tick.reads.contains(c))
     }
 
     /// Whether an access answered by `handler` (of a device whose ticks are

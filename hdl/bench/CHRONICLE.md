@@ -619,11 +619,8 @@ bus cycles, the devices caught up to it) and the hops between runs.
   the video copies.
 - Why: Lemmings' hot copy is not a `REP`. It is a masked blit through
   the VGA's latches: `mov al, es:[di]` (a read, loading the latches),
-  `movsb`, `loop`, a byte at a time; the run goes round once a byte.
-  (On the way: a run's step after its first has its pc known after the
-  element, so a `REP` there is built as a loop that never goes round;
-  correct, as the run then exits and enters the instruction's own run,
-  but worth knowing.)
+  `movsb`, `loop`, a byte at a time; the run goes round once a byte
+  (its `MOVSB` has no `REP`: the compiled step rightly builds no loop).
 - Next: what such a loop costs a byte in compiled code: the `MOVSB`
   element is an outlined call to the interpreter's fn (segment checks,
   then the board's write), and the latch read another; compiled code

@@ -116,7 +116,7 @@ Games (host instructions an emulated second, `blocks`, drawing none;
 | 2026-11-10 | buses | flattening, the bridge alone sized by hand (the processor model's path kept) | Lemmings −7.6% | sizing (exact) | entry below |
 | 2026-11-10 | buses | flattening: the bridge's context again per device holding that device alone, used where the generator proves the handler's calls all go to it | Lemmings −7.6%, Jetpack −3.5%, One Must Fall −0.3% undrawn | kept | e543fc9 |
 | 2026-11-11 | JIT | superblocks: a hot run compiled with the runs that followed it, joined by seams | exact; One Must Fall's hops halved, but Lemmings +2%, One Must Fall +2.9%, Jetpack 0 | not kept | experiments/2026-11-11-superblocks.patch |
-| 2026-11-11 | devices | `devices: lazy` (profile `lazy`): a write to what the ticks read skips the catch-up when that is `mem` alone (video memory, as DOSBox keeps it) | Lemmings −19.5% undrawn, −8% drawn; Jetpack −1.4%, One Must Fall −1.3% | kept (a concession) | (this entry's commit) |
+| 2026-11-11 | devices | `devices: lazy` (profile `lazy`): a write to what the ticks read skips the catch-up when that is `mem` alone (video memory, as DOSBox keeps it) | Lemmings −19.5% undrawn, −8% drawn; Jetpack −1.4%, One Must Fall −1.3% | kept (a concession) | dab3cbe |
 | 2026-11-11 | buses | `bus: approximate`: only the processor's bus charges time (the ISA cycles and waits free) | Lemmings, Jetpack about 2x an emulated second: the PC runs faster and spins more; 273 a guest instruction against 264 | not kept | experiments/2026-11-11-bus-approximate.patch |
 
 ## Entries

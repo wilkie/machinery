@@ -1,0 +1,124 @@
+bus: approximate: only the processor's bus charges time (not kept).
+
+Applies to dab3cbe (git apply from the repository root).
+What it measured: hdl/bench/CHRONICLE.md, 2026-11-11, "bus: approximate".
+(Measured with the profile above and a `dosbox` profile with devices: lazy as well.)
+
+diff --git a/hdl/crates/machine-model/src/gen.rs b/hdl/crates/machine-model/src/gen.rs
+index acfe751..09720aa 100644
+--- a/hdl/crates/machine-model/src/gen.rs
++++ b/hdl/crates/machine-model/src/gen.rs
+@@ -162,6 +162,7 @@ pub struct Gen<'a> {
+     sync_block: bool,
+     events_block: bool,
+     devices_lazy: bool,
++    bus_approx: bool,
+     /// `repeat: bulk(n)`: n, or 0 (`repeat: bulk`: unbounded).
+     repeat_bulk: u32,
+     /// `repeat: bulk` (no count): a batch ends where a device is due or an
+@@ -223,6 +224,7 @@ pub fn generate_system(
+     // emitted (assignments bump its epoch).
+     let prof = profile.and_then(|n| sys.profiles.iter().find(|p| p.name == n));
+     g.devices_lazy = prof.is_some_and(|p| p.devices_lazy);
++    g.bus_approx = prof.is_some_and(|p| p.bus_approx);
+     if prof.is_some_and(|p| matches!(p.core, hir::Core::Trace | hir::Core::Jit)) {
+         if !prof.is_some_and(|p| p.direct_memory) {
+             return Err(GenError::new("`core: trace` and `core: jit` need `memory: direct` (code pages are counted in direct memory)"));
+@@ -325,6 +327,7 @@ impl<'a> Gen<'a> {
+             sync_block: false,
+             events_block: false,
+             devices_lazy: false,
++            bus_approx: false,
+             repeat_bulk: 0,
+             repeat_due: false,
+             bulk_kernels: Vec::new(),
+diff --git a/hdl/crates/machine-model/src/gen/system.rs b/hdl/crates/machine-model/src/gen/system.rs
+index 36eca1b..53b29a1 100644
+--- a/hdl/crates/machine-model/src/gen/system.rs
++++ b/hdl/crates/machine-model/src/gen/system.rs
+@@ -619,7 +619,7 @@ impl<'a> Gen<'a> {
+             profile.unwrap_or("default"),
+             if self.jit { "jit" } else if self.trace.is_some() { "trace" } else { "decode" },
+             prof.is_some_and(|p| p.direct_memory),
+-            !(self.sync_run || self.timing_approx || self.sync_quantum.is_some() || self.sync_block || self.events_block || self.repeat_bulk != 0 || self.devices_lazy)
++            !(self.sync_run || self.timing_approx || self.sync_quantum.is_some() || self.sync_block || self.events_block || self.repeat_bulk != 0 || self.devices_lazy || self.bus_approx)
+         );
+         for (i, c) in sys.clocks.iter().enumerate() {
+             let _ = writeln!(
+@@ -1127,7 +1127,9 @@ impl<'a> Gen<'a> {
+                         } else {
+                             base
+                         };
+-                        let period = format!("clock::C{}", b.clock);
++                        // (`bus: approximate`: a device's transactions are
++                        // free.)
++                        let period = if self.bus_approx && ii != proc_idx { "0".to_string() } else { format!("clock::C{}", b.clock) };
+                         let addr = tr
+                             .params
+                             .iter()
+diff --git a/hdl/crates/machine-sema/src/check/system.rs b/hdl/crates/machine-sema/src/check/system.rs
+index cfb1a40..8893068 100644
+--- a/hdl/crates/machine-sema/src/check/system.rs
++++ b/hdl/crates/machine-sema/src/check/system.rs
+@@ -302,6 +302,7 @@ impl Checker<'_> {
+                     let mut events_block = false;
+                     let mut repeat_bulk = None;
+                     let mut devices_lazy = false;
++                    let mut bus_approx = false;
+                     for e in &p.entries {
+                         let one = |n: &str| e.target.segments.len() == 1 && e.target.segments[0].name == n;
+                         if one("repeat") {
+@@ -316,6 +317,17 @@ impl Checker<'_> {
+                             }
+                             continue;
+                         }
++                        if one("bus") {
++                            match (e.level.name.as_str(), e.arg.is_some()) {
++                                ("exact", false) => bus_approx = false,
++                                ("approximate", false) => bus_approx = true,
++                                (other, _) => {
++                                    self.error(module, "E1049", e.level.span, format!("unknown bus `{other}` (expected `exact` or `approximate`, no argument)"));
++                                    ok = false;
++                                }
++                            }
++                            continue;
++                        }
+                         if one("devices") {
+                             match (e.level.name.as_str(), e.arg.is_some()) {
+                                 ("exact", false) => devices_lazy = false,
+@@ -457,6 +469,7 @@ impl Checker<'_> {
+                         events_block,
+                         repeat_bulk,
+                         devices_lazy,
++                        bus_approx,
+                         default,
+                         overrides,
+                     });
+diff --git a/hdl/crates/machine-sema/src/hir.rs b/hdl/crates/machine-sema/src/hir.rs
+index 2b103e3..fc8882c 100644
+--- a/hdl/crates/machine-sema/src/hir.rs
++++ b/hdl/crates/machine-sema/src/hir.rs
+@@ -1087,6 +1087,10 @@ pub struct Profile {
+     /// write, and what it writes that they read is `mem` alone (video
+     /// memory, not registers): the ticks see such writes early.
+     pub devices_lazy: bool,
++    /// `bus: approximate`: only the processor's own bus charges time; the
++    /// transactions a device starts (a bridge's, a DMA controller's) are
++    /// free, their wait states with them.
++    pub bus_approx: bool,
+     pub default: Level,
+     /// Instance paths (`vga`, `vga.crtc`) and their level.
+     pub overrides: Vec<(String, Level)>,
+diff --git a/hdl/targets/i386/board.machine b/hdl/targets/i386/board.machine
+index 90de695..35e0b1a 100644
+--- a/hdl/targets/i386/board.machine
++++ b/hdl/targets/i386/board.machine
+@@ -597,4 +597,8 @@ system At386Vga {
+     /// show it, as DOSBox draws lines at its own events), registers still
+     /// caught up.
+     profile lazy { default: model; memory: direct; core: jit; sync: block; events: block; repeat: bulk; devices: lazy; }
++    /// As `blocks`, with only the processor's bus charging time: what the
++    /// AT bus controller does on the ISA bus (its cycles and wait states)
++    /// is free, as DOSBox charges an access nothing past its instruction.
++    profile flatbus { default: model; memory: direct; core: jit; sync: block; events: block; repeat: bulk; bus: approximate; }
+ }

@@ -122,7 +122,7 @@ Games (host instructions an emulated second, `blocks`, drawing none;
 | 2026-11-11 | buses | flattening at the processor: its context again per bridge variant (bridge and device), proved for its space handlers; transaction-starting model code `#[inline]` | `lazy`: Lemmings 0.557 → 0.529 G (−5%), drawn −1.9%, Jetpack −0.8%, One Must Fall 0 | kept | ad19cad |
 | 2026-11-11 | devices | a transaction whose handler writes nothing the device's ticks read leaves its deadline (not made due): the VGA's status reads | `lazy`: Lemmings −12.5%, drawn −4.5%, Jetpack −7.1%; `blocks` with ad19cad: Lemmings 0.692 → 0.608 G, Jetpack 1.114 → 1.029 G | kept | 1e7a6e8 |
 | 2026-11-11 | JIT | a copy kernel into device memory: a `REP`'s writes to a flattened, lazy device range made as a block | exact against `lazy`; no change (Lemmings 0.463 → 0.468 G): its hot copy is `mov al, es:[di]; movsb; loop`, no `REP` | not kept | experiments/2026-11-11-device-kernel.patch |
-| 2026-11-11 | JIT | a string instruction's element inlined on a larger budget (1000) where it is not repeating | `lazy`: Lemmings 0.463 → 0.434 G (−6.3%), Jetpack, One Must Fall 0 (a larger budget for every trial: One Must Fall +13 to +34%) | kept | (this entry's commit) |
+| 2026-11-11 | JIT | a string instruction's element inlined on a larger budget (1000) where it is not repeating | `lazy`: Lemmings 0.463 → 0.434 G (−6.3%), Jetpack, One Must Fall 0 (a larger budget for every trial: One Must Fall +13 to +34%) | kept | c194001 |
 
 ## Entries
 

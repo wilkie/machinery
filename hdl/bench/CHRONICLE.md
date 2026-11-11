@@ -118,7 +118,7 @@ Games (host instructions an emulated second, `blocks`, drawing none;
 | 2026-11-11 | JIT | superblocks: a hot run compiled with the runs that followed it, joined by seams | exact; One Must Fall's hops halved, but Lemmings +2%, One Must Fall +2.9%, Jetpack 0 | not kept | experiments/2026-11-11-superblocks.patch |
 | 2026-11-11 | devices | `devices: lazy` (profile `lazy`): a write to what the ticks read skips the catch-up when that is `mem` alone (video memory, as DOSBox keeps it) | Lemmings −19.5% undrawn, −8% drawn; Jetpack −1.4%, One Must Fall −1.3% | kept (a concession) | dab3cbe |
 | 2026-11-11 | buses | `bus: approximate`: only the processor's bus charges time (the ISA cycles and waits free) | Lemmings, Jetpack about 2x an emulated second: the PC runs faster and spins more; 273 a guest instruction against 264 | not kept | experiments/2026-11-11-bus-approximate.patch |
-| 2026-11-11 | buses | flattening at the processor: its context again per bridge variant (bridge and device), proved for its space handlers; transaction-starting model code `#[inline]` | `lazy`: Lemmings 0.557 → 0.529 G (−5%), drawn −1.9%, Jetpack −0.8%, One Must Fall 0 | kept | (this entry's commit) |
+| 2026-11-11 | buses | flattening at the processor: its context again per bridge variant (bridge and device), proved for its space handlers; transaction-starting model code `#[inline]` | `lazy`: Lemmings 0.557 → 0.529 G (−5%), drawn −1.9%, Jetpack −0.8%, One Must Fall 0 | kept | ad19cad |
 
 ## Entries
 

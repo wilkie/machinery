@@ -122,6 +122,7 @@ Games (host instructions an emulated second, `blocks`, drawing none;
 | 2026-11-11 | buses | flattening at the processor: its context again per bridge variant (bridge and device), proved for its space handlers; transaction-starting model code `#[inline]` | `lazy`: Lemmings 0.557 → 0.529 G (−5%), drawn −1.9%, Jetpack −0.8%, One Must Fall 0 | kept | ad19cad |
 | 2026-11-11 | devices | a transaction whose handler writes nothing the device's ticks read leaves its deadline (not made due): the VGA's status reads | `lazy`: Lemmings −12.5%, drawn −4.5%, Jetpack −7.1%; `blocks` with ad19cad: Lemmings 0.692 → 0.608 G, Jetpack 1.114 → 1.029 G | kept | 1e7a6e8 |
 | 2026-11-11 | JIT | a copy kernel into device memory: a `REP`'s writes to a flattened, lazy device range made as a block | exact against `lazy`; no change (Lemmings 0.463 → 0.468 G): its hot copy is `mov al, es:[di]; movsb; loop`, no `REP` | not kept | experiments/2026-11-11-device-kernel.patch |
+| 2026-11-11 | JIT | a string instruction's element inlined on a larger budget (1000) where it is not repeating | `lazy`: Lemmings 0.463 → 0.434 G (−6.3%), Jetpack, One Must Fall 0 (a larger budget for every trial: One Must Fall +13 to +34%) | kept | (this entry's commit) |
 
 ## Entries
 
@@ -626,6 +627,29 @@ bus cycles, the devices caught up to it) and the hops between runs.
   then the board's write), and the latch read another; compiled code
   calling the board's flattened paths for a known segment directly would
   be DOSBox's one-hop page handler.
+
+### 2026-11-11: a string element inlined where it does not repeat
+
+- Idea: Lemmings' blit (`mov al, es:[di]; movsb; loop`) makes each
+  `MOVSB` an outlined call to the interpreter's `movs` fn (the segment
+  fns, the offsets, its read and write through the bus), because trial
+  inlining (400 IR instructions) declines it: inlined, it is about 970.
+- Measured, by `MACHINE_JIT_TRIAL`: 1000 for every trial makes Lemmings
+  0.463 → 0.444 G but One Must Fall 0.678 → 0.911 G (compiling); 1000
+  for the string elements alone, Lemmings 0.434 G but One Must Fall
+  0.867 G; for the string elements at the optimised tier, One Must Fall
+  0.759 G. Inlined string elements left One Must Fall's `REP` kernels
+  making 42.7 M elements where they made 57.9 M (240 s): an inlined
+  element interferes with the kernel's measured period.
+- Change: a string instruction's lowering has two copies of its
+  element: repeating (under the prefix: what the kernel takes) and not
+  (an element alone, as in a `loop`, which no kernel takes). The second
+  copy's calls inline on `JIT_TRIAL_ONCE` (1000; `MACHINE_JIT_TRIAL_ONCE`),
+  the first's on the usual budget.
+- Measured (`lazy`, none drawn): Lemmings 0.463 → 0.434 G (−6.3%),
+  Jetpack 1.013 → 1.012 G, One Must Fall 0.678 → 0.677 G.
+- Exact: `jit` at 240 M of Lemmings and Jetpack ends as `trace` did; the
+  full test round passes.
 
 ## Open leads
 

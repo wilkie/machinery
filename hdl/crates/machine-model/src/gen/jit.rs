@@ -40,6 +40,12 @@ const HOT2: u64 = 1_000_000;
 /// (a memory read through a segment folds in real mode); larger budgets
 /// compile more than they save.
 const JIT_TRIAL: usize = 400;
+/// The same for the element of an instruction with an interruptible
+/// `repeat` when it is not repeating (a string instruction without its
+/// prefix): the instruction entire, no kernel's to take. On Xmas Lemmings'
+/// latched blit (`movsb` in a `loop`) 1000 saves 6%; for every fn it costs
+/// One Must Fall 13% in compiling.
+const JIT_TRIAL_ONCE: usize = 1000;
 
 impl Gen<'_> {
     pub(crate) fn jit_fields(&self) -> &'static str {
@@ -1559,7 +1565,7 @@ impl Gen<'_> {
             }
         }
         let _ = write!(self.out, "    /// Registers and latches narrower than their native type.\n    #[allow(unused_variables)]\n    fn jit_declare_bits(e: &mut machine_jit::Em) {{\n{narrow}    }}\n");
-        let _ = write!(self.out, "    /// The host instructions an outlined fn may take inlined (`JIT_TRIAL`\n    /// in the generator; `MACHINE_JIT_TRIAL` overrides it, for tuning).\n    #[allow(dead_code)]\n    fn jit_trial_budget() -> usize {{\n        static B: std::sync::OnceLock<usize> = std::sync::OnceLock::new();\n        *B.get_or_init(|| std::env::var(\"MACHINE_JIT_TRIAL\").ok().and_then(|v| v.parse().ok()).unwrap_or({JIT_TRIAL}))\n    }}\n");
+        let _ = write!(self.out, "    /// The host instructions an outlined fn may take inlined (`JIT_TRIAL`\n    /// in the generator; `MACHINE_JIT_TRIAL` overrides it, for tuning).\n    #[allow(dead_code)]\n    fn jit_trial_budget() -> usize {{\n        static B: std::sync::OnceLock<usize> = std::sync::OnceLock::new();\n        *B.get_or_init(|| std::env::var(\"MACHINE_JIT_TRIAL\").ok().and_then(|v| v.parse().ok()).unwrap_or({JIT_TRIAL}))\n    }}\n    /// The same for a string instruction's element when it is not\n    /// repeating (`JIT_TRIAL_ONCE`; `MACHINE_JIT_TRIAL_ONCE`).\n    #[allow(dead_code)]\n    fn jit_trial_budget_once() -> usize {{\n        static B: std::sync::OnceLock<usize> = std::sync::OnceLock::new();\n        *B.get_or_init(|| std::env::var(\"MACHINE_JIT_TRIAL_ONCE\").ok().and_then(|v| v.parse().ok()).unwrap_or({JIT_TRIAL_ONCE}))\n    }}\n");
         self.out.push_str(&out);
         Ok(())
     }

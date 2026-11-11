@@ -1724,8 +1724,14 @@ impl Gen<'_> {
                     let _ = write!(back, "let v = e.read(&machine_jit::Place::Mem {{ off: std::mem::offset_of!(Self, latch_{}), n: {n}, bump: 0 }}); e.write(&machine_jit::Place::Mem {{ off: std::mem::offset_of!(Self, r.{}), n: {n}, bump: 0 }}, v); ", ident(&l.name), ident(reg));
                 }
                 let element = format!("{{ let ret = e.local(machine_jit::N::U8, machine_jit::V::K(0)); e.region_begin(); {body} e.region_end(); }}");
+                // Not repeating (no prefix: an element alone, as in a
+                // loop of its own), no kernel takes it, and it is the whole
+                // instruction: what it calls is inlined on a larger budget
+                // (`JIT_TRIAL_ONCE`). Repeating, its element stays as the
+                // kernel's measured period expects.
+                let once = element.replace("Self::jit_trial_budget()", "Self::jit_trial_budget_once()");
                 format!(
-                    "        let w = {when};\n        e.if_(w, |e| {{\n            let s = {skip};\n            e.if_(s, |_| {{}}, |e| {{\n                {element}\n                let more = {next};\n                let c = {cond};\n                let again = e.op(machine_jit::Op::And, more, c, machine_jit::N::Bool);\n                e.if_(again, |e| {{ {back}}}, |_| {{}});\n            }});\n        }}, |e| {element});\n"
+                    "        let w = {when};\n        e.if_(w, |e| {{\n            let s = {skip};\n            e.if_(s, |_| {{}}, |e| {{\n                {element}\n                let more = {next};\n                let c = {cond};\n                let again = e.op(machine_jit::Op::And, more, c, machine_jit::N::Bool);\n                e.if_(again, |e| {{ {back}}}, |_| {{}});\n            }});\n        }}, |e| {once});\n"
                 )
             }
             Some(_) => return Err(GenError::new("lowering: a repeat that is not interruptible")),

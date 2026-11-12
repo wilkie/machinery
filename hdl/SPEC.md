@@ -1703,14 +1703,17 @@ system PcAt386 {
   - A run continues only while the pc is where it goes next (a jump taken
     leaves it).
   - Each direct memory marks the 128-byte blocks of each 4 KB page that
-    hold recorded code; a write to a marked block counts against its page,
-    unmarks the block and notes the page's count in it. A run is replayed
-    while its page's count is unchanged, or none of the blocks it lies in
-    has been written since it was recorded (it then takes the page's
-    count). Writes to data beside code cost nothing; a write to data in a
-    block of code (a counter beside an interrupt handler) costs the runs
-    in that block, not the page's others; code that changes is decoded
-    again.
+    hold recorded code, and within them the bytes that are; a write to a
+    byte of recorded code counts against its page, unmarks its block and
+    notes the page's count in it. A run is replayed while its page's
+    count is unchanged, or none of the blocks it lies in has been written
+    since it was recorded (it then takes the page's count). Writes to data
+    beside code cost nothing, a variable in the same block as code (a
+    counter beside an interrupt handler, a game's state in its code
+    segment) included: only its block's mark is looked at, then its
+    byte's. Code that changes is decoded again. (Jetpack keeps variables
+    in its code's blocks: with blocks alone its runs were recorded again
+    after each write, and ran interpreted; by the byte, 25% cheaper.)
   Interrupts, device catch-up and timing run per instruction as with
   `decode`, so the machine's behaviour and time are the same. A step that
   enters a run stays in one loop for the run's rest (the replay loop):

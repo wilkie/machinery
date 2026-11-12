@@ -270,7 +270,7 @@ impl<'a> Gen<'a> {
                 self.rty(&m.elem)?
             );
             if self.trace.is_some() && m.direct.is_some() {
-                let _ = writeln!(st, "    /// The trace core's code pages of `{}`: per 4 KB page, which 128-byte\n    /// blocks hold recorded code, and writes to them; and those writes in\n    /// all. Per block, the page's write count its last write made (a run\n    /// recorded at a later count holds while none of its blocks is written).\n    pub {}_code: Vec<u32>,\n    pub {}_stamps: Vec<u32>,\n    pub {}_writes: u64,\n    pub {}_hits: Vec<u32>,", m.name, ident(&m.name), ident(&m.name), ident(&m.name), ident(&m.name));
+                let _ = writeln!(st, "    /// The trace core's code pages of `{}`: per 4 KB page, which 128-byte\n    /// blocks hold recorded code, and writes to them; and those writes in\n    /// all. Per block, the page's write count its last write made (a run\n    /// recorded at a later count holds while none of its blocks is written).\n    /// Per byte, whether it is recorded code: a write into a block of code\n    /// to a byte that is not (a variable beside the code) is no code write.\n    pub {}_code: Vec<u32>,\n    pub {}_cbits: Vec<u64>,\n    pub {}_stamps: Vec<u32>,\n    pub {}_writes: u64,\n    pub {}_hits: Vec<u32>,", m.name, ident(&m.name), ident(&m.name), ident(&m.name), ident(&m.name), ident(&m.name));
             }
         }
         let mut memo_init = String::new();
@@ -311,7 +311,7 @@ impl<'a> Gen<'a> {
                 m.len
             );
             if self.trace.is_some() && m.direct.is_some() {
-                let _ = writeln!(st, "            {}_code: vec![0; {}],\n            {}_stamps: vec![0; {}],\n            {}_writes: 0,\n            {}_hits: vec![0; {}],", ident(&m.name), m.len.div_ceil(4096), ident(&m.name), m.len.div_ceil(4096), ident(&m.name), ident(&m.name), m.len.div_ceil(4096) * 32);
+                let _ = writeln!(st, "            {}_code: vec![0; {}],\n            {}_cbits: vec![0; {}],\n            {}_stamps: vec![0; {}],\n            {}_writes: 0,\n            {}_hits: vec![0; {}],", ident(&m.name), m.len.div_ceil(4096), ident(&m.name), m.len.div_ceil(4096) * 64, ident(&m.name), m.len.div_ceil(4096), ident(&m.name), ident(&m.name), m.len.div_ceil(4096) * 32);
             }
         }
         st.push_str(&memo_init);
@@ -1759,7 +1759,7 @@ impl<'a> Gen<'a> {
                                         numbered.push((*si as usize, cells.clone()));
                                         let _ = writeln!(stamps, "            {} => {cells}_stamps.get((page & 0xFF_FFFF) as usize).copied().unwrap_or(0),", numbered.len() - 1);
                                         let _ = writeln!(freshes, "            {} => {{ let p = (page & 0xFF_FFFF) as usize; (0..32).all(|b| mask & (1u32 << b) == 0 || {cells}_hits.get(p * 32 + b).is_some_and(|h| h.wrapping_sub(stamp) as i32 <= 0)) }}", numbered.len() - 1);
-                                        let _ = writeln!(marks, "            {} => {{ if let Some(c) = {cells}_code.get_mut((page & 0xFF_FFFF) as usize) {{ *c |= bits; }} }}", numbered.len() - 1);
+                                        let _ = writeln!(marks, "            {} => {{ let p = (page & 0xFF_FFFF) as usize; if let Some(c) = {cells}_code.get_mut(p) {{ *c |= bits; let k0 = p * 4096 + (addr & 0xFFF) as usize; for k in k0..(k0 + n as usize).min((p + 1) * 4096) {{ if let Some(w) = {cells}_cbits.get_mut(k >> 6) {{ *w |= 1u64 << (k & 63); }} }} }} }}", numbered.len() - 1);
                                         let _ = writeln!(jit_times, "            {} => {{ let last = addr.wrapping_add(n as u64 - 1); Some((last / {unit_bytes} - addr / {unit_bytes} + 1) as clock::Time * {} * {period}) }}", numbered.len() - 1, rbase as u128 + d.wait);
                                         let _ = writeln!(jit_units, "            {} => {{ let last = addr.wrapping_add(n as u64 - 1); Some((addr / {unit_bytes}, last / {unit_bytes}, {} * {period})) }}", numbered.len() - 1, rbase as u128 + d.wait);
                                         let _ = writeln!(charges, "            {} => {{ let last = addr.wrapping_add(n as u64 - 1); let (u0, u1) = (addr / {unit_bytes}, last / {unit_bytes}); let c = u1 - u0 + 1 - (u0 == self.direct_code) as u64; self.direct_code = u1; let t = c as clock::Time * {} * {period}; self.sig.now += t; self.code_time += t; true }}", numbered.len() - 1, rbase as u128 + d.wait);

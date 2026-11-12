@@ -4278,10 +4278,11 @@ fn tail_parent(o: &hir::Operand) -> Option<DefId> {
     }
 }
 
-/// A write to recorded code (the 128-byte block holding byte `k` of the
-/// direct memory whose fields start `cells`, marked as code): its page's
-/// write count bumped, the block unmarked and its last write noted, and
-/// the writes counted. Runs in the page's other blocks hold (`_code_fresh`).
+/// A write into a block of recorded code (the 128-byte block holding byte
+/// `k` of the direct memory whose fields start `cells`, marked as code):
+/// when byte `k` is code, its page's write count bumped, the block (and its
+/// bytes) unmarked and its last write noted, and the writes counted; a byte
+/// beside the code (a variable) is no code write. Runs in the page's other blocks hold (`_code_fresh`).
 pub(crate) fn code_hit(cells: &str, k: &str) -> String {
-    format!("let p = {k} >> 12; {cells}_stamps[p] = {cells}_stamps[p].wrapping_add(1); {cells}_code[p] &= !(1u32 << (({k} >> 7) & 31)); {cells}_hits[{k} >> 7] = {cells}_stamps[p]; {cells}_writes = {cells}_writes.wrapping_add(1);")
+    format!("if ({cells}_cbits[{k} >> 6] >> ({k} & 63)) & 1 != 0 {{ let p = {k} >> 12; {cells}_stamps[p] = {cells}_stamps[p].wrapping_add(1); {cells}_code[p] &= !(1u32 << (({k} >> 7) & 31)); let b = ({k} >> 7) << 1; {cells}_cbits[b] = 0; {cells}_cbits[b + 1] = 0; {cells}_hits[{k} >> 7] = {cells}_stamps[p]; {cells}_writes = {cells}_writes.wrapping_add(1); }}")
 }

@@ -301,14 +301,32 @@ impl Gen<'_> {
         let pc = self.r.{pc0n} as u64;
         let ep = self.tr_epoch;
         let key = self.tkey();
+        // (A run found but not compiled yet: its entry counted here, where
+        // every entry at its start is seen, and compiled once hot.)
+        let found = matches!(self.traces[slot].as_ref(), Some(t) if t.phys == start && t.pc == pc && (t.ok_ep == ep || t.key == key));
+        if !found {{
+            return None;
+        }}
+        let cold = match self.traces[slot].as_mut() {{
+            Some(t) if t.code.addr().is_none() => {{
+                t.hits = t.hits.saturating_add(1);
+                Some(t.hits == Self::jit_hot() && !t.steps.is_empty())
+            }}
+            _ => None,
+        }};
+        if cold == Some(true) {{
+            self.jit_compile(slot);
+        }}
         let (code, len) = match self.traces[slot].as_ref() {{
-            Some(t) if t.phys == start && t.pc == pc && (t.ok_ep == ep || t.key == key) => (t.code.addr()?, t.steps.len() as u64),
-            _ => return None,
+            Some(t) => (t.code.addr()?, t.steps.len() as u64),
+            None => return None,
         }};
         self.trace_close();
         if let Some(t) = self.traces[slot].as_mut() {{
             t.ok_ep = ep;
-            t.hits = t.hits.saturating_add(1);
+            if cold.is_none() {{
+                t.hits = t.hits.saturating_add(1);
+            }}
         }}
         let aep = self.tr_aepoch;
         let prev = self.tr_prev as usize;
@@ -377,23 +395,8 @@ impl Gen<'_> {
         self.bus.after_step();
         r?;
         let mut n = 1;
-        // The step entered a run (and made its first instruction, which may
-        // have been its last).
-        if self.tr_idx == 1 {{
-            let slot = self.tr_cur as usize;
-            let start = self.last_start;
-            let (code, len) = match self.traces[slot].as_mut() {{
-                Some(t) if t.phys == start => {{
-                    t.hits = t.hits.saturating_add(1);
-                    (t.code.addr(), t.steps.len() as u64)
-                }}
-                _ => (None, 0),
-            }};
-            // (Entered at its start the next time the pc is there.)
-            if code.is_none() && len > 0 && self.traces[slot].as_ref().is_some_and(|t| t.hits == Self::jit_hot()) {{
-                self.jit_compile(slot);
-            }}
-        }}
+        // (A run the step entered: its entries are counted where it is looked
+        // up, `jit_lookup`, and it is compiled there once hot.)
         // A run being replayed goes on in the replay loop.
         if self.tr_on && budget > n {{
             n += self.trace_burst(budget - n)?;

@@ -1,0 +1,71 @@
+Runs keep their instructions' bytes; a write to their block that leaves them as they were leaves them be (not kept).
+
+Applies to b47cfd8 (git apply from the repository root).
+What it measured: hdl/bench/CHRONICLE.md, 2026-11-11, "code writes by the byte".
+
+diff --git a/hdl/crates/machine-model/src/gen/trace.rs b/hdl/crates/machine-model/src/gen/trace.rs
+index 466ddbb..fdcce91 100644
+--- a/hdl/crates/machine-model/src/gen/trace.rs
++++ b/hdl/crates/machine-model/src/gen/trace.rs
+@@ -499,7 +499,7 @@ impl Gen<'_> {
+         let jit = self.jit_trace_fields();
+         let _ = write!(
+             self.out,
+-            "/// What the decoder reads besides the bytes and the pc: a run starts\n/// only where it is as it was.\n#[derive(Clone, Copy, Debug, Default, PartialEq)]\npub struct TKey {{\n{key}    /// What the board's direct memory does to addresses (the processor's\n    /// `on <space>.address` hook's wires: `<space>_addr_key`).\n    pub bus: u64,\n}}\n/// An instruction of a run, decoded, and what decoding left behind.\n#[derive(Clone, Copy, Debug)]\npub struct TStep {{\n    pub instr: Instr,\n    /// Its bytes: from the run's start (back before it too, within the\n    /// page), and how many.\n    pub off: i16,\n    pub len: u8,\n    pub known: bool,\n    pub prefix_cycles: u32,\n    pub decode_at: [u8; 16],\n    /// Opcode bytes fetched (`istream {{ opcode }}` runs that often).\n    pub opcodes: u8,\n{step}}}\n/// A run of instructions in a page of code memory, from `phys` (pc\n/// `pc`): valid while the page's write count is `stamp`, or none of its\n/// blocks has been written since. Its key was last\n/// found to hold at epoch `ok_ep`; and the runs that followed it, by pc,\n/// at an address epoch (while it is current, and the key holds, the pc\n/// still leads there).\n#[derive(Clone, Debug)]\npub struct Trace {{\n    pub phys: u64,\n    pub pc: u64,\n    pub key: TKey,\n    pub page: u32,\n    pub stamp: u32,\n    /// The page's 128-byte blocks its bytes are in: while none of them is\n    /// written, it holds though the page's count moved (`_code_fresh`).\n    pub mask: u32,\n    pub ok_ep: u64,\n    pub links: [TLink; 2],\n    pub steps: Vec<TStep>,\n{jit}}}\n/// A run that followed another: at pc `pc`, run `slot` (at `phys`), at\n/// address epoch `ep`; its key last found to hold at key epoch `kep`.\n#[derive(Clone, Copy, Debug, Default)]\npub struct TLink {{\n    pub pc: u64,\n    pub phys: u64,\n    pub ep: u64,\n    pub kep: u64,\n    pub slot: u32,\n}}\n"
++            "/// What the decoder reads besides the bytes and the pc: a run starts\n/// only where it is as it was.\n#[derive(Clone, Copy, Debug, Default, PartialEq)]\npub struct TKey {{\n{key}    /// What the board's direct memory does to addresses (the processor's\n    /// `on <space>.address` hook's wires: `<space>_addr_key`).\n    pub bus: u64,\n}}\n/// An instruction of a run, decoded, and what decoding left behind.\n#[derive(Clone, Copy, Debug)]\npub struct TStep {{\n    pub instr: Instr,\n    /// Its bytes: from the run's start (back before it too, within the\n    /// page), and how many.\n    pub off: i16,\n    pub len: u8,\n    pub known: bool,\n    pub prefix_cycles: u32,\n    pub decode_at: [u8; 16],\n    /// Opcode bytes fetched (`istream {{ opcode }}` runs that often).\n    pub opcodes: u8,\n{step}}}\n/// A run of instructions in a page of code memory, from `phys` (pc\n/// `pc`): valid while the page's write count is `stamp`, or none of its\n/// blocks has been written since. Its key was last\n/// found to hold at epoch `ok_ep`; and the runs that followed it, by pc,\n/// at an address epoch (while it is current, and the key holds, the pc\n/// still leads there).\n#[derive(Clone, Debug)]\npub struct Trace {{\n    pub phys: u64,\n    pub pc: u64,\n    pub key: TKey,\n    pub page: u32,\n    pub stamp: u32,\n    /// The page's 128-byte blocks its bytes are in: while none of them is\n    /// written, it holds though the page's count moved (`_code_fresh`).\n    pub mask: u32,\n    pub ok_ep: u64,\n    pub links: [TLink; 2],\n    pub steps: Vec<TStep>,\n    /// Its instructions' bytes as recorded, from `bytes_lo` past `phys`\n    /// (empty: not kept): a write to its blocks that leaves them as they\n    /// were leaves it be (a variable beside the code).\n    pub bytes: Vec<u8>,\n    pub bytes_lo: i64,\n{jit}}}\n/// A run that followed another: at pc `pc`, run `slot` (at `phys`), at\n/// address epoch `ep`; its key last found to hold at key epoch `kep`.\n#[derive(Clone, Copy, Debug, Default)]\npub struct TLink {{\n    pub pc: u64,\n    pub phys: u64,\n    pub ep: u64,\n    pub kep: u64,\n    pub slot: u32,\n}}\n"
+         );
+         let jt = self.jit_types();
+         self.out.push_str(jt);
+@@ -634,8 +634,18 @@ impl Gen<'_> {
+             return true;
+         }}
+         if !self.bus.{sp}_code_fresh(page, mask, stamp) {{
+-            return false;
++            // A block of it written: it holds if its bytes are as they were
++            // (a variable beside the code), its blocks marked as code again.
++            let Some((phys, lo, n)) = self.traces[slot].as_ref().filter(|t| !t.bytes.is_empty()).map(|t| (t.phys, t.bytes_lo, t.bytes.len())) else {{ return false }};
++            for k in 0..n {{
++                let v = self.bus.direct_peek(phys.wrapping_add_signed(lo + k as i64), 1);
++                if v != Some(self.traces[slot].as_ref().unwrap().bytes[k] as u128) {{
++                    return false;
++                }}
++            }}
++            self.bus.{sp}_code_mark(page, phys.wrapping_add_signed(lo), n as u32);
+         }}
++        let now = self.bus.{sp}_code_stamp(page);
+         if let Some(t) = self.traces[slot].as_mut() {{
+             t.stamp = now;
+         }}
+@@ -848,7 +858,7 @@ impl Gen<'_> {
+             self.trace_close();
+             if let Some(page) = self.bus.{sp}_code_page(start) {{
+                 let stamp = self.bus.{sp}_code_stamp(page);
+-                self.tr_rec = Some(Trace {{ phys: start, pc: self.r.{pc0} as u64, key: self.tkey(), page, stamp, mask: 0, ok_ep: self.tr_epoch, links: [TLink::default(); 2], {jit_init}steps: Vec::new() }});
++                self.tr_rec = Some(Trace {{ phys: start, pc: self.r.{pc0} as u64, key: self.tkey(), page, stamp, mask: 0, ok_ep: self.tr_epoch, links: [TLink::default(); 2], {jit_init}steps: Vec::new(), bytes: Vec::new(), bytes_lo: 0 }});
+                 self.tr_rec_ep = self.tr_epoch;
+             }}
+         }}
+@@ -865,6 +875,23 @@ impl Gen<'_> {
+                     self.tr_prev = u32::MAX;
+                 }}
+                 t.ok_ep = u64::MAX;
++                // Its bytes, while none of its blocks was written since it
++                // was recorded (they are what it was decoded from).
++                if self.bus.{sp}_code_stamp(t.page) == t.stamp || self.bus.{sp}_code_fresh(t.page, t.mask, t.stamp) {{
++                    let lo = t.steps.iter().map(|s| s.off as i64).min().unwrap_or(0);
++                    let hi = t.steps.iter().map(|s| s.off as i64 + s.len as i64).max().unwrap_or(0);
++                    let mut b = Vec::with_capacity((hi - lo).max(0) as usize);
++                    for k in lo..hi {{
++                        match self.bus.direct_peek(t.phys.wrapping_add_signed(k), 1) {{
++                            Some(v) => b.push(v as u8),
++                            None => {{ b.clear(); break; }}
++                        }}
++                    }}
++                    if b.len() as i64 == hi - lo {{
++                        t.bytes = b;
++                        t.bytes_lo = lo;
++                    }}
++                }}
+                 self.traces[slot] = Some(t);
+             }}
+         }}

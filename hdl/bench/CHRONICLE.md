@@ -129,7 +129,7 @@ Games (host instructions an emulated second, `blocks`, drawing none;
 | 2026-11-11 | trace core | a run's bytes kept and compared when its block is written (left be when unchanged) | Jetpack −25% (as by the byte) but One Must Fall +8% (a compare at each write to a variable beside code); with the bytes marks, One Must Fall 0.676 against 0.640 G without it | not kept | experiments/2026-11-11-run-bytes-compared.patch |
 | 2026-11-11 | JIT | a lower compile threshold (`MACHINE_JIT_HOT` 4096, 1024, 256) | Jetpack 1.011 → 1.555, 1.847, 2.923 G (its runs were recorded again after each write: compiling sooner compiled them again) | not kept (no code) | entry below |
 | 2026-11-11 | JIT | a lower compile threshold again, with code writes by the byte (4096, 1024) | Jetpack 0.755 → 0.822, 0.934 G; Lemmings, One Must Fall worse too: the lukewarm runs' compiling costs more than interpreting them | not kept (no code) | entry below |
-| 2026-11-11 | trace core | epochs bumped only when the watched value changes (registers compared, a partly watched register by its watched bits: `EFLAGS`'s VM) | Jetpack 0.755 → 0.749 G (value), → 0.696 G (bits); Lemmings, One Must Fall 0 | kept | (this entry's commit) |
+| 2026-11-11 | trace core | epochs bumped only when the watched value changes (registers compared, a partly watched register by its watched bits: `EFLAGS`'s VM) | Jetpack 0.755 → 0.749 G (value), → 0.696 G (bits); Lemmings, One Must Fall 0 | kept | 7976557 |
 
 ## Entries
 

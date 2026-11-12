@@ -1899,6 +1899,7 @@ impl<'a> Gen<'a> {
                 // Flattening at the processor (above): the access straight
                 // to the bridge's variant, where proved.
                 let mut hook = hook;
+                let mut far = String::new();
                 for (space, bits, w, lo, hi, vi, guard) in &cpu_sel {
                     if *space != sp.def || *w != write {
                         continue;
@@ -1916,9 +1917,20 @@ impl<'a> Gen<'a> {
                     } else {
                         format!("return self.{cpu_name}.{n}_read_u{bits}(&mut ctx, (addr & {amask}) as {aty}) as u128;")
                     };
-                    let _ = writeln!(hook, "        if bits == {bits} && (addr & {amask}) >= {lo:#x} && (addr & {amask}) <= {hi:#x}{guard} {{ let mut ctx = {ctx}; {call} }}");
+                    let line = format!("        if bits == {bits} && (addr & {amask}) >= {lo:#x} && (addr & {amask}) <= {hi:#x}{guard} {{ let mut ctx = {ctx}; {call} }}\n");
+                    hook.push_str(&line);
+                    far.push_str(&line);
                 }
                 let hook = hook.as_str();
+                // From compiled code (which tried direct memory): the
+                // flattened paths first.
+                if !far.is_empty() {
+                    if write {
+                        let _ = write!(bus_impl, "    fn {n}_write_far(&mut self, addr: u64, bits: u32, value: u128) {{\n{far}        self.{n}_write(addr, bits, value)\n    }}\n");
+                    } else {
+                        let _ = write!(bus_impl, "    fn {n}_read_far(&mut self, addr: u64, bits: u32) -> u128 {{\n{far}        self.{n}_read(addr, bits)\n    }}\n");
+                    }
+                }
                 if write {
                     let _ = write!(
                         bus_impl,

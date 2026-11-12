@@ -123,6 +123,7 @@ Games (host instructions an emulated second, `blocks`, drawing none;
 | 2026-11-11 | devices | a transaction whose handler writes nothing the device's ticks read leaves its deadline (not made due): the VGA's status reads | `lazy`: Lemmings −12.5%, drawn −4.5%, Jetpack −7.1%; `blocks` with ad19cad: Lemmings 0.692 → 0.608 G, Jetpack 1.114 → 1.029 G | kept | 1e7a6e8 |
 | 2026-11-11 | JIT | a copy kernel into device memory: a `REP`'s writes to a flattened, lazy device range made as a block | exact against `lazy`; no change (Lemmings 0.463 → 0.468 G): its hot copy is `mov al, es:[di]; movsb; loop`, no `REP` | not kept | experiments/2026-11-11-device-kernel.patch |
 | 2026-11-11 | JIT | a string instruction's element inlined on a larger budget (1000) where it is not repeating | `lazy`: Lemmings 0.463 → 0.434 G (−6.3%), Jetpack, One Must Fall 0 (a larger budget for every trial: One Must Fall +13 to +34%) | kept | c194001 |
+| 2026-11-11 | buses | compiled code's access shims try the board's flattened paths first (`<space>_read_far`), not direct memory again | `lazy`: Lemmings 0.434 → 0.418 G (−3.7%), Jetpack, One Must Fall 0; byte accesses split by alignment (lanes constant) on top: 0.422 G, not kept | kept | (this entry's commit) |
 
 ## Entries
 
@@ -648,6 +649,26 @@ bus cycles, the devices caught up to it) and the hops between runs.
   the first's on the usual budget.
 - Measured (`lazy`, none drawn): Lemmings 0.463 → 0.434 G (−6.3%),
   Jetpack 1.013 → 1.012 G, One Must Fall 0.678 → 0.677 G.
+- Exact: `jit` at 240 M of Lemmings and Jetpack ends as `trace` did; the
+  full test round passes.
+
+### 2026-11-11: compiled code's accesses to the flattened paths first
+
+- Idea: an access compiled code does not make inline (not direct
+  memory) goes to a shim and the board's `mem_read`, which tries direct
+  memory again (the gate's span, the memories' ranges) before the
+  flattened paths: a hop DOSBox makes in one.
+- Change: the `Bus` trait's `<space>_read_far`/`_write_far` (the access,
+  by default); the board's tries its flattened paths first, then the
+  ordinary access (the paths' ranges and direct memory do not overlap,
+  so the order changes nothing); the compiled code's shims call them.
+  A write compiled code declined because it hit recorded code still
+  reaches the board's direct path.
+- Measured (`lazy`, none drawn): Lemmings 0.434 → 0.418 G (−3.7%),
+  Jetpack 1.012 → 1.011 G, One Must Fall 0.677 G.
+- Also sized, by hand on the generated crate: a byte access split four
+  ways by its alignment (so the bridge's lanes are constants): 0.422 G,
+  no better; not kept.
 - Exact: `jit` at 240 M of Lemmings and Jetpack ends as `trace` did; the
   full test round passes.
 

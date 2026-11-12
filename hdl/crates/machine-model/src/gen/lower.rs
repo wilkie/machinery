@@ -1049,7 +1049,21 @@ impl Gen<'_> {
             S::Return(Some(x)) => format!("{{ let v = {}; e.set(ret, v); e.ret(); }}\n", self.jexpr(cx, x)?),
             S::Return(None) => "e.ret();\n".to_string(),
             S::Assign(place, v) if Self::jagg_ty(&place.ty) => format!("{{ let v = {}; let p = {}; for (p, x) in p.iter().zip(v) {{ e.write(p, x); }} }}\n", self.jagg(cx, v)?, self.jagg_place(cx, place)?),
-            S::Assign(place, v) => format!("{{ let v = {}; let p = {}; e.write(&p, v); }}\n", self.jexpr(cx, v)?, self.jplace(cx, place)?),
+            S::Assign(place, v) => match (&place.kind, self.trace_bump_masks(place)) {
+                // (A register some epoch watches part of: those bits.)
+                (H::Register(d), Some(m)) => {
+                    let (_, r) = self.regs[d];
+                    let Ty::UInt(n) = &r.ty else { return Err(GenError::new("lowering: a register that is not an integer")) };
+                    format!(
+                        "{{ let v = {}; let p = machine_jit::Place::Mem {{ off: std::mem::offset_of!(Self, r.{}), n: {}, bump: 0 }}; e.write_watched(&p, v, [{:#x}, {:#x}, {:#x}]); }}\n",
+                        self.jexpr(cx, v)?,
+                        ident(&r.name),
+                        nname(native(*n, false).0, false),
+                        m[0], m[1], m[2]
+                    )
+                }
+                _ => format!("{{ let v = {}; let p = {}; e.write(&p, v); }}\n", self.jexpr(cx, v)?, self.jplace(cx, place)?),
+            },
             S::Raise(d, args) => {
                 if cx.timing {
                     return Err(GenError::new("lowering: a raise in a timing entry"));

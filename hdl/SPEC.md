@@ -1696,10 +1696,16 @@ system PcAt386 {
   - Every assignment the compiler emits to state the decoder or the
     istream's address, window and limit fns read, other than the pc, bumps
     an epoch, field by field (a far jump, a task switch, a `CR0` or `CR3`
-    write, a TLB fill; not a carry flag, not `DS`). A run stops when it
-    changes; a run that followed another is entered from it directly
-    (chained) while the epoch of what is not in the key is unchanged and
-    the key holds.
+    write, a TLB fill; not a carry flag, not `DS`), when it changes what
+    was there: a register set to what it held bumps nothing, and a whole
+    register of which only some bits are read (`EFLAGS`, whose `VM` bit
+    maps the pc) bumps only when those change. The interpreter's
+    assignments and compiled code's writes compare alike. A run stops
+    when an epoch changes; a run that followed another is entered from it
+    directly (chained) while the epoch of what is not in the key is
+    unchanged and the key holds. (Jetpack's far transfers set `CS_REAL` to
+    1, and its `POPF`s rewrite `EFLAGS`: each bumped the address epoch
+    and cut every link; compared, 7.8% cheaper.)
   - A run continues only while the pc is where it goes next (a jump taken
     leaves it).
   - Each direct memory marks the 128-byte blocks of each 4 KB page that

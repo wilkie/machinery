@@ -957,15 +957,30 @@ impl<'a, 'f> Em<'a, 'f> {
         }
     }
 
-    /// Write a place (the value already of the place's type).
+    /// Write a place (the value already of the place's type). A write
+    /// that bumps epochs bumps them only when the value changes (the
+    /// interpreter's assignments do the same).
     pub fn write(&mut self, p: &Place, v: V) {
         if !self.live {
             return;
         }
+        let flags = match p {
+            Place::Mem { bump, .. } | Place::Bits { bump, .. } => *bump,
+            _ => 0,
+        };
+        let changed = if flags != 0 && self.epochs.is_some() {
+            let old = self.read(p);
+            if !self.live {
+                return;
+            }
+            self.op(Op::Ne, old, v, self.place_n(p))
+        } else {
+            V::K(1)
+        };
         match p {
             Place::Mem { off, n, bump } => {
                 self.store(*off, *n, v);
-                self.bump(*bump);
+                self.bump_if(*bump, changed);
             }
             Place::Bits { off, reg, shift, width, bump, .. } => {
                 let mask = if *width >= 128 { u128::MAX } else { (1u128 << width) - 1 };
@@ -1018,7 +1033,7 @@ impl<'a, 'f> Em<'a, 'f> {
                 }
                 ps.push(Piece { shift: lo, width: *width, v: fv });
                 self.pieces.insert(key, ps);
-                self.bump(*bump);
+                self.bump_if(*bump, changed);
             }
             Place::Local(s) => self.set(*s, v),
             Place::Switch { scrut, n, arms } => self.write_switch(*scrut, *n, arms, v),
@@ -1256,6 +1271,51 @@ impl<'a, 'f> Em<'a, 'f> {
     /// Whether a write bumped an epoch since the last call.
     pub fn take_bumped(&mut self) -> bool {
         std::mem::take(&mut self.bumped)
+    }
+
+    /// Write a whole register some epochs watch part of: epoch `i` bumped
+    /// when the bits `masks[i]` change.
+    pub fn write_watched(&mut self, p: &Place, v: V, masks: [u128; 3]) {
+        if !self.live {
+            return;
+        }
+        let n = self.place_n(p);
+        let old = self.read(p);
+        if !self.live {
+            return;
+        }
+        self.write(p, v);
+        let x = self.op(Op::Xor, old, v, n);
+        for (i, m) in masks.iter().enumerate() {
+            if *m != 0 {
+                let y = self.op(Op::And, x, V::K(*m), n);
+                let c = self.op(Op::Ne, y, V::K(0), n);
+                self.bump_if(1 << i, c);
+            }
+        }
+    }
+
+    /// The epochs in `flags` bumped when `c` (a bool) holds.
+    fn bump_if(&mut self, flags: u8, c: V) {
+        match c {
+            V::K(0) => {}
+            V::K(_) => self.bump(flags),
+            V::D(_) => {
+                let Some(offs) = self.epochs else { return };
+                if flags & 1 != 0 && self.live {
+                    self.bumped = true;
+                }
+                let add = self.cast(c, N::Bool, N::U64);
+                for (i, off) in offs.iter().enumerate() {
+                    if flags & (1 << i) != 0 {
+                        let p = Place::Mem { off: *off, n: N::U64, bump: 0 };
+                        let v = self.read(&p);
+                        let v = self.op(Op::Add, v, add, N::U64);
+                        self.store(*off, N::U64, v);
+                    }
+                }
+            }
+        }
     }
 
     fn bump(&mut self, flags: u8) {

@@ -128,6 +128,8 @@ Games (host instructions an emulated second, `blocks`, drawing none;
 | 2026-11-11 | trace core | code writes by the byte: a write into a block of recorded code counts only on a byte that is code (a variable beside code is none); a cold run's entries counted where it is looked up | `lazy`: Jetpack 1.011 → 0.755 G (−25%), One Must Fall 0.677 → 0.640 G (−5.5%), Lemmings 0; `blocks`: Jetpack 0.775, One Must Fall 0.650, Lemmings 0.572 G | kept | 06d506d |
 | 2026-11-11 | trace core | a run's bytes kept and compared when its block is written (left be when unchanged) | Jetpack −25% (as by the byte) but One Must Fall +8% (a compare at each write to a variable beside code); with the bytes marks, One Must Fall 0.676 against 0.640 G without it | not kept | experiments/2026-11-11-run-bytes-compared.patch |
 | 2026-11-11 | JIT | a lower compile threshold (`MACHINE_JIT_HOT` 4096, 1024, 256) | Jetpack 1.011 → 1.555, 1.847, 2.923 G (its runs were recorded again after each write: compiling sooner compiled them again) | not kept (no code) | entry below |
+| 2026-11-11 | JIT | a lower compile threshold again, with code writes by the byte (4096, 1024) | Jetpack 0.755 → 0.822, 0.934 G; Lemmings, One Must Fall worse too: the lukewarm runs' compiling costs more than interpreting them | not kept (no code) | entry below |
+| 2026-11-11 | trace core | epochs bumped only when the watched value changes (registers compared, a partly watched register by its watched bits: `EFLAGS`'s VM) | Jetpack 0.755 → 0.749 G (value), → 0.696 G (bits); Lemmings, One Must Fall 0 | kept | (this entry's commit) |
 
 ## Entries
 
@@ -708,6 +710,31 @@ bus cycles, the devices caught up to it) and the hops between runs.
   Must Fall 0.677 → 0.640 G (−5.5%), Lemmings 0.418 → 0.417 G. `blocks`:
   Jetpack 1.029 → 0.775 G, One Must Fall 0.687 → 0.650 G, Lemmings 0.608
   → 0.572 G (with the steps since 1e7a6e8).
+- Exact: `jit` at 240 M of Lemmings and Jetpack ends as `trace` did; the
+  full test round passes.
+
+### 2026-11-11: epochs bumped only on a change
+
+- Idea: after code writes by the byte, Jetpack's dispatcher was still
+  12.6% of its window: `trace_burst` 37.5% of it (lukewarm runs, 4.2 M
+  lookups of runs not yet hot over 3,354 runs: a lower threshold again
+  costs more, 4096: 0.822 G, 1024: 0.934 G), `jit_lookup` 20%. Of 35 M
+  attempts to follow a link in 120 s, 7.4 M succeeded; 24.6 M found the
+  link's address epoch stale.
+- Why: the address epoch (what maps the pc to its address, beside the
+  run's key) was bumped by every assignment to watched state: each far
+  transfer set `CS_REAL` to 1 (it was 1), each `POPF` rewrote `EFLAGS`
+  (only its `VM` bit maps the pc). Every bump cuts every link: each
+  (run, next run) pair is looked up again.
+- Change: an assignment to watched state bumps the epochs only when it
+  changes the value (the interpreter compares, `Em::write` compares in
+  compiled code, nothing emitted where both are known equal); a whole
+  register of which an epoch watches only some fields bumps it only when
+  those bits change (`trace_bump_masks`; `Em::write_watched`).
+- Measured (`lazy`, none drawn): comparing values, Jetpack 0.755 → 0.749 G
+  (follows succeeding 7.4 → 14.3 M; `load_flags` still bumped 41 K times
+  in 120 s, each cutting every link); with the watched bits, 0.696 G
+  (−7.8% in all). Lemmings 0.417 G, One Must Fall 0.642 G: unchanged.
 - Exact: `jit` at 240 M of Lemmings and Jetpack ends as `trace` did; the
   full test round passes.
 

@@ -414,6 +414,54 @@ impl Gen<'_> {
         self.trace_bump_in("self", place)
     }
 
+    /// For a write to a whole integer register of which only some fields
+    /// are watched: per epoch (the epoch, the address epoch, the key
+    /// epoch), the bits whose change bumps it; None where the whole
+    /// register's change does (or it bumps none).
+    pub(super) fn trace_bump_masks(&self, place: &Expr) -> Option<[u128; 3]> {
+        let p = self.trace.as_ref()?;
+        let H::Register(d) = &place.kind else { return None };
+        let r = self.regs[d].1;
+        let Ty::UInt(n) = &r.ty else { return None };
+        let all: u128 = if *n >= 128 { u128::MAX } else { (1u128 << n) - 1 };
+        let field = |i: u32| -> u128 {
+            let f = &r.fields[i as usize];
+            let w = match &f.ty {
+                Ty::UInt(n) | Ty::SInt(n) => *n,
+                Ty::Bool => 1,
+                Ty::Enum(e) => self.enums[e].width,
+                _ => 8,
+            };
+            (if w >= 128 { u128::MAX } else { (1u128 << w) - 1 }) << f.offset
+        };
+        let in_key = |c: &Cell| match c {
+            Cell::Reg(x) | Cell::Field(x, _) => p.key.contains(x),
+            Cell::Mode => p.key_mode,
+        };
+        let mut m = [0u128; 3];
+        for c in &p.watched {
+            let bits = match c {
+                Cell::Reg(x) if x == d => all,
+                Cell::Field(x, i) if x == d => field(*i),
+                _ => continue,
+            };
+            m[0] |= bits;
+            if in_key(c) {
+                m[2] |= bits;
+            } else {
+                m[1] |= bits;
+            }
+        }
+        if p.key.contains(d) {
+            m[2] = all;
+        }
+        // (Only worth it where some epoch watches part of the register.)
+        if m.iter().all(|x| *x == 0 || *x == all) {
+            return None;
+        }
+        Some(m)
+    }
+
     fn trace_bump_in(&self, recv: &str, place: &Expr) -> String {
         let Some(p) = self.trace.as_ref() else { return String::new() };
         let mut e = place;

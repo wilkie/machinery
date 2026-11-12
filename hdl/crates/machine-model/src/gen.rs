@@ -1367,7 +1367,31 @@ impl<'a> Gen<'a> {
     fn assign(&self, cx: &Cx, place: &Expr, rhs: &str) -> R<String> {
         let bump = self.trace_bump(cx, place);
         let s = self.assign_plain(cx, place, rhs)?;
-        Ok(if bump.is_empty() { s } else { format!("{s}{bump}") })
+        if bump.is_empty() {
+            return Ok(s);
+        }
+        // (The epochs bumped only when the value changes, as compiled code
+        // bumps them: a register set to what it holds, `CS_REAL` at each
+        // far transfer, leaves the runs' links be.)
+        if cx.comp.is_none() {
+            if let Some(m) = self.trace_bump_masks(place) {
+                // (Only the bits each epoch watches: `EFLAGS`'s flags are
+                // not what maps the pc to its address.)
+                let read = self.expr(cx, place)?;
+                let mut b = String::new();
+                for (k, ep) in ["tr_epoch", "tr_aepoch", "tr_kepoch"].iter().enumerate() {
+                    if m[k] != 0 {
+                        let _ = write!(b, "if x & {:#x} != 0 {{ {r}.{ep} = {r}.{ep}.wrapping_add(1); }} ", m[k], r = cx.recv);
+                    }
+                }
+                return Ok(format!("{{ let old = {read}; {s}let x = ({read} ^ old) as u128; {b}}}\n"));
+            }
+        }
+        if matches!(place.kind, H::Register(_) | H::RegField(..) | H::RegView(..) | H::Mode(_)) {
+            let read = self.expr(cx, place)?;
+            return Ok(format!("{{ let old = {read}; {s}if {read} != old {{ {bump}}} }}\n"));
+        }
+        Ok(format!("{s}{bump}"))
     }
 
     fn assign_plain(&self, cx: &Cx, place: &Expr, rhs: &str) -> R<String> {

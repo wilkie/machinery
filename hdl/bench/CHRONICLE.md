@@ -66,6 +66,22 @@ Games (host instructions an emulated second, `blocks`, drawing none;
 | 2026-11-11 | 1e7a6e8 | 0.61 G | 1.03 G | 0.69 G | flattening at the processor, deadlines kept after status reads (`lazy`: 0.46 / 1.01 / 0.68 G) |
 | 2026-11-11 | 06d506d | 0.57 G | 0.78 G | 0.65 G | the string element inlined, the access shims, code writes by the byte (`lazy`: 0.42 / 0.76 / 0.64 G) |
 
+Against DOSBox 0.74-3 (`compare_games.py --profiles lazy,blocks,jit
+--reps 1`, 2026-11-12, 8f56d8c; DOSBox at cycles matched to our guest
+instructions an emulated second), host instructions a guest instruction
+outside drawing, and an emulated second drawing every frame:
+
+| | Lemmings | Jetpack | One Must Fall |
+|---|---|---|---|
+| ours `lazy` | 159; 1.37 G | 206; 1.19 G | 119; 0.91 G |
+| ours `blocks` | 218; 1.52 G | 212; 1.22 G | 121; 0.94 G |
+| ours `jit` (exact) | 245; 1.59 G | 274; 1.43 G | 201; 1.37 G |
+| DOSBox normal | 116; 0.53 G | 113; 0.53 G | 105; 0.69 G |
+| DOSBox dynamic | 63; 0.39 G | 59; 0.35 G | 36; 0.33 G |
+
+Drawing every frame costs ours 0.95 / 0.50 / 0.27 G an emulated second,
+DOSBox 0.22 / 0.15 / 0.13 G.
+
 ## Index
 
 | date | area | approach | measured effect | outcome | record |

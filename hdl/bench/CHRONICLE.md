@@ -64,7 +64,7 @@ Games (host instructions an emulated second, `blocks`, drawing none;
 | 2026-11-10 | 857c893 | 0.77 G | 1.17 G | 0.69 G | the VGA's beam, runs back before their start |
 | 2026-11-10 | e543fc9 | 0.69 G | 1.11 G | 0.69 G | lazy catch-up, the chunky copy, flattening |
 | 2026-11-11 | 1e7a6e8 | 0.61 G | 1.03 G | 0.69 G | flattening at the processor, deadlines kept after status reads (`lazy`: 0.46 / 1.01 / 0.68 G) |
-| 2026-11-11 | (this entry's commit) | 0.57 G | 0.78 G | 0.65 G | the string element inlined, the access shims, code writes by the byte (`lazy`: 0.42 / 0.76 / 0.64 G) |
+| 2026-11-11 | 06d506d | 0.57 G | 0.78 G | 0.65 G | the string element inlined, the access shims, code writes by the byte (`lazy`: 0.42 / 0.76 / 0.64 G) |
 
 ## Index
 
@@ -125,7 +125,7 @@ Games (host instructions an emulated second, `blocks`, drawing none;
 | 2026-11-11 | JIT | a copy kernel into device memory: a `REP`'s writes to a flattened, lazy device range made as a block | exact against `lazy`; no change (Lemmings 0.463 → 0.468 G): its hot copy is `mov al, es:[di]; movsb; loop`, no `REP` | not kept | experiments/2026-11-11-device-kernel.patch |
 | 2026-11-11 | JIT | a string instruction's element inlined on a larger budget (1000) where it is not repeating | `lazy`: Lemmings 0.463 → 0.434 G (−6.3%), Jetpack, One Must Fall 0 (a larger budget for every trial: One Must Fall +13 to +34%) | kept | c194001 |
 | 2026-11-11 | buses | compiled code's access shims try the board's flattened paths first (`<space>_read_far`), not direct memory again | `lazy`: Lemmings 0.434 → 0.418 G (−3.7%), Jetpack, One Must Fall 0; byte accesses split by alignment (lanes constant) on top: 0.422 G, not kept | kept | 51ae0cd |
-| 2026-11-11 | trace core | code writes by the byte: a write into a block of recorded code counts only on a byte that is code (a variable beside code is none); a cold run's entries counted where it is looked up | `lazy`: Jetpack 1.011 → 0.755 G (−25%), One Must Fall 0.677 → 0.640 G (−5.5%), Lemmings 0; `blocks`: Jetpack 0.775, One Must Fall 0.650, Lemmings 0.572 G | kept | (this entry's commit) |
+| 2026-11-11 | trace core | code writes by the byte: a write into a block of recorded code counts only on a byte that is code (a variable beside code is none); a cold run's entries counted where it is looked up | `lazy`: Jetpack 1.011 → 0.755 G (−25%), One Must Fall 0.677 → 0.640 G (−5.5%), Lemmings 0; `blocks`: Jetpack 0.775, One Must Fall 0.650, Lemmings 0.572 G | kept | 06d506d |
 | 2026-11-11 | trace core | a run's bytes kept and compared when its block is written (left be when unchanged) | Jetpack −25% (as by the byte) but One Must Fall +8% (a compare at each write to a variable beside code); with the bytes marks, One Must Fall 0.676 against 0.640 G without it | not kept | experiments/2026-11-11-run-bytes-compared.patch |
 | 2026-11-11 | JIT | a lower compile threshold (`MACHINE_JIT_HOT` 4096, 1024, 256) | Jetpack 1.011 → 1.555, 1.847, 2.923 G (its runs were recorded again after each write: compiling sooner compiled them again) | not kept (no code) | entry below |
 

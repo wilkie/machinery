@@ -742,14 +742,21 @@ impl Gen<'_> {
         for g in &group {{
             let one = if g.lo == 0 && g.hi >= g.amask && n == 1 {{
                 machine_jit::V::K(1)
+            }} else if g.lo == 0 {{
+                e.op(machine_jit::Op::Le, last, machine_jit::V::K(g.hi as u128), machine_jit::N::U64)
+            }} else if g.hi - g.lo + 1 < n as u64 {{
+                machine_jit::V::K(0)
             }} else {{
-                let ge = e.op(machine_jit::Op::Ge, a, machine_jit::V::K(g.lo as u128), machine_jit::N::U64);
-                let le = e.op(machine_jit::Op::Le, last, machine_jit::V::K(g.hi as u128), machine_jit::N::U64);
-                e.op(machine_jit::Op::And, ge, le, machine_jit::N::Bool)
+                // (One compare: below `lo` wraps round.)
+                let d = e.op(machine_jit::Op::Sub, a, machine_jit::V::K(g.lo as u128), machine_jit::N::U64);
+                e.op(machine_jit::Op::Le, d, machine_jit::V::K((g.hi - g.lo + 1 - n as u64) as u128), machine_jit::N::U64)
             }};
             inside = e.op(machine_jit::Op::Or, inside, one, machine_jit::N::Bool);
         }}
-        if m.mask != u64::MAX && n > 1 {{
+        // (Every range within one period of the mask: an access inside one
+        // does not wrap round in it.)
+        let one_period = group.iter().all(|g| (g.lo & !m.mask) == (g.hi & !m.mask));
+        if m.mask != u64::MAX && n > 1 && !one_period {{
             let i = e.op(machine_jit::Op::And, a, machine_jit::V::K(m.mask as u128), machine_jit::N::U64);
             let il = e.op(machine_jit::Op::Add, i, machine_jit::V::K((n - 1) as u128), machine_jit::N::U64);
             let fits = e.op(machine_jit::Op::Le, il, machine_jit::V::K(m.mask as u128), machine_jit::N::U64);

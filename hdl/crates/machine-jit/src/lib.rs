@@ -223,10 +223,19 @@ impl Engine {
                 .map(|r| format!("{:x} {:x} {}\n", r.start, r.end, r.loc.bits())).collect();
             let _ = std::fs::write(dir.join(format!("{name}.steps")), map);
         }
+        let size = ctx.compiled_code().map_or(0, |c| c.code_buffer().len());
         m.clear_context(&mut ctx);
         m.finalize_definitions().ok()?;
         self.count += 1;
-        Some(m.get_finalized_function(id) as usize)
+        let f = m.get_finalized_function(id) as usize;
+        // For `perf`: the run's name at its address (`perf-<pid>.map`).
+        if std::env::var_os("MACHINE_JIT_PERFMAP").is_some() {
+            use std::io::Write;
+            if let Ok(mut out) = std::fs::OpenOptions::new().create(true).append(true).open(format!("/tmp/perf-{}.map", std::process::id())) {
+                let _ = writeln!(out, "{f:x} {size:x} {name}");
+            }
+        }
+        Some(f)
     }
 }
 

@@ -150,6 +150,8 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-12 | VGA | 256 colours: the DAC's colours kept as frame words (`pal`), one load a dot; mode 13h's bytes (two or four dots each) without the per-dot loop | drawn every frame: One Must Fall 0.865 → 0.721 G (drawing 0.22 → 0.08 G; DOSBox's 0.13), Jetpack 1.035 → 0.830 G (0.34 → 0.13 G; DOSBox's 0.15), Lemmings 0.632 → 0.623 G | kept | 9054def |
 | 2026-11-13 | JIT | lazy flags: a loop head's and a join's bit fields (EFLAGS') passed as the leaves of the pure ops that made them (a template of at most 8 leaves), made again there; branches with different templates joined by selects | undrawn (`lazy`): Lemmings 0.414 → 0.479 G, One Must Fall 0.642 → 0.680 G, Jetpack 0.696 → 0.749 G; without the selects no change (0.414 / 0.642 / 0.696) | not kept | experiments/2026-11-13-lazy-flags.patch |
 | 2026-11-13 | sema | lazy flags computed when read: `lazy view` (SPEC 11.0a), a rewrite of the checked program; `EFLAGS.arith = AluFlags<W>(...)` kept as its arguments with a tag and a mask in hidden registers, each flag read worked out alone; the records kept out of the JIT's speculation; `alu` reads CF only for ADC/SBB | undrawn (`lazy`): One Must Fall 0.642 → 0.625 G (compiled code 69.2 → 65.4 a guest instruction), Lemmings 0.414 → 0.413 G, Jetpack 0.696 → 0.697 G; `jit` exact | kept | f7f6418 |
+| 2026-11-13 | 386 model | segment checks worked out at load: the descriptor cache carries its protected-mode check (`lo`, `hi`, `rd`, `wr`, by `make_segment`); an access tests the mode, one permission and two bounds; a real-mode load copies the check | undrawn (`lazy`): One Must Fall 0.625 → 0.593 G, Lemmings 0.413 → 0.416 G, Jetpack 0.697 → 0.697 G; `jit` exact | kept | 5438126 |
+| 2026-11-13 | JIT | direct ranges: one compare a range (`a - lo` unsigned), no mirror check where the ranges lie in one period of the mask | undrawn (`lazy`): One Must Fall 0.593 → 0.581 G, Jetpack 0.697 → 0.692 G, Lemmings 0.416 G; chk 30.3 → 30.0 a guest instruction (both changes); `jit` exact | kept | cf074a3 |
 
 ## Entries
 
@@ -872,6 +874,50 @@ bus cycles, the devices caught up to it) and the hops between runs.
 - Outcome: kept. Small, because flags were small: One Must Fall's flag
   work was about 8% of its hottest loop, itself 13% of the window; the
   other games' time is in memory accesses, devices and run hops.
+
+### 2026-11-13: the memory access path
+
+- Where: a DOSBox-style page table for memory was the plan, but compiled
+  code already reaches RAM directly (over 90 s of Lemmings about 16 M
+  accesses went by the bus, nearly all VGA latch copies; One Must Fall
+  and Jetpack fewer). A perf map of the compiled runs
+  (`MACHINE_JIT_PERFMAP`) and a histogram of their instructions showed
+  what an access costs:
+  - chk (real mode, `lazy`): 30 host instructions a guest instruction,
+    its one read about 45 (limit check, VM, A20, the ranges, the load,
+    split and bus-unit time).
+  - One Must Fall's hottest run (11.8% of its window, protected mode): a
+    32-bit read about 90: segment checks ~30, per-step checks ~20 (epoch,
+    interrupts), load and time ~20, ranges ~16, the deadline ~8. DOSBox
+    spends about 10.
+- Change 1 (the 386 model): `in_segment` worked out the protected-mode
+  check from the rights on every access (null, code or data, readable,
+  writable, expand-down, B). The cache now carries it (`lo`, `hi`, `rd`,
+  `wr`), made when a segment is loaded (`make_segment`, every literal
+  through it); an access tests the mode, the one permission its kind
+  needs and two bounds. Real and virtual-8086 mode still check the limit
+  alone, so a cache carried across a mode change acts as before. A
+  real-mode load keeps limit, rights and B, and copies the check (built
+  anew it cost Lemmings and Jetpack about 1%).
+- Change 2 (the JIT's direct accesses): one compare a range, `a - lo`
+  unsigned against `hi - lo - (n - 1)`, in place of two and an AND; the
+  mirror check left out where every range of the group lies in one
+  period of the memory's mask (it cannot fail there).
+- Measured (`lazy`, undrawn, host instructions an emulated second):
+
+  | | before | segments | + ranges |
+  |---|---|---|---|
+  | One Must Fall | 0.625 G | 0.593 G | 0.581 G |
+  | Jetpack | 0.697 G | 0.697 G | 0.692 G |
+  | Lemmings | 0.413 G | 0.416 G | 0.416 G |
+
+  chk, N passes less 0: 27.79 → 27.52 G (30.3 → 30.0 a guest
+  instruction).
+- Exactness: `jit` unchanged (Lemmings ram 465c43d9a544405b, Jetpack
+  65b84fec71367577); the isa tests, the program suites and the full round
+  pass.
+- Outcome: kept, both. Left in the access: the per-step checks and the
+  deadline, and the time charged (split cycles, bus units).
 
 ## Open leads
 

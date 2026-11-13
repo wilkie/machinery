@@ -34,7 +34,11 @@ use alu::{AluOp, ArithFlags, Alu, AluFlags, Parity8};
 /// marks SS, whose faults are #SS rather than #GP. Real mode loads only
 /// the selector and the base, so the rest of the cache keeps what
 /// protected mode left (a 4 GB limit survives the return to real mode).
-bundle Segment { selector: u16, base: u32, limit: u32, rights: u8, big: bool, stack: bool }
+/// `lo`, `hi`, `rd` and `wr` are the protected-mode check worked out when
+/// the cache is loaded (`make_segment`): the first offset its bytes may
+/// have and the last, and whether it may be read and written (a null
+/// segment's bounds hold nothing).
+bundle Segment { selector: u16, base: u32, limit: u32, rights: u8, big: bool, stack: bool, lo: u33, hi: u32, rd: bool, wr: bool }
 
 /// A descriptor-table register (GDTR, IDTR).
 bundle TableReg { base: u32, limit: u16 }
@@ -194,16 +198,23 @@ isa I386 {
     fn in_segment(seg: Segment, off: u32, size: u8, access: Access) -> bool {
         let last = (off as u64) + (size as u64) - 1;
         if !protected() { return last <= (seg.limit as u64); }
-        let r = seg.rights;
-        if r == 0 { return false; }
-        let code = r[3] == 1;
-        if access == Access::Write && (code || r[1] == 0) { return false; }
-        if access == Access::Read && code && r[1] == 0 { return false; }
-        if !code && r[2] == 1 {
-            let top: u64 = if seg.big { 0xFFFFFFFF } else { 0xFFFF };
-            return (off as u64) > (seg.limit as u64) && last <= top;
-        }
-        return last <= (seg.limit as u64);
+        if access == Access::Write && !seg.wr { return false; }
+        if access == Access::Read && !seg.rd { return false; }
+        return (off as u33) >= seg.lo && last <= (seg.hi as u64);
+    }
+
+    /// A segment's cache, its protected-mode check worked out once (what
+    /// `in_segment` would find from the rights on every access): not null;
+    /// no write to code or read-only data, no read of execute-only code;
+    /// the offset within the limit, or for expand-down data above it (to
+    /// 64 KB or 4 GB by the B bit).
+    fn make_segment(sel: u16, base: u32, limit: u32, rights: u8, big: bool, stack: bool) -> Segment {
+        let null = rights == 0;
+        let code = rights[3] == 1;
+        let down = !code && rights[2] == 1;
+        let lo: u33 = if null { 1 } else if down { (limit as u33) + 1 } else { 0 };
+        let hi: u32 = if null { 0 } else if down { if big { 0xFFFFFFFF } else { 0xFFFF } } else { limit };
+        return Segment { selector: sel, base: base, limit: limit, rights: rights, big: big, stack: stack, lo: lo, hi: hi, rd: !null && (!code || rights[1] == 1), wr: !null && !code && rights[1] == 1 };
     }
 
     /// A stack access at `off`.
@@ -214,7 +225,7 @@ isa I386 {
     /// A segment as reset leaves it, which is also how the hardware vectors
     /// start every segment: base `selector << 4`, 64 KB, data.
     fn real_mode_segment(sel: u16, stack: bool) -> Segment {
-        return Segment { selector: sel, base: (sel as u32) << 4, limit: 0xFFFF, rights: 0x93, big: false, stack: stack };
+        return make_segment(sel, (sel as u32) << 4, 0xFFFF, 0x93, false, stack);
     }
 
     /// A real-mode load: the selector and the base change; the limit,
@@ -222,19 +233,20 @@ isa I386 {
     /// privilege-3 segment.
     fn plain_segment(old: Segment, sel: u16) -> Segment {
         if EFLAGS.VM == 1 {
-            return Segment { selector: sel, base: (sel as u32) << 4, limit: 0xFFFF, rights: if old.rights[3] == 1 { 0xFB } else { 0xF3 }, big: false, stack: old.stack };
+            return make_segment(sel, (sel as u32) << 4, 0xFFFF, if old.rights[3] == 1 { 0xFB } else { 0xF3 }, false, old.stack);
         }
-        return Segment { selector: sel, base: (sel as u32) << 4, limit: old.limit, rights: old.rights, big: old.big, stack: old.stack };
+        // (The rest of the cache as it was, its check with it.)
+        return Segment { selector: sel, base: (sel as u32) << 4, limit: old.limit, rights: old.rights, big: old.big, stack: old.stack, lo: old.lo, hi: old.hi, rd: old.rd, wr: old.wr };
     }
 
     fn null_segment(sel: u16, stack: bool) -> Segment {
-        return Segment { selector: sel, base: 0, limit: 0, rights: 0, big: false, stack: stack };
+        return make_segment(sel, 0, 0, 0, false, stack);
     }
 
     /// Processor reset: execution starts at F000:FFF0 with the code
     /// segment's base at FFFF0000.
     fn reset() {
-        CS = Segment { selector: 0xF000, base: 0xFFFF0000, limit: 0xFFFF, rights: 0x9B, big: false, stack: false }; CS_REAL = 1;
+        CS = make_segment(0xF000, 0xFFFF0000, 0xFFFF, 0x9B, false, false); CS_REAL = 1;
         DS = real_mode_segment(0, false);
         ES = real_mode_segment(0, false);
         SS = real_mode_segment(0, true);
@@ -472,7 +484,7 @@ isa I386 {
     }
 
     fn cached(sel: u16, d: Descriptor, stack: bool) -> Segment {
-        return Segment { selector: sel, base: d.base, limit: d.limit, rights: d.rights | 1, big: d.big, stack: stack };
+        return make_segment(sel, d.base, d.limit, d.rights | 1, d.big, stack);
     }
 
     /// A gate's target offset: 32 bits for a 386 gate, 16 for a 286 one.
@@ -969,7 +981,7 @@ isa I386 {
         let nb = td.base;
         if how != 2 { sys_write<8>(descriptor_address(tsel) + 5, td.rights | 0x02); }
         if how == 1 { sys_write<16>(nb, old.selector); }
-        TR = Segment { selector: tsel, base: nb, limit: td.limit, rights: td.rights | 0x02, big: false, stack: false };
+        TR = make_segment(tsel, nb, td.limit, td.rights | 0x02, false, false);
         CR0.TS = 1;
         let mut es: u16 = 0;
         let mut cs: u16 = 0;
@@ -1053,7 +1065,7 @@ isa I386 {
         let d = read_descriptor_at(GDTR.base + ((sel & 0xFFF8) as u32));
         if system_type(d.rights) != 2 { raise InvalidTss(sel_error(sel)); }
         if d.rights[7] == 0 { raise InvalidTss(sel_error(sel)); }
-        return Segment { selector: sel, base: d.base, limit: d.limit, rights: d.rights, big: false, stack: false };
+        return make_segment(sel, d.base, d.limit, d.rights, false, false);
     }
 
     fn task_data(sel: u16) -> Segment {
@@ -2910,7 +2922,7 @@ isa I386 {
                 let d = descriptor(sel);
                 if system_type(d.rights) != 2 { raise GP(sel_error(sel)); }
                 if d.rights[7] == 0 { raise NP(sel_error(sel)); }
-                LDTR = Segment { selector: sel, base: d.base, limit: d.limit, rights: d.rights, big: false, stack: false };
+                LDTR = make_segment(sel, d.base, d.limit, d.rights, false, false);
             }
         }
     }
@@ -2929,7 +2941,7 @@ isa I386 {
             if t != 1 && t != 9 { raise GP(sel_error(sel)); }
             if d.rights[7] == 0 { raise NP(sel_error(sel)); }
             sys_write<8>(descriptor_address(sel) + 5, d.rights | 0x02);
-            TR = Segment { selector: sel, base: d.base, limit: d.limit, rights: d.rights | 0x02, big: false, stack: false };
+            TR = make_segment(sel, d.base, d.limit, d.rights | 0x02, false, false);
         }
     }
 

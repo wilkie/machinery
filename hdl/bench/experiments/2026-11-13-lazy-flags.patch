@@ -1,0 +1,813 @@
+Lazy flags in the JIT: bit fields carried into loop heads and joins as the leaves of their recipes (templates), rebuilt there (not kept).
+
+Applies to aff6e1c (git apply from the repository root).
+What it measured: hdl/bench/CHRONICLE.md, 2026-11-13, "lazy flags".
+
+diff --git a/hdl/crates/machine-jit/src/emit.rs b/hdl/crates/machine-jit/src/emit.rs
+index b0a1031..15f75dc 100644
+--- a/hdl/crates/machine-jit/src/emit.rs
++++ b/hdl/crates/machine-jit/src/emit.rs
+@@ -294,6 +294,8 @@ struct State {
+ pub(crate) struct LoopPlan {
+     carried: Vec<(usize, N)>,
+     shapes: Vec<Vec<(u32, u32)>>,
++    /// The shapes' lazy bits (going round a peeled loop only).
++    lazy: Vec<LazyShape>,
+     owed: Vec<(usize, N)>,
+     /// The constants known going round (and those still owed): the run's
+     /// first step is built twice (`Em::peel_first`), and its copy reached
+@@ -309,6 +311,10 @@ impl LoopPlan {
+     pub(crate) fn is_empty(&self) -> bool {
+         self.carried.is_empty()
+     }
++
++    pub(crate) fn clear_lazy(&mut self) {
++        self.lazy.iter_mut().flatten().for_each(|x| *x = None);
++    }
+ }
+ 
+ /// What a call leaves of the machine (`Em::call_fx`, `Em::call_touching`).
+@@ -359,6 +365,63 @@ struct Piece {
+ }
+ 
+ 
++/// How a value was made, for lazy bits (`Tmpl`): a pure operation on
++/// values.
++#[derive(Clone, Copy, Debug)]
++enum Rec {
++    Bin(Op, V, V, N),
++    Not(V, N),
++    Neg(V, N),
++    Cast(V, N, N),
++    Count(Count, V, N),
++    Sel(V, V, V, N),
++}
++
++/// Lazy bits: a written bit field's value as pure operations on a few
++/// values (its leaves, by index), so a join or a loop's head can take the
++/// leaves rather than the value and make it again where it is wanted (an
++/// exit, cold: the hot path need not compute flags no one reads).
++#[derive(Clone, Debug, PartialEq)]
++pub(crate) enum Tmpl {
++    Leaf(u8),
++    K(u128),
++    Bin(Op, Box<Tmpl>, Box<Tmpl>, N),
++    Not(Box<Tmpl>, N),
++    Neg(Box<Tmpl>, N),
++    Cast(Box<Tmpl>, N, N),
++    Count(Count, Box<Tmpl>, N),
++    /// `c ? a : b` (`c` a bool leaf): a join's branches' templates.
++    Sel(Box<Tmpl>, Box<Tmpl>, Box<Tmpl>, N),
++}
++
++impl Tmpl {
++    /// The template with its leaves renumbered from `off`.
++    fn shifted(&self, off: u8) -> Tmpl {
++        match self {
++            Tmpl::Leaf(i) => Tmpl::Leaf(i + off),
++            Tmpl::K(c) => Tmpl::K(*c),
++            Tmpl::Bin(op, a, b, n) => Tmpl::Bin(*op, Box::new(a.shifted(off)), Box::new(b.shifted(off)), *n),
++            Tmpl::Not(a, n) => Tmpl::Not(Box::new(a.shifted(off)), *n),
++            Tmpl::Neg(a, n) => Tmpl::Neg(Box::new(a.shifted(off)), *n),
++            Tmpl::Cast(a, f, t) => Tmpl::Cast(Box::new(a.shifted(off)), *f, *t),
++            Tmpl::Count(c, a, n) => Tmpl::Count(*c, Box::new(a.shifted(off)), *n),
++            Tmpl::Sel(c, a, b, n) => Tmpl::Sel(Box::new(c.shifted(off)), Box::new(a.shifted(off)), Box::new(b.shifted(off)), *n),
++        }
++    }
++    fn size(&self) -> usize {
++        match self {
++            Tmpl::Leaf(_) | Tmpl::K(_) => 1,
++            Tmpl::Bin(_, a, b, _) => 1 + a.size() + b.size(),
++            Tmpl::Not(a, _) | Tmpl::Neg(a, _) | Tmpl::Cast(a, _, _) | Tmpl::Count(_, a, _) => 1 + a.size(),
++            Tmpl::Sel(c, a, b, _) => 1 + c.size() + a.size() + b.size(),
++        }
++    }
++}
++
++/// A field's lazy bits, per bit field of its shape: the template and its
++/// leaves' types (None: the value itself is passed).
++pub(crate) type LazyShape = Vec<Option<(Tmpl, Vec<N>)>>;
++
+ /// Binary operations.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum Op {
+@@ -396,6 +459,10 @@ pub struct Em<'a, 'f> {
+     leaving: bool,
+     slots: Vec<SlotState>,
+     regs: HashMap<(usize, N), Known>,
++    /// How values were made (lazy bits).
++    rec: HashMap<Value, Rec>,
++    /// Blocks whose parameters this emitter made (joins, heads): debugging.
++    my_heads: std::collections::HashSet<Block>,
+     sigs: HashMap<(usize, bool), SigRef>,
+     regions: Vec<Option<Region>>,
+     epochs: Option<[usize; 3]>,
+@@ -467,7 +534,7 @@ pub struct Em<'a, 'f> {
+ 
+ impl<'a, 'f> Em<'a, 'f> {
+     pub(crate) fn new(b: &'a mut FunctionBuilder<'f>, ptr: Type, cc: CallConv, m: Value, out: Block, made_base: Variable) -> Self {
+-        Em { b, ptr, cc, m, out, k: 0, live: false, leaving: false, slots: Vec::new(), regs: HashMap::new(), sigs: HashMap::new(), regions: Vec::new(), epochs: None, volatile: Vec::new(), bumped: false, code_calls: 0, trial_limit: None, trial_over: false, wasted: 0, dirty: Vec::new(), consts: 0, ret_exits: Vec::new(), next_ret_exit: None, pieces: HashMap::new(), made_base, first: None, steps: 0, plan: None, seen: None, loop_params: Vec::new(), entry_pads: HashMap::new(), repeat_plans: Vec::new(), repeat_seen: Vec::new(), repeat_n: 0, repeat_in_first: false, repeat_stack: Vec::new(), sels: HashMap::new(), facts: HashMap::new(), bits: HashMap::new(), combos: HashMap::new(), clock: None }
++        Em { b, ptr, cc, m, out, k: 0, live: false, leaving: false, slots: Vec::new(), regs: HashMap::new(), rec: HashMap::new(), my_heads: Default::default(), sigs: HashMap::new(), regions: Vec::new(), epochs: None, volatile: Vec::new(), bumped: false, code_calls: 0, trial_limit: None, trial_over: false, wasted: 0, dirty: Vec::new(), consts: 0, ret_exits: Vec::new(), next_ret_exit: None, pieces: HashMap::new(), made_base, first: None, steps: 0, plan: None, seen: None, loop_params: Vec::new(), entry_pads: HashMap::new(), repeat_plans: Vec::new(), repeat_seen: Vec::new(), repeat_n: 0, repeat_in_first: false, repeat_stack: Vec::new(), sels: HashMap::new(), facts: HashMap::new(), bits: HashMap::new(), combos: HashMap::new(), clock: None }
+     }
+ 
+     /// Code is being emitted (not after an exit or a return).
+@@ -1645,15 +1712,107 @@ impl<'a, 'f> Em<'a, 'f> {
+                 shape.unwrap_or_default()
+             })
+             .collect();
+-        let params: Vec<(Value, Vec<Value>)> = carried
++        // Lazy bits: a bit field every branch has goes on as its leaves,
++        // made again past the join: the same template in every branch, or
++        // each branch's (a value no template makes, its own leaf) chosen by
++        // which branch came (a bool leaf each, but the last's).
++        let mut join_leaves: Vec<Vec<Option<Vec<Vec<Option<V>>>>>> = Vec::new();
++        let lazy: Vec<LazyShape> = carried
+             .iter()
+             .zip(&shapes)
+-            .map(|((_, n), sh)| {
+-                let b = self.b.append_block_param(join, n.ir());
+-                let ps = sh.iter().map(|_| self.b.append_block_param(join, n.ir())).collect();
+-                (b, ps)
++            .map(|(key, sh)| {
++                let mut lj = Vec::new();
++                let l = (0..sh.len())
++                    .map(|j| {
++                        let (shift, width) = sh[j];
++                        let per: Option<Vec<(Tmpl, Vec<(Option<Value>, N)>)>> = ends
++                            .iter()
++                            .map(|(st, _)| {
++                                if let Some(p) = st.pieces.get(key).and_then(|ps| ps.iter().find(|p| p.shift == shift && p.width == width)) {
++                                    let (t, l) = self.tmpl_or_leaf(p.v, key.1);
++                                    return Some((t, l.into_iter().map(|(v, n)| (Some(v), n)).collect()));
++                                }
++                                // (A branch that has the field whole: its bits.)
++                                let m = if width >= 128 { u128::MAX } else { (1u128 << width) - 1 };
++                                match st.regs.get(key) {
++                                    Some(Known::K(c)) => Some((Tmpl::K((c >> shift) & m), Vec::new())),
++                                    Some(Known::D(x)) if !st.pieces.contains_key(key) => Some((
++                                        Tmpl::Bin(Op::And, Box::new(Tmpl::Bin(Op::Shr, Box::new(Tmpl::Leaf(0)), Box::new(Tmpl::K(shift as u128)), key.1)), Box::new(Tmpl::K(m)), key.1),
++                                        vec![(Some(*x), key.1)],
++                                    )),
++                                    // (Not known: the machine holds it, loaded on the branch's way.)
++                                    None if !st.pieces.contains_key(key) => Some((
++                                        Tmpl::Bin(Op::And, Box::new(Tmpl::Bin(Op::Shr, Box::new(Tmpl::Leaf(0)), Box::new(Tmpl::K(shift as u128)), key.1)), Box::new(Tmpl::K(m)), key.1),
++                                        vec![(None, key.1)],
++                                    )),
++                                    _ => None,
++                                }
++                            })
++                            .collect();
++                        let Some(per) = per else { if key.0 == 240 && std::env::var_os("MACHINE_JIT_LAZYDBG").is_some() { eprintln!("lazy join2 missing ends={}", ends.len()); }  lj.push(None); return None };
++                        // (Worth it where some branch has a template: its
++                        // flags need not be made on its way.)
++                        if per.iter().all(|(t, _)| matches!(t, Tmpl::Leaf(_) | Tmpl::K(_))) {
++                            if key.0 == 240 && std::env::var_os("MACHINE_JIT_LAZYDBG").is_some() { eprintln!("lazy join2 trivial ends={}", ends.len()); } 
++                            lj.push(None);
++                            return None;
++                        }
++                        let same = per.iter().all(|(t, l)| *t == per[0].0 && l.iter().map(|x| x.1).eq(per[0].1.iter().map(|x| x.1)));
++                        if same {
++                            if key.0 == 240 && std::env::var_os("MACHINE_JIT_LAZYDBG").is_some() { eprintln!("lazy join2 same ends={}", ends.len()); } 
++                            let lt: Vec<N> = per[0].1.iter().map(|x| x.1).collect();
++                            lj.push(Some(per.iter().map(|(_, l)| l.iter().map(|x| x.0.map(V::D)).collect()).collect()));
++                            return Some((per[0].0.clone(), lt));
++                        }
++                        if std::env::var_os("MACHINE_JIT_NOSEL").is_some() {
++                            lj.push(None);
++                            return None;
++                        }
++                        let m = per.len();
++                        let nsel = m - 1;
++                        let mut lt: Vec<N> = vec![N::Bool; nsel];
++                        let mut offs = Vec::new();
++                        for (_, l) in &per {
++                            offs.push(lt.len());
++                            lt.extend(l.iter().map(|x| x.1));
++                        }
++                        if lt.len() > 8 {
++                            if key.0 == 240 && std::env::var_os("MACHINE_JIT_LAZYDBG").is_some() { eprintln!("lazy join2 leaves ends={}", ends.len()); } 
++                            lj.push(None);
++                            return None;
++                        }
++                        let mut t = per[m - 1].0.shifted(offs[m - 1] as u8);
++                        for e in (0..nsel).rev() {
++                            t = Tmpl::Sel(Box::new(Tmpl::Leaf(e as u8)), Box::new(per[e].0.shifted(offs[e] as u8)), Box::new(t), key.1);
++                        }
++                        if t.size() > 96 {
++                            if key.0 == 240 && std::env::var_os("MACHINE_JIT_LAZYDBG").is_some() { eprintln!("lazy join2 size ends={}", ends.len()); } 
++                            lj.push(None);
++                            return None;
++                        }
++                        let args: Vec<Vec<Option<V>>> = (0..m)
++                            .map(|e| {
++                                let mut v: Vec<Option<V>> = (0..nsel).map(|k| Some(V::K((k == e) as u128))).collect();
++                                for (f, (_, l)) in per.iter().enumerate() {
++                                    if f == e {
++                                        v.extend(l.iter().map(|x| x.0.map(V::D)));
++                                    } else {
++                                        v.extend(l.iter().map(|_| Some(V::K(0))));
++                                    }
++                                }
++                                v
++                            })
++                            .collect();
++                        if key.0 == 240 && std::env::var_os("MACHINE_JIT_LAZYDBG").is_some() { eprintln!("lazy join2 sel ends={}", ends.len()); } 
++                        lj.push(Some(args));
++                        Some((t, lt))
++                    })
++                    .collect();
++                join_leaves.push(lj);
++                l
+             })
+             .collect();
++        let params = self.head_params(join, &carried, &shapes, Some(&lazy));
+         // The locals from before the branches that they do not all know
+         // as the same value: each branch that knows its value puts it in
+         // the variable (one that does not left it there). Those all know
+@@ -1665,7 +1824,7 @@ impl<'a, 'f> Em<'a, 'f> {
+                 !ends.iter().all(|(e, _)| e.slots.get(i).copied().flatten() == first)
+             })
+             .collect();
+-        for (st, pad) in &ends {
++        for (ei, (st, pad)) in ends.iter().enumerate() {
+             self.b.switch_to_block(*pad);
+             self.restore(st);
+             self.live = true;
+@@ -1676,7 +1835,7 @@ impl<'a, 'f> Em<'a, 'f> {
+                     self.b.def_var(sv.var, x);
+                 }
+             }
+-            let args = self.carry_args(&carried, &shapes);
++            let args = self.carry_join(&carried, &shapes, &lazy, &join_leaves, ei);
+             self.dirty.retain(|d| !common.contains(d) && !carried.contains(d));
+             self.flush();
+             self.b.ins().jump(join, &args);
+@@ -1722,18 +1881,23 @@ impl<'a, 'f> Em<'a, 'f> {
+         }
+         // The carried fields: their values as passed, still owed.
+         let mut dirty = common;
+-        for ((key, (p, bits)), sh) in carried.iter().zip(params).zip(&shapes) {
++        let mut rebuilt = Vec::new();
++        for (i, (key, (p, bits))) in carried.iter().zip(params).enumerate() {
+             regs.retain(|k, _| k == key || !overlap(k, key));
+             regs.insert(*key, Known::D(p));
+             dirty.push(*key);
+-            if !sh.is_empty() {
+-                let ps = sh.iter().zip(bits).map(|(&(shift, width), v)| Piece { shift, width, v: V::D(v) }).collect();
+-                pieces.insert(*key, ps);
++            if !shapes[i].is_empty() {
++                rebuilt.push((*key, i, bits));
+             }
+         }
+         self.regs = regs;
+         self.dirty = dirty;
+         self.pieces = pieces;
++        // (The lazy bits made again here, in the join's block.)
++        for (key, i, bits) in rebuilt {
++            let ps = self.head_pieces(&shapes[i], lazy.get(i), bits);
++            self.pieces.insert(key, ps);
++        }
+     }
+ 
+     /// The values of `carried` fields as this path has them, for a block
+@@ -1883,16 +2047,14 @@ impl<'a, 'f> Em<'a, 'f> {
+         let before = self.state();
+         emit(self);
+         let a = self.leave(&before, join);
+-        let params: Vec<(Value, Vec<Value>)> = plan
+-            .carried
+-            .iter()
+-            .zip(&plan.shapes)
+-            .map(|((_, n), sh)| {
+-                let b = self.b.append_block_param(head, n.ir());
+-                let ps = sh.iter().map(|_| self.b.append_block_param(head, n.ir())).collect();
+-                (b, ps)
+-            })
+-            .collect();
++        // (Going round a peeled loop: its lazy bits, as leaves.)
++        let lazy = plan.lazy.clone();
++        if std::env::var_os("MACHINE_JIT_LAZYDBG").is_some() {
++            let n: usize = lazy.iter().map(|l| l.iter().filter(|x| x.is_some()).count()).sum();
++            let all: usize = plan.shapes.iter().map(|s| s.len()).sum();
++            eprintln!("lazy head: {n} of {all} bit fields lazy");
++        }
++        let params = self.head_params(head, &plan.carried, &plan.shapes, Some(&lazy));
+         self.b.switch_to_block(head);
+         self.k = 0;
+         self.b.set_srcloc(cranelift_codegen::ir::SourceLoc::new(0));
+@@ -1900,10 +2062,11 @@ impl<'a, 'f> Em<'a, 'f> {
+         self.regs.clear();
+         self.pieces.clear();
+         self.dirty.clear();
+-        for ((key, (v, bits)), sh) in plan.carried.iter().zip(params).zip(&plan.shapes) {
++        for (i, (key, (v, bits))) in plan.carried.iter().zip(params).enumerate() {
+             self.regs.insert(*key, Known::D(v));
++            let sh = &plan.shapes[i];
+             if !sh.is_empty() {
+-                let ps = sh.iter().zip(bits).map(|(&(shift, width), b)| Piece { shift, width, v: V::D(b) }).collect();
++                let ps = self.head_pieces(sh, lazy.get(i), bits);
+                 self.pieces.insert(*key, ps);
+             }
+             if plan.owed.contains(key) {
+@@ -1972,7 +2135,8 @@ impl<'a, 'f> Em<'a, 'f> {
+             .collect();
+         konst.sort_by_key(|((o, n), _)| (*o, n.width(), n.signed()));
+         let konst_owed = konst.iter().map(|(k, _)| *k).filter(|k| self.dirty.contains(k)).collect();
+-        LoopPlan { carried, shapes, owed, konst, konst_owed, peel: !self.repeat_in_first }
++        let lazy = carried.iter().zip(&shapes).map(|(k, sh): (&(usize, N), &Vec<(u32, u32)>)| self.lazy_shape(&self.pieces, *k, sh.as_slice())).collect();
++        LoopPlan { carried, shapes, lazy, owed, konst, konst_owed, peel: !self.repeat_in_first }
+     }
+ 
+     /// What the run knew going round (a first build).
+@@ -2222,7 +2386,27 @@ impl<'a, 'f> Em<'a, 'f> {
+                     self.live = true;
+                     return;
+                 }
+-                let args = self.carry_args(&plan.carried, &plan.shapes);
++                let args = if plan.peel {
++                    match self.carry_args_lazy(&plan.carried, &plan.shapes, &plan.lazy) {
++                        Some(a) => a,
++                        None => {
++                            // (Bits not of the templates it was built for:
++                            // built again with those not lazy.)
++                            if std::env::var_os("MACHINE_JIT_LAZYDBG").is_some() { eprintln!("lazy mismatch at the back edge"); }
++                            let mut fix = self.seen.take().unwrap_or_else(|| plan.clone());
++                            self.lazy_misses(&plan, &mut fix);
++                            self.seen = Some(fix);
++                            self.trial_limit = limit;
++                            self.exit(true);
++                            self.restore(&before);
++                            self.b.switch_to_block(cont);
++                            self.live = true;
++                            return;
++                        }
++                    }
++                } else {
++                    self.carry_args(&plan.carried, &plan.shapes)
++                };
+                 self.dirty.retain(|d| !(plan.carried.contains(d) || (plan.peel && plan.konst_owed.contains(d))));
+                 args
+             }
+@@ -2433,6 +2617,11 @@ impl<'a, 'f> Em<'a, 'f> {
+     /// comparison's result is a bool.
+     pub fn op(&mut self, op: Op, a: V, b: V, n: N) -> V {
+         let v = self.op_inner(op, a, b, n);
++        if let V::D(r) = v {
++            if V::D(r) != a && V::D(r) != b {
++                self.rec.entry(r).or_insert(Rec::Bin(op, a, b, n));
++            }
++        }
+         // (A new value only: an identity hands back an operand.)
+         if let (Op::And | Op::Or, N::Bool, V::D(r)) = (op, n, v) {
+             if V::D(r) != a && V::D(r) != b {
+@@ -2678,9 +2867,14 @@ impl<'a, 'f> Em<'a, 'f> {
+                 if let Some((key, v, k, eq)) = self.facts.get(&x).copied() {
+                     self.facts.insert(r, (key, v, k, !eq));
+                 }
++                self.rec.insert(r, Rec::Not(a, n));
++                V::D(r)
++            }
++            (V::D(x), _) => {
++                let r = self.b.ins().bnot(x);
++                self.rec.insert(r, Rec::Not(a, n));
+                 V::D(r)
+             }
+-            (V::D(x), _) => V::D(self.b.ins().bnot(x)),
+         }
+     }
+ 
+@@ -2691,7 +2885,11 @@ impl<'a, 'f> Em<'a, 'f> {
+         }
+         match a {
+             V::K(x) => V::K(x.wrapping_neg() & n.mask()),
+-            V::D(x) => V::D(self.b.ins().ineg(x)),
++            V::D(x) => {
++                let r = self.b.ins().ineg(x);
++                self.rec.insert(r, Rec::Neg(a, n));
++                V::D(r)
++            }
+         }
+     }
+ 
+@@ -2708,15 +2906,18 @@ impl<'a, 'f> Em<'a, 'f> {
+             V::K(x) => V::K((from.widen(x & from.mask()) as u128) & to.mask()),
+             V::D(x) => {
+                 let (fw, tw) = (from.width(), to.width());
+-                V::D(if fw == tw {
+-                    x
+-                } else if fw > tw {
++                if fw == tw {
++                    return V::D(x);
++                }
++                let r = if fw > tw {
+                     self.b.ins().ireduce(to.ir(), x)
+                 } else if from.signed() {
+                     self.b.ins().sextend(to.ir(), x)
+                 } else {
+                     self.b.ins().uextend(to.ir(), x)
+-                })
++                };
++                self.rec.insert(r, Rec::Cast(a, from, to));
++                V::D(r)
+             }
+         }
+     }
+@@ -2743,10 +2944,13 @@ impl<'a, 'f> Em<'a, 'f> {
+                     let (xv, yv) = (self.konst(n, x), self.konst(n, y));
+                     let v = self.b.ins().select(cv, xv, yv);
+                     self.sels.insert(v, (cv, x, y));
++                    self.rec.insert(v, Rec::Sel(c, a, b, n));
+                     return V::D(v);
+                 }
+                 let (x, y) = (self.val(a, n), self.val(b, n));
+-                V::D(self.b.ins().select(cv, x, y))
++                let r = self.b.ins().select(cv, x, y);
++                self.rec.insert(r, Rec::Sel(c, a, b, n));
++                V::D(r)
+             }
+         }
+     }
+@@ -2805,18 +3009,352 @@ impl<'a, 'f> Em<'a, 'f> {
+                     Count::Trailing => self.b.ins().ctz(x),
+                 };
+                 let to = N::U32;
+-                V::D(match n.width() {
++                let r = match n.width() {
+                     32 => r,
+                     w if w > 32 => self.b.ins().ireduce(to.ir(), r),
+                     _ => self.b.ins().uextend(to.ir(), r),
+-                })
++                };
++                self.rec.insert(r, Rec::Count(which, a, n));
++                V::D(r)
++            }
++        }
++    }
++
++    // -- lazy bits --------------------------------------------------------------
++
++    /// `v` (of type `ty`) as a template on at most three leaves, when it is
++    /// pure operations on them (not too many).
++    fn tmpl_of(&self, v: V, ty: N) -> Option<(Tmpl, Vec<(Value, N)>)> {
++        fn walk(e: &Em, v: V, ty: N, leaves: &mut Vec<(Value, N)>, nodes: &mut usize) -> Option<Tmpl> {
++            *nodes += 1;
++            if *nodes > 96 {
++                return None;
+             }
++            let x = match v {
++                V::K(c) => return Some(Tmpl::K(c)),
++                V::D(x) => x,
++            };
++            // (Division traps: a select's other side may run on zeros.)
++            let r = match e.rec.get(&x).filter(|r| !matches!(r, Rec::Bin(Op::Div | Op::Rem, ..))) {
++                Some(r) => *r,
++                None => {
++                    let i = match leaves.iter().position(|(l, t)| *l == x && *t == ty) {
++                        Some(i) => i,
++                        None => {
++                            if leaves.len() >= 8 {
++                                return None;
++                            }
++                            leaves.push((x, ty));
++                            leaves.len() - 1
++                        }
++                    };
++                    return Some(Tmpl::Leaf(i as u8));
++                }
++            };
++            Some(match r {
++                Rec::Bin(op, a, b, n) => {
++                    // (A comparison's operands are of `n`; its value a bool.)
++                    let a = walk(e, a, n, leaves, nodes)?;
++                    let b = walk(e, b, n, leaves, nodes)?;
++                    Tmpl::Bin(op, Box::new(a), Box::new(b), n)
++                }
++                Rec::Not(a, n) => Tmpl::Not(Box::new(walk(e, a, n, leaves, nodes)?), n),
++                Rec::Neg(a, n) => Tmpl::Neg(Box::new(walk(e, a, n, leaves, nodes)?), n),
++                Rec::Cast(a, f, t) => Tmpl::Cast(Box::new(walk(e, a, f, leaves, nodes)?), f, t),
++                Rec::Count(c, a, n) => Tmpl::Count(c, Box::new(walk(e, a, n, leaves, nodes)?), n),
++                Rec::Sel(c, a, b, n) => {
++                    let c = walk(e, c, N::Bool, leaves, nodes)?;
++                    let a = walk(e, a, n, leaves, nodes)?;
++                    let b = walk(e, b, n, leaves, nodes)?;
++                    Tmpl::Sel(Box::new(c), Box::new(a), Box::new(b), n)
++                }
++            })
++        }
++        let mut leaves = Vec::new();
++        let mut nodes = 0;
++        let t = walk(self, v, ty, &mut leaves, &mut nodes)?;
++        // (A leaf alone is the value itself: nothing to gain.)
++        if matches!(t, Tmpl::Leaf(_) | Tmpl::K(_)) {
++            return None;
+         }
++        Some((t, leaves))
++    }
++
++    /// A template made again, on `leaves`.
++    fn emit_tmpl(&mut self, t: &Tmpl, leaves: &[Value]) -> V {
++        match t {
++            Tmpl::Leaf(i) => V::D(leaves[*i as usize]),
++            Tmpl::K(c) => V::K(*c),
++            Tmpl::Bin(op, a, b, n) => {
++                let (a, b) = (self.emit_tmpl(a, leaves), self.emit_tmpl(b, leaves));
++                self.op(*op, a, b, *n)
++            }
++            Tmpl::Not(a, n) => {
++                let a = self.emit_tmpl(a, leaves);
++                self.not(a, *n)
++            }
++            Tmpl::Neg(a, n) => {
++                let a = self.emit_tmpl(a, leaves);
++                self.neg(a, *n)
++            }
++            Tmpl::Cast(a, f, t) => {
++                let a = self.emit_tmpl(a, leaves);
++                self.cast(a, *f, *t)
++            }
++            Tmpl::Count(c, a, n) => {
++                let a = self.emit_tmpl(a, leaves);
++                self.count(*c, a, *n)
++            }
++            Tmpl::Sel(c, a, b, n) => {
++                let (c, a, b) = (self.emit_tmpl(c, leaves), self.emit_tmpl(a, leaves), self.emit_tmpl(b, leaves));
++                self.select(c, a, b, *n)
++            }
++        }
++    }
++
++    /// `v` as a template for a join: its template, or the value itself as
++    /// its one leaf.
++    fn tmpl_or_leaf(&self, v: V, ty: N) -> (Tmpl, Vec<(Value, N)>) {
++        if let Some(t) = self.tmpl_of(v, ty) {
++            return t;
++        }
++        match v {
++            V::K(c) => (Tmpl::K(c), Vec::new()),
++            V::D(x) => (Tmpl::Leaf(0), vec![(x, ty)]),
++        }
++    }
++
++    /// The lazy shape of `key`'s bits in `shape` as `st` has them: each bit
++    /// field's template where it has one.
++    fn lazy_shape(&self, st_pieces: &HashMap<(usize, N), Vec<Piece>>, key: (usize, N), shape: &[(u32, u32)]) -> LazyShape {
++        let ps = st_pieces.get(&key);
++        shape
++            .iter()
++            .map(|&(shift, width)| {
++                let p = ps?.iter().find(|p| p.shift == shift && p.width == width)?;
++                if std::env::var_os("MACHINE_JIT_LAZYDBG").is_some() {
++                    let mut n = 0usize;
++                    let mut d = p.v;
++                    let mut chain = String::new();
++                    while let V::D(x) = d {
++                        match self.rec.get(&x) {
++                            Some(r) => { chain.push_str(&format!("{r:?} <- ")); d = match r { Rec::Bin(_, a, _, _) | Rec::Not(a, _) | Rec::Neg(a, _) | Rec::Cast(a, _, _) | Rec::Count(_, a, _) | Rec::Sel(_, a, _, _) => *a }; }
++                            None => {
++                                let def = match self.b.func.dfg.value_def(x) {
++                                    cranelift_codegen::ir::ValueDef::Param(b, i) => format!("param {} #{i}", if self.my_heads.contains(&b) { "of a join or head" } else { "of another block (a variable's)" }),
++                                    cranelift_codegen::ir::ValueDef::Result(inst, _) => format!("result of {}", self.b.func.dfg.insts[inst].opcode()),
++                                    _ => "other".to_string(),
++                                };
++                                chain.push_str(&format!("opaque ({def})"));
++                                break;
++                            }
++                        }
++                        n += 1;
++                        if n > 6 { break; }
++                    }
++                    eprintln!("lazy piece {key:?} {shift}/{width}: {:?} chain {chain}", self.tmpl_of(p.v, key.1).map(|(t, l)| (t, l.len())));
++                }
++                let (t, leaves) = self.tmpl_of(p.v, key.1)?;
++                Some((t, leaves.iter().map(|l| l.1).collect()))
++            })
++            .collect()
++    }
++
++    /// The leaves of `key`'s bit field (`shift`, `width`) as this path has
++    /// it, when its template is `t` (with leaves of types `lt`).
++    fn lazy_leaves(&self, key: (usize, N), shift: u32, width: u32, t: &Tmpl, lt: &[N]) -> Option<Vec<Value>> {
++        let p = self.pieces.get(&key)?.iter().find(|p| p.shift == shift && p.width == width)?;
++        let (t2, leaves) = self.tmpl_of(p.v, key.1)?;
++        (t2 == *t && leaves.iter().map(|l| l.1).collect::<Vec<_>>() == lt).then(|| leaves.iter().map(|l| l.0).collect())
++    }
++
++    /// A head's parameters for `carried` fields, their bits in `shapes`:
++    /// per field its value, per bit field its value or, lazy, its leaves.
++    fn head_params(&mut self, block: Block, carried: &[(usize, N)], shapes: &[Vec<(u32, u32)>], lazy: Option<&[LazyShape]>) -> Vec<(Value, Vec<Vec<Value>>)> {
++        self.my_heads.insert(block);
++        carried
++            .iter()
++            .enumerate()
++            .map(|(i, (_, n))| {
++                let b = self.b.append_block_param(block, n.ir());
++                let ps = (0..shapes[i].len())
++                    .map(|j| match lazy.and_then(|l| l.get(i)).and_then(|l| l.get(j)).and_then(|x| x.as_ref()) {
++                        Some((_, lt)) => lt.iter().map(|t| self.b.append_block_param(block, t.ir())).collect(),
++                        None => vec![self.b.append_block_param(block, n.ir())],
++                    })
++                    .collect();
++                (b, ps)
++            })
++            .collect()
++    }
++
++    /// The bits a head took (`head_params`), as pieces: lazy ones made again
++    /// from their leaves.
++    fn head_pieces(&mut self, sh: &[(u32, u32)], lz: Option<&LazyShape>, bits: Vec<Vec<Value>>) -> Vec<Piece> {
++        sh.iter()
++            .enumerate()
++            .zip(bits)
++            .map(|((j, &(shift, width)), b)| {
++                let v = match lz.and_then(|l| l.get(j)).and_then(|x| x.as_ref()) {
++                    Some((t, _)) => self.emit_tmpl(t, &b),
++                    None => V::D(b[0]),
++                };
++                Piece { shift, width, v }
++            })
++            .collect()
++    }
++
++    /// A join's branch `e`'s arguments: as `carry_args`, the lazy bits as
++    /// the leaves the join chose for this branch.
++    fn carry_join(&mut self, carried: &[(usize, N)], shapes: &[Vec<(u32, u32)>], lazy: &[LazyShape], leaves: &[Vec<Option<Vec<Vec<Option<V>>>>>], e: usize) -> Vec<cranelift_codegen::ir::BlockArg> {
++        let mut args = Vec::new();
++        for (i, key) in carried.iter().enumerate() {
++            if !lazy[i].iter().any(|x| x.is_some()) {
++                args.extend(self.carry_args(&carried[i..i + 1], &shapes[i..i + 1]));
++                continue;
++            }
++            let mut parts: Vec<Value> = Vec::new();
++            for (j, &(shift, width)) in shapes[i].iter().enumerate() {
++                match (&lazy[i][j], &leaves[i][j]) {
++                    (Some((_, lt)), Some(per)) => {
++                        for (v, t) in per[e].iter().zip(lt) {
++                            let x = match v {
++                                Some(v) => self.val(*v, *t),
++                                None => {
++                                    // (The field, from the machine.)
++                                    self.flush_overlapping(key.0, key.1, Some(*key));
++                                    let m = self.base();
++                                    self.b.ins().load(key.1.ir(), MemFlags::trusted(), m, key.0 as i32)
++                                }
++                            };
++                            parts.push(x);
++                        }
++                    }
++                    _ => {
++                        let p = match self.pieces.get(key).and_then(|ps| ps.iter().find(|p| p.shift == shift && p.width == width)).map(|p| p.v) {
++                            Some(p) => p,
++                            None => {
++                                // (The field whole here: its bits taken out.)
++                                let whole = match self.regs.get(key).copied() {
++                                    Some(Known::K(c)) => V::K(c),
++                                    Some(Known::D(v)) => V::D(v),
++                                    None => {
++                                        self.flush_overlapping(key.0, key.1, Some(*key));
++                                        let m = self.base();
++                                        V::D(self.b.ins().load(key.1.ir(), MemFlags::trusted(), m, key.0 as i32))
++                                    }
++                                };
++                                let m = if width >= 128 { u128::MAX } else { (1u128 << width) - 1 };
++                                let t = self.op(Op::Shr, whole, V::K(shift as u128), key.1);
++                                self.op(Op::And, t, V::K(m), key.1)
++                            }
++                        };
++                        let x = self.val(p, key.1);
++                        parts.push(x);
++                    }
++                }
++            }
++            self.pieces.remove(key);
++            let x = match self.regs.get(key).copied() {
++                Some(Known::K(c)) => self.konst(key.1, c),
++                Some(Known::D(v)) => v,
++                None => {
++                    self.flush_overlapping(key.0, key.1, Some(*key));
++                    let m = self.base();
++                    self.b.ins().load(key.1.ir(), MemFlags::trusted(), m, key.0 as i32)
++                }
++            };
++            args.push(cranelift_codegen::ir::BlockArg::Value(x));
++            for v in parts {
++                args.push(cranelift_codegen::ir::BlockArg::Value(v));
++            }
++        }
++        args
++    }
++
++    /// Clears in `fix` the lazy bit fields of `plan` this path cannot pass:
++    /// a field's all when a bit field it has whole is not here.
++    fn lazy_misses(&self, plan: &LoopPlan, fix: &mut LoopPlan) {
++        for (i, key) in plan.carried.iter().enumerate() {
++            let Some(lz) = plan.lazy.get(i) else { continue };
++            if !lz.iter().any(|x| x.is_some()) {
++                continue;
++            }
++            let mut all = false;
++            for (j, &(shift, width)) in plan.shapes[i].iter().enumerate() {
++                match &lz[j] {
++                    Some((t, lt)) => {
++                        if self.lazy_leaves(*key, shift, width, t, lt).is_none() {
++                            fix.lazy[i][j] = None;
++                        }
++                    }
++                    None => {
++                        if !self.pieces.get(key).is_some_and(|ps| ps.iter().any(|p| p.shift == shift && p.width == width)) {
++                            all = true;
++                        }
++                    }
++                }
++            }
++            if all {
++                fix.lazy[i].iter_mut().for_each(|x| *x = None);
++            }
++        }
++    }
++
++    /// `carry_args` for a head that takes lazy bits: their leaves where
++    /// `lazy` says so; None when this path's bits are not of the templates.
++    fn carry_args_lazy(&mut self, carried: &[(usize, N)], shapes: &[Vec<(u32, u32)>], lazy: &[LazyShape]) -> Option<Vec<cranelift_codegen::ir::BlockArg>> {
++        // (Checked first: nothing is changed when it fails.)
++        for (i, key) in carried.iter().enumerate() {
++            for (j, &(shift, width)) in shapes[i].iter().enumerate() {
++                if let Some(Some((t, lt))) = lazy.get(i).and_then(|l| l.get(j)) {
++                    self.lazy_leaves(*key, shift, width, t, lt)?;
++                }
++            }
++        }
++        let mut args = Vec::new();
++        for (i, key) in carried.iter().enumerate() {
++            let lz = lazy.get(i);
++            let has = lz.is_some_and(|l| l.iter().any(|x| x.is_some()));
++            if !has {
++                args.extend(self.carry_args(&carried[i..i + 1], &shapes[i..i + 1]));
++                continue;
++            }
++            // Its value whole, as `carry_args` has it, then each bit field.
++            let mut parts: Vec<Vec<Value>> = Vec::new();
++            for (j, &(shift, width)) in shapes[i].iter().enumerate() {
++                match lz.and_then(|l| l.get(j)).and_then(|x| x.as_ref()) {
++                    Some((t, lt)) => parts.push(self.lazy_leaves(*key, shift, width, t, lt)?),
++                    None => {
++                        let p = self.pieces.get(key)?.iter().find(|p| p.shift == shift && p.width == width)?.v;
++                        let v = self.val(p, key.1);
++                        parts.push(vec![v]);
++                    }
++                }
++            }
++            self.pieces.remove(key);
++            let x = match self.regs.get(key).copied() {
++                Some(Known::K(c)) => self.konst(key.1, c),
++                Some(Known::D(v)) => v,
++                None => {
++                    self.flush_overlapping(key.0, key.1, Some(*key));
++                    let m = self.base();
++                    self.b.ins().load(key.1.ir(), MemFlags::trusted(), m, key.0 as i32)
++                }
++            };
++            args.push(cranelift_codegen::ir::BlockArg::Value(x));
++            for part in parts {
++                for v in part {
++                    args.push(cranelift_codegen::ir::BlockArg::Value(v));
++                }
++            }
++        }
++        Some(args)
+     }
+ }
+ 
+ /// Which bits a count counts.
+-#[derive(Clone, Copy, Debug)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum Count {
+     Ones,
+     Leading,
+diff --git a/hdl/crates/machine-jit/src/lib.rs b/hdl/crates/machine-jit/src/lib.rs
+index 61aed96..380b5ea 100644
+--- a/hdl/crates/machine-jit/src/lib.rs
++++ b/hdl/crates/machine-jit/src/lib.rs
+@@ -167,8 +167,21 @@ impl Engine {
+         let plan = seen.filter(|p| !p.is_empty());
+         let plan_built = plan.is_some() || repeats.iter().flatten().any(|p| !p.is_empty());
+         if plan_built {
+-            ctx.func = cranelift_codegen::ir::Function::with_name_signature(Default::default(), sig);
+-            let _ = build(&mut ctx.func, &mut self.fbc, ptr, cc, steps, entries, self.clock, &mut emit, plan, repeats);
++            ctx.func = cranelift_codegen::ir::Function::with_name_signature(Default::default(), sig.clone());
++            // (Built again while its back-edge has bits not of the lazy
++            // templates its head took, those then not lazy; the last time
++            // none lazy.)
++            let mut plan = plan;
++            for round in 0..4 {
++                let again = (plan.clone(), repeats.clone());
++                let (fix, _) = build(&mut ctx.func, &mut self.fbc, ptr, cc, steps, entries, self.clock, &mut emit, again.0, again.1);
++                let Some(mut fix) = fix.filter(|_| round < 3) else { break };
++                if round == 2 {
++                    fix.clear_lazy();
++                }
++                ctx.func = cranelift_codegen::ir::Function::with_name_signature(Default::default(), sig.clone());
++                plan = Some(fix);
++            }
+         }
+         let built_twice = plan_built;
+         let t1 = std::time::Instant::now();

@@ -148,6 +148,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-11 | trace core | epochs bumped only when the watched value changes (registers compared, a partly watched register by its watched bits: `EFLAGS`'s VM) | Jetpack 0.755 → 0.749 G (value), → 0.696 G (bits); Lemmings, One Must Fall 0 | kept | 7976557 |
 | 2026-11-12 | VGA | drawing: a dot one word (XRGB, not three bytes), a 16-colour line's two dot widths apart; `render` reads the display's bits of the sequencer and graphics controller (`dseq1`, `dseq3`, `dgc`), not the registers a program rewrites as it draws; a memo version only on a change (part of a state, a memory cell) | drawn every frame: Lemmings 1.367 → 0.632 G (drawing 0.95 → 0.22 G, DOSBox's 0.22), Jetpack 1.19 → 1.035 G, One Must Fall 0.91 → 0.865 G; undrawn 0 | kept | 7ca32c7 |
 | 2026-11-12 | VGA | 256 colours: the DAC's colours kept as frame words (`pal`), one load a dot; mode 13h's bytes (two or four dots each) without the per-dot loop | drawn every frame: One Must Fall 0.865 → 0.721 G (drawing 0.22 → 0.08 G; DOSBox's 0.13), Jetpack 1.035 → 0.830 G (0.34 → 0.13 G; DOSBox's 0.15), Lemmings 0.632 → 0.623 G | kept | 9054def |
+| 2026-11-13 | JIT | lazy flags: a loop head's and a join's bit fields (EFLAGS') passed as the leaves of the pure ops that made them (a template of at most 8 leaves), made again there; branches with different templates joined by selects | undrawn (`lazy`): Lemmings 0.414 → 0.479 G, One Must Fall 0.642 → 0.680 G, Jetpack 0.696 → 0.749 G; without the selects no change (0.414 / 0.642 / 0.696) | not kept | experiments/2026-11-13-lazy-flags.patch |
 
 ## Entries
 
@@ -805,6 +806,36 @@ bus cycles, the devices caught up to it) and the hops between runs.
   Jetpack 1.035 → 0.830 G, Lemmings 0.632 → 0.623 G: every game's
   drawing now at or under DOSBox's (0.08 / 0.13 / 0.21 G against 0.13 /
   0.15 / 0.22 G).
+
+### 2026-11-13: lazy flags
+
+- Idea: One Must Fall's hottest run computes EFLAGS bits that nothing
+  reads before they are written again. Carry them round a loop and across
+  joins as what made them (the operands of the pure ops) rather than as
+  bits, so a bit no path reads is never made, as DOSBox's lazy flags.
+- Change (machine-jit, `emit.rs`): each pure op's recipe recorded; a bit
+  field's template (at most 8 leaves, 96 nodes; no division, which a
+  select's dummy leaves could make divide by zero); a peeled loop head
+  and a join take the leaves as block parameters and emit the template
+  again. Branches whose templates differ meet in a chain of selects over
+  branch-indicator leaves. A back-edge whose bits are not of the head's
+  templates first left the run; then the run was built again with those
+  bit fields not lazy (`lib.rs`, up to three more builds, the last with
+  none lazy).
+- Measured (`lazy`, undrawn, host instructions an emulated second):
+  first Lemmings 0.414 → 0.848 G (28 runs leaving at every back-edge:
+  interpreter 29 → 104, glue 13 → 83 a guest instruction). Rebuilt on a
+  mismatch: Lemmings 0.479, One Must Fall 0.680, Jetpack 0.749 G against
+  0.414 / 0.642 / 0.696; the compiled code itself 59 → 83 a guest
+  instruction (Lemmings). Without the selects (only branches with the
+  same template lazy): 0.414 / 0.642 / 0.696, no change.
+- Exactness: `jit` unchanged where checked (before the selects).
+- Outcome: not kept. Made again at the head, a template costs what the
+  bits did, and passing its leaves more; Cranelift at `opt_level=none`
+  removes nothing a path does not read, and the selects add work on every
+  path. Lazy flags would pay only with the bits made where read (at the
+  exits and the flag-reading instructions), not at every head and join.
+  Patch: `experiments/2026-11-13-lazy-flags.patch`.
 
 ## Open leads
 

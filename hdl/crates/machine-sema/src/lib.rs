@@ -17,6 +17,7 @@ pub mod builtins;
 pub mod check;
 pub mod consteval;
 pub mod hir;
+pub mod lazy;
 pub mod program;
 pub mod ty;
 
@@ -53,7 +54,16 @@ impl Checked {
 pub fn check_files(mut files: Vec<SourceFile>) -> Checked {
     files.push(SourceFile::new(program::PRELUDE_NAME, program::PRELUDE));
     let (program, mut diagnostics) = Program::collect(files);
-    let (hir, skipped) = check::check_program(&program, &mut diagnostics);
+    let (mut hir, skipped) = check::check_program(&program, &mut diagnostics);
+    // (Only a program without errors: the rewrite expects it whole.)
+    if !diagnostics.iter().any(|d| d.has_errors()) {
+        let mut next = program.items.len() as u32;
+        if let Err(msg) = lazy::apply(&mut hir, &mut next) {
+            if let Some(d) = diagnostics.first_mut() {
+                d.push(machine_syntax::diagnostics::Diagnostic::error("E1300", machine_syntax::span::Span::default(), msg));
+            }
+        }
+    }
     Checked {
         program,
         hir,

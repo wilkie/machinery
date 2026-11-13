@@ -861,6 +861,42 @@ isa I286Isa {
 }
 ```
 
+### 11.0a Lazy views
+
+```
+register EFLAGS: u32 {
+    CF: u1 @ 0; PF: u1 @ 2; AF: u1 @ 4; ZF: u1 @ 6; SF: u1 @ 7; OF: u1 @ 11; ...
+    lazy view arith: ArithFlags { cf: CF, pf: PF, af: AF, zf: ZF, sf: SF, of: OF }
+}
+fn alu<const W: width> in [8, 16, 32](op: AluOp, a: u<W>, b: u<W>) -> u<W> {
+    ...
+    EFLAGS.arith = AluFlags<W>(op, a, b, raw);
+}
+```
+
+A register view is a bundle-typed alias over register fields: reading it
+reads them, writing it writes them. A `lazy view` is one whose value is
+worked out when read rather than when written. A write of the view from a
+call of a unit returning its bundle (`EFLAGS.arith = AluFlags<W>(...)`)
+keeps the unit and its arguments in hidden registers: one per argument
+position (wide enough for every unit written there; enums and bools as
+their encodings), a tag naming the unit, and a mask of the register's bits
+the record holds. A read of one of the view's fields while the mask holds
+it is the unit's field on the kept arguments (`AluFlags<W>(...).zf`); a
+read of more of the register (the register whole, a wider field such as
+`FLAGS`) is its stored bits with the record's put in. Any other write of
+those bits (a field, the register whole, the view from anything but such a
+call) stores them and takes them out of the mask.
+
+Every read sees the value an eager write would have left, so a lazy view
+is not a concession: it changes no profile's behaviour, only when the work
+is done. A value written and written again before anything reads it is
+never worked out. In compiled code the tag and the mask are usually known
+constants, so a condition read after an ALU operation compiles to the one
+flag it reads. The hidden registers are registers: a fault's discarded
+writes include them. The rewrite is of the checked program, before the
+backends (`machine_sema::lazy`).
+
 ### 11.1 Address translation and faults
 
 ```

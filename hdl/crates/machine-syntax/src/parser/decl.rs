@@ -633,6 +633,10 @@ impl Parser {
                         }
                         let fdocs = self.take_docs();
                         let fstart = self.cur_span();
+                        let lazy = self.at_word("lazy") && self.nth_is_word(1, "view");
+                        if lazy {
+                            self.advance();
+                        }
                         if self.eat_word("view") {
                             let vname = self.expect_ident()?;
                             self.expect_punct(Punct::Colon)?;
@@ -644,6 +648,7 @@ impl Parser {
                                 name: vname,
                                 ty: vty,
                                 mapping,
+                                lazy,
                                 span: fstart.to(self.prev_span()),
                             });
                         } else {

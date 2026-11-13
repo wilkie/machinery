@@ -884,6 +884,9 @@ pub struct RegisterView {
     pub name: Ident,
     pub ty: Type,
     pub mapping: Vec<FieldInit>,
+    /// `lazy view`: written from a unit's result, kept as the unit's
+    /// arguments and worked out when read (SPEC 11.0a).
+    pub lazy: bool,
     pub span: Span,
 }
 

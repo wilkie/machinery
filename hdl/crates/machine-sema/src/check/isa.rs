@@ -167,6 +167,7 @@ impl Checker<'_> {
             interrupt_cycles: None,
             split_cycles: None,
             serial_fetch: false,
+            lazy_records: Vec::new(),
             interrupt_schedule: None,
             fault_schedule: None,
         });
@@ -781,6 +782,7 @@ impl Checker<'_> {
                 name: v.name.name.clone(),
                 ty: Ty::Bundle(bdef),
                 mapping,
+                lazy: v.lazy,
             });
         }
         if !ok {

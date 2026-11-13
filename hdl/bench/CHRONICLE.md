@@ -149,6 +149,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-12 | VGA | drawing: a dot one word (XRGB, not three bytes), a 16-colour line's two dot widths apart; `render` reads the display's bits of the sequencer and graphics controller (`dseq1`, `dseq3`, `dgc`), not the registers a program rewrites as it draws; a memo version only on a change (part of a state, a memory cell) | drawn every frame: Lemmings 1.367 → 0.632 G (drawing 0.95 → 0.22 G, DOSBox's 0.22), Jetpack 1.19 → 1.035 G, One Must Fall 0.91 → 0.865 G; undrawn 0 | kept | 7ca32c7 |
 | 2026-11-12 | VGA | 256 colours: the DAC's colours kept as frame words (`pal`), one load a dot; mode 13h's bytes (two or four dots each) without the per-dot loop | drawn every frame: One Must Fall 0.865 → 0.721 G (drawing 0.22 → 0.08 G; DOSBox's 0.13), Jetpack 1.035 → 0.830 G (0.34 → 0.13 G; DOSBox's 0.15), Lemmings 0.632 → 0.623 G | kept | 9054def |
 | 2026-11-13 | JIT | lazy flags: a loop head's and a join's bit fields (EFLAGS') passed as the leaves of the pure ops that made them (a template of at most 8 leaves), made again there; branches with different templates joined by selects | undrawn (`lazy`): Lemmings 0.414 → 0.479 G, One Must Fall 0.642 → 0.680 G, Jetpack 0.696 → 0.749 G; without the selects no change (0.414 / 0.642 / 0.696) | not kept | experiments/2026-11-13-lazy-flags.patch |
+| 2026-11-13 | sema | lazy flags computed when read: `lazy view` (SPEC 11.0a), a rewrite of the checked program; `EFLAGS.arith = AluFlags<W>(...)` kept as its arguments with a tag and a mask in hidden registers, each flag read worked out alone; the records kept out of the JIT's speculation; `alu` reads CF only for ADC/SBB | undrawn (`lazy`): One Must Fall 0.642 → 0.625 G (compiled code 69.2 → 65.4 a guest instruction), Lemmings 0.414 → 0.413 G, Jetpack 0.696 → 0.697 G; `jit` exact | kept | (this commit) |
 
 ## Entries
 
@@ -836,6 +837,41 @@ bus cycles, the devices caught up to it) and the hops between runs.
   path. Lazy flags would pay only with the bits made where read (at the
   exits and the flag-reading instructions), not at every head and join.
   Patch: `experiments/2026-11-13-lazy-flags.patch`.
+
+### 2026-11-13: lazy flags computed when read
+
+- Idea: what QEMU (`cc_op`, `cc_src`, `cc_dst`) and DOSBox (`lflags`) do:
+  an ALU operation keeps its operands, and a flag is worked out only when
+  read. Not in the JIT this time (the entry above) but in the model, so
+  that every backend has it and the record is ordinary state: compiled
+  code carries and stores operands it has anyway, and works out at a
+  `jcc` only the flag it tests.
+- Change:
+  - The language: `lazy view` (SPEC 11.0a). A rewrite of the checked
+    program (`machine_sema::lazy`), before every backend: a write of the
+    view from a unit returning its bundle stores the unit's arguments in
+    hidden registers (one per argument, a tag naming the unit, a mask of
+    the bits the record holds); a read of one of its fields works out
+    that field (`AluFlags<W>(slots).zf`) while the mask holds it; a wider
+    read puts the record's bits into the stored value; any other write of
+    the bits stores them and takes them out of the mask.
+  - The 386: `lazy view arith` on EFLAGS; `alu` reads CF only for ADC and
+    SBB (it was read for every operation, now a lazy CF is worked out).
+  - The JIT's speculated registers (`jit_spec_regs`, those few
+    instructions write) leave the records out: written inside `alu`, they
+    counted as written by none, and a run ended at every ALU operation
+    (first measured: Lemmings 4.10 G, 862 compiles in 20 s against 106 in
+    40). Counting writes through called fns instead also dropped CS_REAL
+    and CR0/2/3, which the base speculates on usefully.
+- Measured (`lazy`, undrawn, host instructions an emulated second):
+  One Must Fall 0.642 → 0.625 G, Lemmings 0.414 → 0.413 G, Jetpack 0.696
+  → 0.697 G. A guest instruction (`profile_game.py`): One Must Fall 119 →
+  116, its compiled code 69.2 → 65.4; Lemmings 159 → 157.
+- Exactness: `jit` unchanged (Lemmings ram 465c43d9a544405b, Jetpack
+  65b84fec71367577); the isa tests and the full round pass.
+- Outcome: kept. Small, because flags were small: One Must Fall's flag
+  work was about 8% of its hottest loop, itself 13% of the window; the
+  other games' time is in memory accesses, devices and run hops.
 
 ## Open leads
 

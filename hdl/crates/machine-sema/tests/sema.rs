@@ -276,6 +276,25 @@ fn isa_views_map_bundle_fields_to_register_fields() {
 }
 
 #[test]
+fn a_lazy_view_is_kept_as_its_units_arguments() {
+    let src = format!(
+        "bundle Two {{ c: u1, z: u1 }}\nunit Mk(a: u8) -> Two {{ return Two {{ c: a[7], z: (a == 0) as u1 }}; }}\n{}",
+        isa("register G: u8 { C: u1 @ 0; Z: u1 @ 1; lazy view two: Two { c: C, z: Z } } fn f(a: u8) -> u1 { G.two = Mk(a); G.C = 1; return G.Z; } fn g() -> u8 { return G; }")
+    );
+    let c = check_src(&src);
+    assert_clean(&c);
+    let info = &c.hir.isas[0];
+    let names: Vec<&str> = info.registers.iter().map(|r| r.name.as_str()).collect();
+    // One slot (the unit's one argument), the tag and the mask.
+    assert!(names.ends_with(&["G_lazy0", "G_lazy_tag", "G_lazy_mask"]), "{names:?}");
+    assert_eq!(info.lazy_records.len(), 3);
+    assert!(info.registers.iter().find(|r| r.name == "G").unwrap().views[0].lazy);
+    // Never written from a unit: nothing to keep.
+    let bad = isa("register G: u8 { C: u1 @ 0; Z: u1 @ 1; lazy view two: Two { c: C, z: Z } }");
+    assert_codes(&format!("bundle Two {{ c: u1, z: u1 }}\n{bad}"), &["E1300"]);
+}
+
+#[test]
 fn isa_spaces() {
     assert_codes(&isa("fn f() -> u8 { return mem.read_u8(0x100); }"), &[]);
     assert_codes(&isa("fn f() -> u16 { return mem.read_u16(AX); }"), &[]);

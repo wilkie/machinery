@@ -94,7 +94,8 @@ isa I386 {
         CF: u1 @ 0; PF: u1 @ 2; AF: u1 @ 4; ZF: u1 @ 6; SF: u1 @ 7;
         TF: u1 @ 8; IF: u1 @ 9; DF: u1 @ 10; OF: u1 @ 11;
         IOPL: u2 @ 12; NT: u1 @ 14; RF: u1 @ 16; VM: u1 @ 17;
-        view arith: ArithFlags { cf: CF, pf: PF, af: AF, zf: ZF, sf: SF, of: OF }
+        /// Kept as the ALU's operands and worked out when read (SPEC 11.0a).
+        lazy view arith: ArithFlags { cf: CF, pf: PF, af: AF, zf: ZF, sf: SF, of: OF }
     }
     /// The machine status word is CR0's low half.
     register CR0: u32 { MSW: u16 @ 0; PE: u1 @ 0; MP: u1 @ 1; EM: u1 @ 2; TS: u1 @ 3; ET: u1 @ 4; PG: u1 @ 31; }
@@ -1343,7 +1344,9 @@ isa I386 {
     }
 
     fn alu<const W: width> in [8, 16, 32](op: AluOp, a: u<W>, b: u<W>) -> u<W> {
-        let (r, raw) = Alu<W>(op, a, b, CF);
+        // (The carry in only where it is used: a lazy CF is worked out.)
+        let cin = if op == AluOp::Adc || op == AluOp::Sbb { CF } else { 0 };
+        let (r, raw) = Alu<W>(op, a, b, cin);
         EFLAGS.arith = AluFlags<W>(op, a, b, raw);
         return r;
     }

@@ -311,6 +311,8 @@ pub struct RegView {
     /// For each bundle field (in declaration order), the register field it
     /// aliases.
     pub mapping: Vec<u32>,
+    /// `lazy view` (see `crate::lazy`).
+    pub lazy: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -605,6 +607,9 @@ pub struct IsaInfo {
     /// timing table: a processor with no prefetch, whose instruction costs
     /// its fetches and its execution); by default execution overlaps them.
     pub serial_fetch: bool,
+    /// The hidden registers of lazy views' records (`crate::lazy`):
+    /// written by every write of their views.
+    pub lazy_records: Vec<DefId>,
     /// `interrupt =>` and `fault =>` (with `vector`) in a `schedules` table.
     pub interrupt_schedule: Option<TimingExpr>,
     pub fault_schedule: Option<TimingExpr>,

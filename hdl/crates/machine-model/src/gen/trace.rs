@@ -283,7 +283,7 @@ impl Gen<'_> {
             .regs
             .iter()
             .filter(|(d, (_, r))| {
-                matches!(r.ty, Ty::UInt(_)) && read.contains(d) && !every.contains(d) && !pc.contains(d) && !key.contains(d) && writers.get(d).copied().unwrap_or(0) <= 3
+                matches!(r.ty, Ty::UInt(_)) && read.contains(d) && !every.contains(d) && !self.isa.lazy_records.contains(d) && !pc.contains(d) && !key.contains(d) && writers.get(d).copied().unwrap_or(0) <= 3
             })
             .map(|(d, _)| *d)
             .collect();

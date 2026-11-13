@@ -147,6 +147,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-11 | JIT | a lower compile threshold again, with code writes by the byte (4096, 1024) | Jetpack 0.755 → 0.822, 0.934 G; Lemmings, One Must Fall worse too: the lukewarm runs' compiling costs more than interpreting them | not kept (no code) | entry below |
 | 2026-11-11 | trace core | epochs bumped only when the watched value changes (registers compared, a partly watched register by its watched bits: `EFLAGS`'s VM) | Jetpack 0.755 → 0.749 G (value), → 0.696 G (bits); Lemmings, One Must Fall 0 | kept | 7976557 |
 | 2026-11-12 | VGA | drawing: a dot one word (XRGB, not three bytes), a 16-colour line's two dot widths apart; `render` reads the display's bits of the sequencer and graphics controller (`dseq1`, `dseq3`, `dgc`), not the registers a program rewrites as it draws; a memo version only on a change (part of a state, a memory cell) | drawn every frame: Lemmings 1.367 → 0.632 G (drawing 0.95 → 0.22 G, DOSBox's 0.22), Jetpack 1.19 → 1.035 G, One Must Fall 0.91 → 0.865 G; undrawn 0 | kept | 7ca32c7 |
+| 2026-11-12 | VGA | 256 colours: the DAC's colours kept as frame words (`pal`), one load a dot; mode 13h's bytes (two or four dots each) without the per-dot loop | drawn every frame: One Must Fall 0.865 → 0.721 G (drawing 0.22 → 0.08 G; DOSBox's 0.13), Jetpack 1.035 → 0.830 G (0.34 → 0.13 G; DOSBox's 0.15), Lemmings 0.632 → 0.623 G | kept | (this entry's commit) |
 
 ## Entries
 
@@ -786,6 +787,24 @@ bus cycles, the devices caught up to it) and the hops between runs.
   drawing 0.95 → 0.22 G; `render` now redraws 56% of the lines, the frames
   the start address stays put), Jetpack 1.19 → 1.035 G (0.50 → 0.34 G),
   One Must Fall 0.91 → 0.865 G (0.27 → 0.22 G); drawing none unchanged.
+
+### 2026-11-12: drawing 256 colours
+
+- Where: after the word frame, One Must Fall's and Jetpack's drawing cost
+  0.22 and 0.34 G an emulated second, DOSBox's 0.13 and 0.15. Their
+  256-colour lines drew each dot through `put`: the pel mask, the DAC's
+  three components loaded and packed, in a loop over the character
+  clock's dots dividing for each its plane.
+- Change (the VGA model): `pal`, the DAC's 256 colours as frame words,
+  kept as each component is written (port 3C9h); `put` and a line's 16
+  colours read it. A 256-colour character clock of 8 dots (each byte two)
+  or 16 (mode 13h, the dot clock halved: each byte four) draws its four
+  bytes' words straight; other widths as before.
+- Pictures: the 41 shots byte for byte the same. Drawing none unchanged.
+- Measured (`lazy`, drawn every frame): One Must Fall 0.865 → 0.721 G,
+  Jetpack 1.035 → 0.830 G, Lemmings 0.632 → 0.623 G: every game's
+  drawing now at or under DOSBox's (0.08 / 0.13 / 0.21 G against 0.13 /
+  0.15 / 0.22 G).
 
 ## Open leads
 

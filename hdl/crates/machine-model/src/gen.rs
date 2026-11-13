@@ -1410,18 +1410,22 @@ impl<'a> Gen<'a> {
                 let p = self.lvalue(cx, place)?;
                 Ok(format!("{{ let v = {rhs}; if {p} != v {{ let e = {r}.memo_bump(); {r}.memo_ver[{k}] = e; }} {p} = v; }}\n"))
             }
+            // Part of a state (an element of an array): a new version only
+            // when that part changes (a register file rewritten in part:
+            // the VGA's bit mask leaves its display bits' readers be).
             (_, Some(H::State(_, i))) if self.memo_var(*i).is_some() => {
                 let k = self.memo_var(*i).unwrap();
                 let inner = self.assign_inner(cx, place, rhs)?;
-                Ok(format!("{inner}{{ let e = {r}.memo_bump(); {r}.memo_ver[{k}] = e; }}\n"))
+                let read = self.expr(cx, place)?;
+                Ok(format!("{{ let old = {read}; {inner}if {read} != old {{ let e = {r}.memo_bump(); {r}.memo_ver[{k}] = e; }} }}\n"))
             }
-            // A cell of a memory: its block.
+            // A cell of a memory: its block, when the cell changes.
             (H::Index(b, idx), Some(H::ModelMem(_, i))) if matches!(b.kind, H::ModelMem(..)) && self.memo_mem(*i).is_some() => {
                 let m = self.memo_mem(*i).unwrap();
                 Ok(format!(
-                    "{{ let v = {rhs}; let i = ({}) as usize; {}[i] = v; let e = {r}.memo_bump(); {r}.memo_blocks[{m}][i >> rt::memo::BLOCK_SHIFT] = e; }}\n",
+                    "{{ let v = {rhs}; let i = ({}) as usize; if {b}[i] != v {{ {b}[i] = v; let e = {r}.memo_bump(); {r}.memo_blocks[{m}][i >> rt::memo::BLOCK_SHIFT] = e; }} }}\n",
                     self.expr(cx, idx)?,
-                    self.lvalue(cx, b)?
+                    b = self.lvalue(cx, b)?
                 ))
             }
             // A cell of a direct memory, with the trace core: its page's

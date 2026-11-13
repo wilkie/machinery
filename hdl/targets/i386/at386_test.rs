@@ -454,8 +454,9 @@ fn play_disk() {
         let mut out = format!("P6 {w} {h} 255\n").into_bytes();
         for y in 0..h {
             for x in 0..w {
-                let at = (y * 720 + x) * 3;
-                out.extend(v.frame[at..at + 3].iter().map(|c| (c << 2) | (c >> 4)));
+                // (A dot: red, green, blue, each 0-63, in bits 16, 8, 0.)
+                let d = v.frame[y * 720 + x];
+                out.extend([d >> 16, d >> 8, d].map(|c| { let c = (c & 63) as u8; (c << 2) | (c >> 4) }));
             }
         }
         let _ = std::fs::write(dir.join(format!("shot_{:06.1}.ppm", t)), out);
@@ -563,7 +564,7 @@ fn play_disk() {
     let opl_writes = sys.board().opl.writes;
     // What the program shows and holds at the end, to compare profiles by.
     let fnv = |h: u64, b: &u8| (h ^ *b as u64).wrapping_mul(0x100000001b3);
-    let frame = sys.board().vga.frame.iter().fold(0xcbf29ce484222325u64, fnv);
+    let frame = sys.board().vga.frame.iter().flat_map(|d| d.to_le_bytes()).collect::<Vec<u8>>().iter().fold(0xcbf29ce484222325u64, fnv);
     let ram = sys.board().ram.cells.iter().fold(0xcbf29ce484222325u64, fnv);
     println!(
         "PLAY {} {} instructions {steps} seconds {w:.3} mips {:.1} emulated_seconds {:.3} speed {:.2}x sb_played {} opl_writes {opl_writes} frame {frame:016x} ram {ram:016x} now {}",

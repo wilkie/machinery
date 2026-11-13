@@ -39,8 +39,9 @@ unit VgaFontBase(n: u8) -> u32 {
 /// Select bits 2-3 as bits 6-7. In 256-colour mode the byte is the index.
 /// The index, through the PEL mask, selects one of the DAC's 256 colours.
 ///
-/// `frame` holds what the monitor receives: three bytes a dot (red,
-/// green, blue, each 0-63), 720 dots a line, up to 480 lines. A screen the
+/// `frame` holds what the monitor receives: a word a dot, its red, green
+/// and blue (each 0-63) in bits 16-21, 8-13 and 0-5, 720 dots a line, up
+/// to 480 lines. A screen the
 /// sequencer turns off is black. The host reads `frame`, `frame_width`,
 /// `frame_height` and the `frames` counter, and may have only one frame
 /// in `draw_every` drawn (or none): nothing the machine does depends on
@@ -68,7 +69,7 @@ component Vga {
         /// eight gatherings of four bits.
         mem chunky: [u32; 0x10000];
         mem bios: [u8; 0x10000];
-        mem frame: [u8; 1036800];
+        mem frame: [u32; 345600];
         mem dac: [u8; 768];
         state frame_width: u32 = 0;
         state frame_height: u32 = 0;
@@ -95,6 +96,13 @@ component Vga {
         state feature: u8 = 0;
         state seq_index: u8 = 0;
         state seq: [u8; 5];
+        /// What the display reads of the sequencer and graphics controller
+        /// (`render`'s memo looks at these, not at the registers a program
+        /// rewrites as it draws: the map mask, the write mode, the bit mask):
+        /// R1, R3, and GC R5 bits 5-6 with R6 bit 1.
+        state dseq1: u8 = 0;
+        state dseq3: u8 = 0;
+        state dgc: u8 = 0;
         state gc_index: u8 = 0;
         state gc: [u8; 9];
         state crtc_index: u8 = 0;
@@ -207,8 +215,8 @@ component Vga {
         // -- the display -----------------------------------------------------------------
 
         fn char_dots() -> u32 {
-            let d: u32 = if seq[1][0] == 1 { 8 } else { 9 };
-            return if seq[1][3] == 1 { d * 2 } else { d };
+            let d: u32 = if dseq1[0] == 1 { 8 } else { 9 };
+            return if dseq1[3] == 1 { d * 2 } else { d };
         }
         fn line_dots() -> u32 { return t.line_chars * char_dots(); }
         fn clock28() -> bool { return ((misc >> 2) & 3) == 1; }
@@ -224,17 +232,14 @@ component Vga {
         fn put(base: u32, x: u32, index: u8) {
             let i = index & pel_mask;
             let c = (i as u32) * 3;
-            let at = base + x * 3;
-            frame[at] = dac[c];
-            frame[at + 1] = dac[c + 1];
-            frame[at + 2] = dac[c + 2];
+            frame[base + x] = ((dac[c] as u32) << 16) | ((dac[c + 1] as u32) << 8) | (dac[c + 2] as u32);
         }
 
         /// The DAC index of dot `x` of scanline `line` as the memory and
         /// registers give it now (what the DAC's comparator sees under the
         /// beam): `render`'s rules, a dot at a time. 0 where nothing shows.
         fn dot_index(line: u32, x: u32) -> u8 {
-            if seq[1][5] == 1 {
+            if dseq1[5] == 1 {
                 return 0;
             }
             let rr = VgaCrtcRow(t, line);
@@ -244,14 +249,14 @@ component Vga {
                 return 0;
             }
             let dd = x % cd;
-            let half = seq[1][3] == 1;
+            let half = dseq1[3] == 1;
             let px = if half { dd / 2 } else { dd };
             let a = VgaCrtcAddress(t, rr.row, c, rr.ra);
             if attr[16][0] == 0 {
                 let ch = plane(0, a);
                 let at = plane(1, a);
-                let map_a = ((seq[3] >> 5) & 1) << 2 | ((seq[3] >> 2) & 3);
-                let map_b = ((seq[3] >> 4) & 1) << 2 | (seq[3] & 3);
+                let map_a = ((dseq3 >> 5) & 1) << 2 | ((dseq3 >> 2) & 3);
+                let map_b = ((dseq3 >> 4) & 1) << 2 | (dseq3 & 3);
                 let map = if at[3] == 1 && map_a != map_b { map_b } else { map_a };
                 let mut glyph = plane(2, VgaFontBase(map) + (ch as u32) * 32 + rr.ra);
                 let mut fg = at & 15;
@@ -271,14 +276,14 @@ component Vga {
                 };
                 return colour(if on { fg } else { bg }) & pel_mask;
             }
-            if gc[5][6] == 1 {
+            if dgc[6] == 1 {
                 return plane(((dd * 4) / cd) as u2, a) & pel_mask;
             }
             let bytes = concat(plane(0, a), plane(1, a));
-            if gc[5][5] == 1 {
+            if dgc[5] == 1 {
                 return colour(((bytes >> (14 - (px & 7) * 2)) & 3) as u8) & pel_mask;
             }
-            if gc[6][1] == 1 {
+            if dgc[1] == 1 {
                 return colour(bytes[15 - (px & 15) as u4] as u8) & pel_mask;
             }
             let b = 7 - ((px & 7) as u3);
@@ -295,31 +300,29 @@ component Vga {
             let ra = rr.ra;
             let cols = t.shown_chars;
             let cd = char_dots();
-            let half = seq[1][3] == 1;
-            let base = line * 2160;
+            let half = dseq1[3] == 1;
+            let base = line * 720;
             frame_width = if cols * cd < 720 { cols * cd } else { 720 };
-            if seq[1][5] == 1 {
+            if dseq1[5] == 1 {
                 // Screen off: black.
-                for x in 0..2160 { frame[base + x as u32] = 0; }
+                for x in 0..720 { frame[base + x as u32] = 0; }
                 return;
             }
             let graphics = attr[16][0] == 1;
             // The line's 16 colours, once: each through the attribute
             // palette and the pel mask to a DAC index, and that index's
             // colour (every mode but 256 colours shows only these).
-            let mut rgb: [u8; 48] = [0_u8; 48];
-            if gc[5][6] == 0 || !graphics {
+            let mut rgb: [u32; 16] = [0_u32; 16];
+            if dgc[6] == 0 || !graphics {
                 for v in 0..16 {
                     let vv = v as u32;
                     let i = colour(vv as u8) & pel_mask;
                     let c = (i as u32) * 3;
-                    rgb[vv * 3] = dac[c];
-                    rgb[vv * 3 + 1] = dac[c + 1];
-                    rgb[vv * 3 + 2] = dac[c + 2];
+                    rgb[vv] = ((dac[c] as u32) << 16) | ((dac[c + 1] as u32) << 8) | (dac[c + 2] as u32);
                 }
             }
-            let map_a = ((seq[3] >> 5) & 1) << 2 | ((seq[3] >> 2) & 3);
-            let map_b = ((seq[3] >> 4) & 1) << 2 | (seq[3] & 3);
+            let map_a = ((dseq3 >> 5) & 1) << 2 | ((dseq3 >> 2) & 3);
+            let map_b = ((dseq3 >> 4) & 1) << 2 | (dseq3 & 3);
             for col in 0..90 {
                 let c = col as u32;
                 if c < cols && (c + 1) * cd <= 720 {
@@ -353,12 +356,10 @@ component Vga {
                                 };
                                 let v = (if on { fg } else { bg }) as u32;
                                 let x = x0 + dd;
-                                frame[base + x * 3] = rgb[v * 3];
-                                frame[base + x * 3 + 1] = rgb[v * 3 + 1];
-                                frame[base + x * 3 + 2] = rgb[v * 3 + 2];
+                                frame[base + x] = rgb[v];
                             }
                         }
-                    } else if gc[5][6] == 1 {
+                    } else if dgc[6] == 1 {
                         // 256 colours: four dots a character clock, a byte
                         // from each plane.
                         for d in 0..16 {
@@ -368,7 +369,7 @@ component Vga {
                                 put(base, x0 + dd, plane(p as u2, a));
                             }
                         }
-                    } else if gc[5][5] == 1 {
+                    } else if dgc[5] == 1 {
                         let bytes = concat(plane(0, a), plane(1, a));
                         for d in 0..16 {
                             let dd = d as u32;
@@ -376,12 +377,10 @@ component Vga {
                                 let px = if half { dd / 2 } else { dd };
                                 let v = ((bytes >> (14 - (px & 7) * 2)) & 3) as u32;
                                 let x = x0 + dd;
-                                frame[base + x * 3] = rgb[v * 3];
-                                frame[base + x * 3 + 1] = rgb[v * 3 + 1];
-                                frame[base + x * 3 + 2] = rgb[v * 3 + 2];
+                                frame[base + x] = rgb[v];
                             }
                         }
-                    } else if gc[6][1] == 1 {
+                    } else if dgc[1] == 1 {
                         let bytes = concat(plane(0, a), plane(1, a));
                         for d in 0..16 {
                             let dd = d as u32;
@@ -389,9 +388,7 @@ component Vga {
                                 let px = if half { dd / 2 } else { dd };
                                 let v = bytes[15 - (px & 15) as u4] as u32;
                                 let x = x0 + dd;
-                                frame[base + x * 3] = rgb[v * 3];
-                                frame[base + x * 3 + 1] = rgb[v * 3 + 1];
-                                frame[base + x * 3 + 2] = rgb[v * 3 + 2];
+                                frame[base + x] = rgb[v];
                             }
                         }
                     } else if cd == 8 || (half && cd == 16) {
@@ -399,17 +396,17 @@ component Vga {
                         // shown once or (320-dot modes) twice: the common
                         // cases, the bits in a fixed order.
                         let dots = chunk(a);
-                        let w: u32 = if half { 2 } else { 1 };
-                        for d in 0..8 {
-                            let v = (dots >> ((7 - (d as u32)) * 4)) & 15;
-                            for r in 0..2 {
-                                let rr = r as u32;
-                                if rr < w {
-                                    let x = x0 + (d as u32) * w + rr;
-                                    frame[base + x * 3] = rgb[v * 3];
-                                    frame[base + x * 3 + 1] = rgb[v * 3 + 1];
-                                    frame[base + x * 3 + 2] = rgb[v * 3 + 2];
-                                }
+                        if half {
+                            for d in 0..8 {
+                                let v = (dots >> (28 - (d as u32) * 4)) & 15;
+                                let x = base + x0 + (d as u32) * 2;
+                                frame[x] = rgb[v];
+                                frame[x + 1] = rgb[v];
+                            }
+                        } else {
+                            for d in 0..8 {
+                                let v = (dots >> (28 - (d as u32) * 4)) & 15;
+                                frame[base + x0 + d as u32] = rgb[v];
                             }
                         }
                     } else {
@@ -424,9 +421,7 @@ component Vga {
                                 let b = 7 - (px as u3);
                                 let v = ((p0[b] as u8) | ((p1[b] as u8) << 1) | ((p2[b] as u8) << 2) | ((p3[b] as u8) << 3)) as u32;
                                 let x = x0 + dd;
-                                frame[base + x * 3] = rgb[v * 3];
-                                frame[base + x * 3 + 1] = rgb[v * 3 + 1];
-                                frame[base + x * 3 + 2] = rgb[v * 3 + 2];
+                                frame[base + x] = rgb[v];
                             }
                         }
                     }
@@ -555,6 +550,8 @@ component Vga {
                 seq_index = d & 7;
             } else if r == 0x3C5 {
                 if seq_index < 5 { seq[seq_index] = d; }
+                dseq1 = seq[1];
+                dseq3 = seq[3];
             } else if r == 0x3C6 {
                 pel_mask = d;
             } else if r == 0x3C7 {
@@ -573,6 +570,7 @@ component Vga {
                 gc_index = d & 15;
             } else if r == 0x3CF {
                 if gc_index < 9 { gc[gc_index] = d; }
+                dgc = (gc[5] & 0x60) | (gc[6] & 0x02);
             } else if r == 0x3D4 || r == 0x3B4 {
                 crtc_index = d & 31;
             } else if r == 0x3D5 || r == 0x3B5 {

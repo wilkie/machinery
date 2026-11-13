@@ -146,6 +146,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-11 | JIT | a lower compile threshold (`MACHINE_JIT_HOT` 4096, 1024, 256) | Jetpack 1.011 → 1.555, 1.847, 2.923 G (its runs were recorded again after each write: compiling sooner compiled them again) | not kept (no code) | entry below |
 | 2026-11-11 | JIT | a lower compile threshold again, with code writes by the byte (4096, 1024) | Jetpack 0.755 → 0.822, 0.934 G; Lemmings, One Must Fall worse too: the lukewarm runs' compiling costs more than interpreting them | not kept (no code) | entry below |
 | 2026-11-11 | trace core | epochs bumped only when the watched value changes (registers compared, a partly watched register by its watched bits: `EFLAGS`'s VM) | Jetpack 0.755 → 0.749 G (value), → 0.696 G (bits); Lemmings, One Must Fall 0 | kept | 7976557 |
+| 2026-11-12 | VGA | drawing: a dot one word (XRGB, not three bytes), a 16-colour line's two dot widths apart; `render` reads the display's bits of the sequencer and graphics controller (`dseq1`, `dseq3`, `dgc`), not the registers a program rewrites as it draws; a memo version only on a change (part of a state, a memory cell) | drawn every frame: Lemmings 1.367 → 0.632 G (drawing 0.95 → 0.22 G, DOSBox's 0.22), Jetpack 1.19 → 1.035 G, One Must Fall 0.91 → 0.865 G; undrawn 0 | kept | (this entry's commit) |
 
 ## Entries
 
@@ -754,11 +755,43 @@ bus cycles, the devices caught up to it) and the hops between runs.
 - Exact: `jit` at 240 M of Lemmings and Jetpack ends as `trace` did; the
   full test round passes.
 
+### 2026-11-12: drawing
+
+- Where it went: drawing every frame, Lemmings' window cost 1.37 G an
+  emulated second against 0.42 G drawing none (DOSBox: 0.22 G for its
+  drawing); `fn_advance`, with `render` inlined, 68% of it. Lemmings' menu
+  is the EGA's 640x350: 350 lines a frame, and in steady state every line
+  redrawn every frame (1 M calls of `render`, 1 M drawn), about 60 host
+  instructions a dot: the palette lookup and three bounds-checked byte
+  stores.
+- Why every line: `render`'s memo found something it read newer each
+  frame. Over 1000 frames: `seq` and `gc` every frame, the CRTC timing
+  (its start address: the banner scrolls) in 59%, the DAC in none. A
+  program rewrites the sequencer's and graphics controller's registers as
+  it draws (map mask, write mode, bit mask); `render` reads two of their
+  registers' display bits, but the memo versioned each register file
+  whole, at every element written.
+- Change (the VGA model): a dot is one word (`frame: [u32; 720 * 480]`,
+  red, green, blue in bits 16, 8, 0), a line's 16 colours a word each,
+  one store a dot; the 16-colour path's single and doubled dots in two
+  loops; `render` (and `char_dots`) read `dseq1`, `dseq3`, `dgc`, kept
+  by the port writes, the display's bits alone. The generator: a write to
+  part of a state, or to a memory cell, stamps a memo version only when
+  it changes the value (a whole state already did). The host's readers
+  (`at386_test.rs`'s shots and hash, `vga_test.rs`) read the word.
+- Pictures: Lemmings' 9, Jetpack's 12 and One Must Fall's 20 shots byte
+  for byte the same as before. The machine: `jit` at 240 M ends with the
+  same memory and time (the frame hash's format changed).
+- Measured (`lazy`): drawn every frame, Lemmings 1.367 → 0.632 G (its
+  drawing 0.95 → 0.22 G; `render` now redraws 56% of the lines, the frames
+  the start address stays put), Jetpack 1.19 → 1.035 G (0.50 → 0.34 G),
+  One Must Fall 0.91 → 0.865 G (0.27 → 0.22 G); drawing none unchanged.
+
 ## Open leads
 
-- **Drawing's stores:** the frame's three bounds-checked byte stores a
-  dot (an RGB frame); a frame of indices with the colours applied at the
-  end of the line, or the generator proving indices in range.
+- **Drawing's stores:** one bounds-checked word a dot now (2026-11-12);
+  the generator proving the frame's indices in range would drop the
+  check.
 
 - **Runs that follow each other compiled into one function**: superblocks
   from the last link did not pay (above); a trace tree grown from the

@@ -116,9 +116,8 @@ fn skip() {
 
 /// The DAC's colour for dot `x` of line `y`: red, green, blue.
 fn rgb(sys: &mut System, x: usize, y: usize) -> [u8; 3] {
-    let f = &sys.board().vga.frame;
-    let at = (y * 720 + x) * 3;
-    [f[at], f[at + 1], f[at + 2]]
+    let d = sys.board().vga.frame[y * 720 + x];
+    [(d >> 16) as u8, (d >> 8) as u8, d as u8]
 }
 
 /// IBM's VGA BIOS on our VGA: its initialisation senses a colour monitor
@@ -401,9 +400,10 @@ fn vga_dot_index_matches_the_drawn_frame() {
         for y in 0..h {
             for x in 0..w {
                 let i = v.fn_dot_index(&mut Quiet, y, x) as usize * 3;
-                let at = ((y * 720 + x) * 3) as usize;
-                assert_eq!(&v.frame[at..at + 3], &v.dac[i..i + 3], "mode {mode:#x}: dot ({x}, {y})");
-                lit += (v.frame[at..at + 3] != [0, 0, 0]) as u32;
+                let d = v.frame[(y * 720 + x) as usize];
+                let rgb = [(d >> 16) as u8, (d >> 8) as u8, d as u8];
+                assert_eq!(&rgb[..], &v.dac[i..i + 3], "mode {mode:#x}: dot ({x}, {y})");
+                lit += (rgb != [0, 0, 0]) as u32;
             }
         }
         assert!(lit > 0, "mode {mode:#x}: a blank screen proves little");

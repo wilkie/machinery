@@ -578,8 +578,11 @@ without changing a single dot. The rules (E1057):
   different cells (one scanline each).
 
 The compiler finds the state and memories a memo fn reads, transitively.
-Every write to them, from any handler or fn, stamps a version: a whole
-state assigned a new value, or the 64-cell block of a memory written. A
+Every write to them, from any handler or fn, that changes what was there
+stamps a version: a state, or part of one (an element of a register
+file), given a new value, or a memory cell given a new value (its 64-cell
+block's version). A write of what was there stamps nothing: a register
+file rewritten in part leaves the readers of its other parts be. A
 call runs a recording copy of the fn that notes each versioned state and
 memory block it reads. A later call with the same arguments is skipped
 while none of those has a newer version. Reads are recorded where they

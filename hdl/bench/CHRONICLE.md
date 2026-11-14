@@ -157,6 +157,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-13 | generator, VGA | the board's far access inlined into the JIT's shims (their constant width drops the other widths' paths); the VGA's bit spread a 256-entry table made at reset | undrawn (`lazy`): Lemmings 0.362 → 0.352 G, Jetpack 0.673 → 0.668 G, One Must Fall 0.579 G; 60 shots the same; `jit` exact | kept | 223c615 |
 | 2026-11-13 | VGA | Input Status 1 first in `read_io`, and kept with the beam range it holds over (a line's start to its display end, or from there to its end), forgotten when the CRTC's timing or the character clock changes | undrawn (`lazy`): Lemmings 0.352 → 0.348 G, Jetpack 0.668 → 0.664 G; a 3DA poll 377 → 241 host instructions (the catch-up most of it); `jit` exact | kept | f8d156b |
 | 2026-11-13 | language | `derived` state, memories and bundle fields (SPEC 8.3c): the VGA's and the segment cache's emulator state declared as following from the hardware's, kept by the compiler (no hand-written updates) | no change: Lemmings 0.348 G, Jetpack 0.661 G, One Must Fall 0.579 G; `jit` exact; 60 shots, the real-mode vectors (correctness and timing) the same | kept | 2b119f7 |
+| 2026-11-14 | conformance | what the concession profiles keep, measured: `observe` (pictures a frame, sample streams), `keeps of` contracts and `machine conform` (SPEC 12.1) | `jit` = `emulate` on every frame, sample and byte in three games; `blocks` against `jit`: Lemmings the same pictures a frame apart (13 lines at most), One Must Fall and Jetpack play another game; `lazy` against `blocks`: the same run, 0 to 3.5% of frames over 24 lines apart | kept | c669b51 |
 
 ## Entries
 
@@ -1052,6 +1053,41 @@ bus cycles, the devices caught up to it) and the hops between runs.
   undefined-flag leaks; timing 44.2% exact, 77.0% within 1), and the
   `trace` profile's end states as before the day; the full round passes.
 - Outcome: kept.
+
+### 2026-11-14: what the concessions cost, measured
+
+- Why: `blocks`, `quantum` and `lazy` were recorded as concessions with
+  their speed, and checked by hand against end states and a few
+  screenshots. What an observer sees differ was in comments.
+- Change: `observe` in a system (an observable's entries: a snapshot each
+  time its trigger is assigned, by rows; the values written to a memory;
+  a snapshot at the end), recorded by the generated components; `keeps
+  of <profile> { name: equal | within N rows [shifted S] [but E[%]] |
+  free; }` in a profile; `machine conform` runs one harness under each
+  profile and compares entry for entry by the contract (SPEC 12.1).
+  `fast` renamed `reference`, the generated `EXACT` `CORE_EXACT`.
+- Measured (the 386 AT, every frame drawn; Lemmings and Jetpack to 240 M
+  steps, One Must Fall 240 s):
+  - `jit` of `emulate`: every picture, sample, FM value, memory and time
+    equal in all three.
+  - `reference` against `emulate` (Lemmings, by checkpoints): memory and
+    time differ (14 ms in 89 s), picture and sound equal.
+  - `blocks` of `jit`: Lemmings 2,199 of 6,154 frames differ entry for
+    entry, 1,901 of them `jit`'s next frame; shifted one, at most 13
+    lines. Jetpack: 440 frames more than 16 lines off even shifted. One
+    Must Fall: the runs part a third of the way in (916 of some 2,200
+    distinct pictures in both; the Sound Blaster's samples equal for 94
+    chunks of 938, then not). The FM output equal in all three.
+  - `lazy` of `blocks`: samples, FM, memory and time equal in all three;
+    pictures more than 24 lines apart (shifted one) in 1 of 6,154 frames
+    (Lemmings), 3.5% (Jetpack), 1.3% (One Must Fall).
+- Learned: `events: block` is not "the same machine, events a little
+  late" to a program whose play hangs on timing: it is another run of
+  it. `devices: lazy` is a picture concession alone. A long run from
+  power-on measures a concession only until the program's own
+  sensitivity takes over; what it does in itself needs both profiles
+  started from one saved state for a few frames.
+- Outcome: kept (the tool and the contracts as measured).
 
 ## Open leads
 

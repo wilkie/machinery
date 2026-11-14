@@ -152,6 +152,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-13 | sema | lazy flags computed when read: `lazy view` (SPEC 11.0a), a rewrite of the checked program; `EFLAGS.arith = AluFlags<W>(...)` kept as its arguments with a tag and a mask in hidden registers, each flag read worked out alone; the records kept out of the JIT's speculation; `alu` reads CF only for ADC/SBB | undrawn (`lazy`): One Must Fall 0.642 → 0.625 G (compiled code 69.2 → 65.4 a guest instruction), Lemmings 0.414 → 0.413 G, Jetpack 0.696 → 0.697 G; `jit` exact | kept | f7f6418 |
 | 2026-11-13 | 386 model | segment checks worked out at load: the descriptor cache carries its protected-mode check (`lo`, `hi`, `rd`, `wr`, by `make_segment`); an access tests the mode, one permission and two bounds; a real-mode load copies the check | undrawn (`lazy`): One Must Fall 0.625 → 0.593 G, Lemmings 0.413 → 0.416 G, Jetpack 0.697 → 0.697 G; `jit` exact | kept | 5438126 |
 | 2026-11-13 | JIT | direct ranges: one compare a range (`a - lo` unsigned), no mirror check where the ranges lie in one period of the mask | undrawn (`lazy`): One Must Fall 0.593 → 0.581 G, Jetpack 0.697 → 0.692 G, Lemmings 0.416 G; chk 30.3 → 30.0 a guest instruction (both changes); `jit` exact | kept | cf074a3 |
+| 2026-11-13 | VGA | the planes a word an offset (plane p in byte p), the latch a word; a write's mode, function and masks on the word (the registers kept expanded), the chunky copy made from it | undrawn (`lazy`): Lemmings 0.416 → 0.402 G; Jetpack, One Must Fall 0; the VGA's own byte read 89, write 157 host instructions before; 60 shots the same; `jit` exact | kept | 06d5722 |
 
 ## Entries
 
@@ -918,6 +919,33 @@ bus cycles, the devices caught up to it) and the hops between runs.
   pass.
 - Outcome: kept, both. Left in the access: the per-step checks and the
   deadline, and the time charged (split cycles, bus units).
+
+### 2026-11-13: the VGA's planes as words
+
+- Where: Lemmings' blit (`mov al, es:[di]; movsb; loop`, a byte a trip,
+  short rows) makes about 20 M VGA accesses in its 50 s window, 0.4 M an
+  emulated second, read and write alike; the path is about 37% of the
+  window, some 390 host instructions an access. Each layer measured
+  exactly (a test calling it 10 M times in Lemmings' VGA state at 45 s,
+  `perf stat`, less none): the board's far access 258 a read, 320 a
+  write; the processor model's bus cycle 228 / 276; the AT bus 171 / 171;
+  the VGA's own `read_byte` 89, `write_byte` 157.
+- Change (the VGA model): `planes` a word an offset, plane p in byte p,
+  and the latch a word. A write works on the word as DOSBox does: the map
+  mask, set/reset and enable set/reset kept as words of the four planes
+  (`VgaPlanes`), the bit mask in every byte, as the registers are written;
+  the mode's value, the function and the bit mask on the word; the planes
+  written where the mask holds. The chunky copy is made from the word
+  (only the planes' writes change it, so it was their spread already).
+  Colour compare is three word operations. The display reads a byte of
+  the word (`plane`).
+- Measured (`lazy`, undrawn): Lemmings 0.416 → 0.402 G; Jetpack 0.692 G
+  and One Must Fall 0.581 G unchanged; Lemmings drawn 0.605 G.
+- Exactness: `jit` unchanged (Lemmings ram 465c43d9a544405b, Jetpack
+  65b84fec71367577); the 60 shots (18, 18, 24) byte for byte the same; the
+  full round passes (the tests that read `planes` read its bytes).
+- Outcome: kept. The layers above the VGA remain, about 170 host
+  instructions an access.
 
 ## Open leads
 

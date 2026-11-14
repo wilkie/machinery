@@ -1950,12 +1950,13 @@ impl<'a> Gen<'a> {
                 }
                 let hook = hook.as_str();
                 // From compiled code (which tried direct memory): the
-                // flattened paths first.
+                // flattened paths first. (Inlined into the shims, which pass
+                // a constant width: the other widths' paths drop out.)
                 if !far.is_empty() {
                     if write {
-                        let _ = write!(bus_impl, "    fn {n}_write_far(&mut self, addr: u64, bits: u32, value: u128) {{\n{far}        self.{n}_write(addr, bits, value)\n    }}\n");
+                        let _ = write!(bus_impl, "    #[inline(always)]\n    fn {n}_write_far(&mut self, addr: u64, bits: u32, value: u128) {{\n{far}        self.{n}_write(addr, bits, value)\n    }}\n");
                     } else {
-                        let _ = write!(bus_impl, "    fn {n}_read_far(&mut self, addr: u64, bits: u32) -> u128 {{\n{far}        self.{n}_read(addr, bits)\n    }}\n");
+                        let _ = write!(bus_impl, "    #[inline(always)]\n    fn {n}_read_far(&mut self, addr: u64, bits: u32) -> u128 {{\n{far}        self.{n}_read(addr, bits)\n    }}\n");
                     }
                 }
                 if write {

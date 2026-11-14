@@ -84,6 +84,9 @@ component Vga {
         /// modes draw, a word a character clock rather than four bytes and
         /// eight gatherings of four bits.
         mem chunky: [u32; 0x10000];
+        /// `VgaSpread` of every byte, made at reset: a write's chunky word
+        /// four loads.
+        mem spread: [u32; 256];
         mem bios: [u8; 0x10000];
         mem frame: [u32; 345600];
         mem dac: [u8; 768];
@@ -148,7 +151,11 @@ component Vga {
         state dac_rc: u8 = 0;
         state dac_reading: bool = false;
 
-        on reset { t = VgaCrtcTiming(crtc); adv_end = 0; }
+        on reset {
+            t = VgaCrtcTiming(crtc);
+            adv_end = 0;
+            for i in 0..256 { spread[i] = VgaSpread(i as u8); }
+        }
 
         // -- the processor's side --------------------------------------------------
 
@@ -157,7 +164,7 @@ component Vga {
         /// plane's bits spread, at its bit of each nibble).
         fn set_planes(off: u32, v: u32) {
             planes[off] = v;
-            chunky[off] = VgaSpread(v as u8) | (VgaSpread((v >> 8) as u8) << 1) | (VgaSpread((v >> 16) as u8) << 2) | (VgaSpread((v >> 24) as u8) << 3);
+            chunky[off] = spread[v & 0xFF] | (spread[(v >> 8) & 0xFF] << 1) | (spread[(v >> 16) & 0xFF] << 2) | (spread[v >> 24] << 3);
         }
         fn chunk(off: u32) -> u32 { return chunky[off & 0xFFFF]; }
 

@@ -311,6 +311,7 @@ name = "machine-cli"
 version = "0.1.0"
 dependencies = [
  "machine-model",
+ "machine-runtime",
  "machine-sema",
  "machine-syntax",
 ]

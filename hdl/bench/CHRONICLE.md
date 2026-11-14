@@ -155,6 +155,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-13 | VGA | the planes a word an offset (plane p in byte p), the latch a word; a write's mode, function and masks on the word (the registers kept expanded), the chunky copy made from it | undrawn (`lazy`): Lemmings 0.416 → 0.402 G; Jetpack, One Must Fall 0; the VGA's own byte read 89, write 157 host instructions before; 60 shots the same; `jit` exact | kept | 06d5722 |
 | 2026-11-13 | generator | the bus's way through each model always inlined: transaction and space handlers, fns that start transactions and what they call (`#[inline(always)]`, was a hint the compiler declined) | undrawn (`lazy`): Lemmings 0.402 → 0.362 G, Jetpack 0.692 → 0.673 G, One Must Fall 0.581 → 0.579 G; a VGA byte read 258 → 177, write 320 → 248 host instructions; `jit` exact | kept | b325578 |
 | 2026-11-13 | generator, VGA | the board's far access inlined into the JIT's shims (their constant width drops the other widths' paths); the VGA's bit spread a 256-entry table made at reset | undrawn (`lazy`): Lemmings 0.362 → 0.352 G, Jetpack 0.673 → 0.668 G, One Must Fall 0.579 G; 60 shots the same; `jit` exact | kept | 223c615 |
+| 2026-11-13 | VGA | Input Status 1 first in `read_io`, and kept with the beam range it holds over (a line's start to its display end, or from there to its end), forgotten when the CRTC's timing or the character clock changes | undrawn (`lazy`): Lemmings 0.352 → 0.348 G, Jetpack 0.668 → 0.664 G; a 3DA poll 377 → 241 host instructions (the catch-up most of it); `jit` exact | kept | f8d156b |
 
 ## Entries
 
@@ -997,6 +998,31 @@ bus cycles, the devices caught up to it) and the hops between runs.
   benchmark crate built beside it; alone, and that crate's tests alone,
   it passes).
 - Outcome: kept, both.
+
+### 2026-11-13: the status port remembered
+
+- Where: Lemmings polls 3DA (`in al, dx; test al, 8; jz`) about 7.2 M
+  times in its 50 s window, Jetpack 22.4 M in 120 s (and 9.4 M reads of
+  other ports): about 15% and 10% of their windows, 377 host instructions
+  a poll (a test calling `io_read_far(0x3DA)` 10 M times, time moved 37
+  processor clocks each, less the time alone).
+- Change (the VGA model): `read_io` tests 3DA/3BA first. `status()` keeps
+  its value with the beam range it holds over: within a line the
+  display bit changes at the display's end and the line's end, the
+  retrace bit only between lines, so from the line's start to its
+  display end, or from there to its end (`st_lo`, `st_hi`, `st_val`);
+  forgotten (`st_hi` 0) at reset and when the CRTC or the sequencer is
+  written (the timing, the character clock: all the bits depend on).
+- Measured: a poll 377 → 241, of which the catch-up before it 201 (both
+  dot clocks, a division each, the tick; it also carries the line ends'
+  work that the VGA does whether polled or not). Games (`lazy`, undrawn):
+  Lemmings 0.352 → 0.348 G, Jetpack 0.668 → 0.664 G, One Must Fall 0.579
+  G.
+- Exactness: `jit` unchanged; the full round passes.
+- Outcome: kept. The polls themselves remain: a loop that does nothing
+  but read the status until it changes could be run to the change in
+  one step (the status is a function of time, its range known), as an
+  idle loop.
 
 ## Open leads
 

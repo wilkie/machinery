@@ -154,6 +154,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-13 | JIT | direct ranges: one compare a range (`a - lo` unsigned), no mirror check where the ranges lie in one period of the mask | undrawn (`lazy`): One Must Fall 0.593 → 0.581 G, Jetpack 0.697 → 0.692 G, Lemmings 0.416 G; chk 30.3 → 30.0 a guest instruction (both changes); `jit` exact | kept | cf074a3 |
 | 2026-11-13 | VGA | the planes a word an offset (plane p in byte p), the latch a word; a write's mode, function and masks on the word (the registers kept expanded), the chunky copy made from it | undrawn (`lazy`): Lemmings 0.416 → 0.402 G; Jetpack, One Must Fall 0; the VGA's own byte read 89, write 157 host instructions before; 60 shots the same; `jit` exact | kept | 06d5722 |
 | 2026-11-13 | generator | the bus's way through each model always inlined: transaction and space handlers, fns that start transactions and what they call (`#[inline(always)]`, was a hint the compiler declined) | undrawn (`lazy`): Lemmings 0.402 → 0.362 G, Jetpack 0.692 → 0.673 G, One Must Fall 0.581 → 0.579 G; a VGA byte read 258 → 177, write 320 → 248 host instructions; `jit` exact | kept | b325578 |
+| 2026-11-13 | generator, VGA | the board's far access inlined into the JIT's shims (their constant width drops the other widths' paths); the VGA's bit spread a 256-entry table made at reset | undrawn (`lazy`): Lemmings 0.362 → 0.352 G, Jetpack 0.673 → 0.668 G, One Must Fall 0.579 G; 60 shots the same; `jit` exact | kept | 223c615 |
 
 ## Entries
 
@@ -976,6 +977,26 @@ bus cycles, the devices caught up to it) and the hops between runs.
   each of its variants with the DMA deadlines, the lanes), about 70; the
   VGA's own work, a write's four bit spreads for the chunky copy among
   it.
+
+### 2026-11-13: the far access inlined, the spread a table
+
+- Where: after the bus's way was inlined, a VGA byte access cost 177 host
+  instructions a read, 248 a write: the board's far access about 70 of
+  that (a test of the width, then each width's range variants, each with
+  the DMA deadlines), the VGA's own read and write 75 and 144 (a write's
+  chunky word four bit spreads of about seven operations).
+- Change: `{space}_read_far` and `_write_far` `#[inline(always)]`
+  (`gen/system.rs`): inlined into the shims, whose width is a constant,
+  the other widths' tests drop out. The VGA: `mem spread: [u32; 256]`,
+  `VgaSpread` of every byte made at reset, a write's chunky word four
+  loads.
+- Measured (`lazy`, undrawn): Lemmings 0.362 → 0.352 G, Jetpack 0.673 →
+  0.668 G, One Must Fall 0.579 G. The crate builds in 275 s (261).
+- Exactness: `jit` unchanged; the 60 shots byte for byte the same; the
+  full round passes (its DOS boot once failed early under `jit` while a
+  benchmark crate built beside it; alone, and that crate's tests alone,
+  it passes).
+- Outcome: kept, both.
 
 ## Open leads
 

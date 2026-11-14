@@ -2185,32 +2185,96 @@ measured against the profile above it.
 
 ```
 observe {
-    ram = ram.cells;
-    time = now;
-    picture = vga.frame;
-    sound = sb.pcm;
+    picture = vga.frame by 720 at vga.frames;   // each completed frame, by its lines
+    sound   = sb.pcm at write;                  // the samples played, in order
+    ram     = ram.cells;                        // at the end of the run
+    time    = now;
 }
+
+profile events { ...; keeps of jit    { picture: free; sound: free; fm: equal; ram: free; time: free; } }
+profile video  { ...; keeps of events { picture: within 24 rows shifted 1 but 4%; sound: equal; } }
 ```
 
-`observe` in a system names what an observer sees of it: `now` (the
-time), or a component's state or memory (numbers, bools and arrays of
-them). The generated `System::observe()` hashes each on a copy of the
-system with every device caught up, leaving the machine as it was;
-`observe_line(step)` is the same as a line of text.
+`observe` in a system names what an observer sees of it, and when. An
+observable is `now` (the time), or a component's state or memory (numbers,
+bools and arrays of them), and is a list of **entries** in the order they
+are made:
+
+- `at halt` (the default): one entry, a snapshot at the end of the run.
+- `at <inst>.<state>` (a state of the observable's own component): a
+  snapshot each time that state is assigned (a frame counter: each
+  completed frame).
+- `at write` (a memory): the values written to it, in order, an entry a
+  4,096 of them and one for the rest.
+
+A snapshot `by N` is also hashed in rows of N values, so that two can be
+said to differ in so many rows. Entries are numbered by the observable's
+own events, not by the processor's steps: frame 57 is frame 57 under
+every profile, whatever instruction was running, which is what lets
+profiles that see events at different instructions be compared at all.
+
+The compiler records them: after an assignment to a trigger's state, or a
+write to an observed memory, the component's code notes the entry in the
+component's log (`observed`), and `System::observe_run()` gathers every
+observable's entries at the end of a run (the devices caught up first).
+
+A profile says what it keeps of another's observables with `keeps of
+<profile> { name: relation; ... }`. A relation is `free` (nothing
+claimed, said rather than left unsaid), or `equal` or `within N rows`
+(an entry may differ in N of its rows), then optionally `shifted S`
+(compared with the other's nearest entry up to S before or after it: a
+concession that moves when events are seen moves what a program draws
+by a frame, so "the same pictures, at most a frame apart" is what it
+keeps) and `but E` or `but E%` (E entries, or that share of them, may break
+the rest: a screen change that lands mid-frame). An observable it does
+not name is `equal`.
+
+Measured on the 386 AT (Lemmings and Jetpack to 240 M steps, One Must
+Fall for 240 s; every frame drawn):
+
+- `jit` of `emulate`: every picture, sample and FM value, memory and time
+  equal, in all three (One Must Fall's run is ended by the time, and the
+  JIT stops up to a run later: its end-of-run time is that much apart).
+- `blocks` of `jit`: in Lemmings 2,199 of 6,154 frames differ entry for
+  entry, 1,901 of them `jit`'s next frame; shifted by one, none differs
+  in more than 13 lines. In Jetpack and One Must Fall the runs part: the
+  programs' play hangs on when interrupts land, and from a third of the
+  way in One Must Fall shows other pictures (916 of some 2,200 distinct
+  ones are in both runs) and plays other samples. So over a long run
+  `blocks` claims nothing of the picture or the samples; the FM chip's
+  output was equal in all three.
+- `lazy` of `blocks`: the same run (samples, FM, memory and time equal
+  in all three); the picture differs in a few lines of some frames, and
+  in more than 24 lines of 0 to 3.5% of them.
+
+A concession that moves events can therefore be measured against a
+program only until the program's own sensitivity to timing takes over.
+What it does in itself is a question about a short stretch from a state
+both profiles share (a few frames from a saved machine), which this
+harness, running each profile from power-on, does not ask yet.
 
 `machine conform --system S --profiles a,b,... --harness test.rs --test
-name files...` builds the system under each profile, runs the harness's
-test on each (a Rust test that drives the machine as its host would and,
-with `CONFORM_OUT` set, writes `observe_line` at its checkpoints; the
-workload comes from its environment), and compares the first profile with
-each other: every observable equal at every checkpoint, or the first
-checkpoint where it differs and how many do. It fails when any differs.
-The checkpoints are part of the run: where a profile recognises events
-only at a run's boundaries, stopping to observe adds one.
+name files...` builds the system under each profile named and each one
+they keep of, runs the harness's test on each (a Rust test that drives
+the machine as its host would and, with `CONFORM_OUT` set, writes
+`observe_run()` there at its end; the workload comes from its
+environment), and compares each profile with the one it keeps of (else
+the first named), entry for entry over the entries both made (a run's
+end is the harness's, so one may have made a few more). It reports each
+observable as kept or not, with how many entries differ, the first, and
+the worst, and fails when one is not kept. `--reuse` compares the
+observations the last run left, without running again (a contract tried
+against them). A stream's unfinished last chunk is
+where each run stopped: when they differ there, the chunks before are
+what is compared.
 
-Not yet: what a profile *keeps* stated in the description (`keeps of
-<profile> { ram: equal; picture: within ... }`), so that a difference
-within its contract passes and one outside it fails.
+A contract is checked on the runs made, not proved: a new workload that
+breaks one shows either a fault or a contract that claimed too much.
+
+Not yet: the time of each entry (a frame's completion time under each
+profile); inputs given at observable events rather than at steps; the
+compiler's own account of what each concession can reach, against which
+a contract's claims could be checked.
 
 ## 13. Verification
 

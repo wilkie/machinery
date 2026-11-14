@@ -150,6 +150,10 @@ pub struct Gen<'a> {
     pub(crate) memo_cur: std::cell::RefCell<Option<MemoCur>>,
     /// Emitting a recording copy: reads of versioned state are recorded.
     pub(crate) memo_rec: std::cell::Cell<bool>,
+    /// `observe` triggers (SPEC 12.1): per (component, memory?, state or
+    /// memory index), what follows an assignment to it (`@R@` the receiver,
+    /// `@V@` the place written, read back).
+    pub(crate) observe_hooks: std::cell::RefCell<std::collections::HashMap<(DefId, bool, u32), String>>,
     /// The trace core (`core: trace;`), when the profile asks for it; and
     /// the JIT core (`core: jit;`), which builds on it.
     trace: Option<trace::TracePlan>,
@@ -246,6 +250,7 @@ pub fn generate_system(
         });
     }
     g.emit_all()?;
+    g.plan_observe(sys)?;
     g.emit_system(sys, proc_idx, profile)?;
     Ok(g.out)
 }
@@ -317,6 +322,7 @@ impl<'a> Gen<'a> {
             in_istream_next: std::cell::Cell::new(false),
             memo_cur: std::cell::RefCell::new(None),
             memo_rec: std::cell::Cell::new(false),
+            observe_hooks: std::cell::RefCell::new(std::collections::HashMap::new()),
             trace: None,
             jit: false,
             sync_run: false,
@@ -1365,6 +1371,28 @@ impl<'a> Gen<'a> {
     /// Statements that store `rhs` (an expression text) into `place`, and
     /// stamp versioned state with a new version (SPEC 8.3b).
     fn assign(&self, cx: &Cx, place: &Expr, rhs: &str) -> R<String> {
+        let s = self.assign_bumped(cx, place, rhs)?;
+        // An observable's trigger, or an observed memory: recorded after.
+        let Some(comp) = cx.comp else { return Ok(s) };
+        let hooks = self.observe_hooks.borrow();
+        if hooks.is_empty() {
+            return Ok(s);
+        }
+        let mut e = place;
+        let key = loop {
+            match &e.kind {
+                H::State(_, i) => break (comp.def, false, *i),
+                H::ModelMem(_, m) => break (comp.def, true, *m),
+                H::Index(b, _) | H::Field(b, _) | H::TupleField(b, _) => e = b,
+                _ => return Ok(s),
+            }
+        };
+        let Some(code) = hooks.get(&key) else { return Ok(s) };
+        let read = if code.contains("@V@") { self.expr(cx, place)? } else { String::new() };
+        Ok(format!("{s}{}", code.replace("@R@", cx.recv).replace("@V@", &read)))
+    }
+
+    fn assign_bumped(&self, cx: &Cx, place: &Expr, rhs: &str) -> R<String> {
         let bump = self.trace_bump(cx, place);
         let s = self.assign_plain(cx, place, rhs)?;
         if bump.is_empty() {

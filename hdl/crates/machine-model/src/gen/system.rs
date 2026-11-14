@@ -100,6 +100,52 @@ struct Inst<'h> {
 }
 
 impl<'a> Gen<'a> {
+    /// What of an observable is hashed: its values as `u128`s (the model
+    /// `recv`), and the bytes of each.
+    fn observe_values(&self, model: &hir::ModelBody, what: &hir::Observed, recv: &str, name: &str) -> R<(String, usize)> {
+        let bytes = |t: &Ty| -> R<usize> {
+            let (n, _, _) = self.int_shape(t).ok_or_else(|| GenError::new(format!("observable `{name}`: not a number, a bool or an array of them")))?;
+            Ok((native(n, false).0 as usize).div_ceil(8))
+        };
+        Ok(match what {
+            hir::Observed::Now => ("[now].into_iter()".to_string(), 16),
+            hir::Observed::Mem(_, m) => {
+                let mm = &model.mems[*m as usize];
+                (format!("{recv}.{}.iter().map(|v| *v as u128)", ident(&mm.name)), bytes(&mm.elem)?)
+            }
+            hir::Observed::State(_, s) => {
+                let st = &model.states[*s as usize];
+                match &st.ty {
+                    Ty::Array(e, _) => (format!("{recv}.{}.iter().map(|v| *v as u128)", ident(&st.name)), bytes(e)?),
+                    t => (format!("[{recv}.{} as u128].into_iter()", ident(&st.name)), bytes(t)?),
+                }
+            }
+        })
+    }
+
+    /// The system's `observe` triggers (SPEC 12.1): after an assignment to
+    /// a trigger's state, the observable's snapshot into its component's
+    /// log; after a write to an observed memory, the value.
+    pub(super) fn plan_observe(&self, sys: &SystemInfo) -> R<()> {
+        let mut hooks = self.observe_hooks.borrow_mut();
+        for (k, o) in sys.observes.iter().enumerate() {
+            let inst = match (&o.at, &o.what) {
+                (hir::ObservedAt::Halt, _) | (_, hir::Observed::Now) => continue,
+                (_, hir::Observed::State(ii, _) | hir::Observed::Mem(ii, _)) => *ii,
+            };
+            let comp = comp_info(self.hir, sys.components[inst as usize].component)?;
+            let model = comp.model.as_ref().ok_or_else(|| GenError::new(format!("observable `{}`: its component has no model", o.name)))?;
+            let (values, bytes) = self.observe_values(model, &o.what, "@R@", &o.name)?;
+            let (key, code) = match (&o.at, &o.what) {
+                (hir::ObservedAt::State(_, s), _) => ((comp.def, false, *s), format!("@R@.observed.snap({k}, {values}, {bytes}, {});\n", o.by)),
+                (hir::ObservedAt::Write, hir::Observed::Mem(_, m)) => ((comp.def, true, *m), format!("@R@.observed.wrote({k}, (@V@) as u128, {bytes});\n")),
+                _ => continue,
+            };
+            hooks.entry(key).or_default().push_str(&code);
+        }
+        Ok(())
+    }
+
     pub(super) fn default_value(&self, ty: &Ty) -> R<String> {
         Ok(match ty {
             Ty::Bool => "false".into(),
@@ -273,7 +319,14 @@ impl<'a> Gen<'a> {
                 let _ = writeln!(st, "    /// The trace core's code pages of `{}`: per 4 KB page, which 128-byte\n    /// blocks hold recorded code, and writes to them; and those writes in\n    /// all. Per block, the page's write count its last write made (a run\n    /// recorded at a later count holds while none of its blocks is written).\n    /// Per byte, whether it is recorded code: a write into a block of code\n    /// to a byte that is not (a variable beside the code) is no code write.\n    pub {}_code: Vec<u32>,\n    pub {}_cbits: Vec<u64>,\n    pub {}_stamps: Vec<u32>,\n    pub {}_writes: u64,\n    pub {}_hits: Vec<u32>,", m.name, ident(&m.name), ident(&m.name), ident(&m.name), ident(&m.name), ident(&m.name));
             }
         }
+        let observed = self.observe_hooks.borrow().keys().any(|k| k.0 == comp.def);
+        if observed {
+            st.push_str("    /// What the system's `observe` triggers recorded here.\n    pub observed: rt::observe::Log,\n");
+        }
         let mut memo_init = String::new();
+        if observed {
+            memo_init.push_str("            observed: rt::observe::Log::default(),\n");
+        }
         if let Some(mi) = memo {
             let _ = writeln!(st, "    /// `memo fn`s: the version counter, the versions of the state and\n    /// memory blocks they read, what the running call reads, and each\n    /// fn's calls by arguments.\n    pub memo_epoch: u64,\n    pub memo_ver: [u64; {}],\n    pub memo_blocks: Vec<Vec<u64>>,\n    pub memo_all: Vec<u64>,\n    pub memo_rec: rt::memo::Rec,", mi.states.len());
             let _ = write!(memo_init, "            memo_epoch: 0,\n            memo_ver: [0; {}],\n            memo_blocks: vec![", mi.states.len());
@@ -2250,33 +2303,26 @@ impl<'a> Gen<'a> {
                 .collect();
             (before, after)
         };
-        // `observe`: each observable hashed, on a copy with every device
-        // caught up (the machine itself is not touched).
+        // `observe`: the run's observations, gathered at its end.
         let mut observe = String::new();
         let mut observe_names = String::new();
-        for (name, what) in &sys.observes {
+        for (k, o) in sys.observes.iter().enumerate() {
+            let name = &o.name;
             let _ = write!(observe_names, "{name:?}, ");
-            let bytes = |t: &Ty| -> R<usize> {
-                let (n, _, _) = self.int_shape(t).ok_or_else(|| GenError::new(format!("observable `{name}`: not a number, a bool or an array of them")))?;
-                Ok((native(n, false).0 as usize).div_ceil(8))
-            };
-            let hash = match what {
-                hir::Observed::Now => "rt::observe_hash([now].into_iter(), 16)".to_string(),
-                hir::Observed::Mem(ii, m) => {
-                    let i = &insts[*ii as usize];
-                    let mm = &i.model.mems[*m as usize];
-                    format!("rt::observe_hash(b.{}.{}.iter().map(|v| *v as u128), {})", ident(&i.name), ident(&mm.name), bytes(&mm.elem)?)
+            let entries = match (&o.at, &o.what) {
+                (hir::ObservedAt::Halt, _) | (_, hir::Observed::Now) => {
+                    let (values, bytes) = match &o.what {
+                        hir::Observed::Now => ("[now].into_iter()".to_string(), 16),
+                        hir::Observed::State(ii, _) | hir::Observed::Mem(ii, _) => {
+                            let i = &insts[*ii as usize];
+                            self.observe_values(i.model, &o.what, &format!("b.{}", ident(&i.name)), name)?
+                        }
+                    };
+                    format!("vec![rt::observe::snapshot({values}, {bytes}, {})]", o.by)
                 }
-                hir::Observed::State(ii, s) => {
-                    let i = &insts[*ii as usize];
-                    let st = &i.model.states[*s as usize];
-                    match &st.ty {
-                        Ty::Array(e, _) => format!("rt::observe_hash(b.{}.{}.iter().map(|v| *v as u128), {})", ident(&i.name), ident(&st.name), bytes(e)?),
-                        t => format!("rt::observe_hash([b.{}.{} as u128].into_iter(), {})", ident(&i.name), ident(&st.name), bytes(t)?),
-                    }
-                }
+                (_, hir::Observed::State(ii, _) | hir::Observed::Mem(ii, _)) => format!("b.{}.observed.of({k})", ident(&insts[*ii as usize].name)),
             };
-            let _ = writeln!(observe, "                ({name:?}, {hash}),");
+            let _ = writeln!(observe, "                ({name:?}.to_string(), {entries}),");
         }
         // Host entry points: a model's fns with a live context.
         let mut with = String::new();
@@ -2456,25 +2502,16 @@ impl<'a> Gen<'a> {
 {run_loop}        }}
         /// The system's observables (`observe`), by name.
         pub const OBSERVABLES: &'static [&'static str] = &[{observe_names}];
-        /// Each observable's hash now (`rt::observe_hash`), taken from a
-        /// copy with every device caught up: the machine is left as it was.
-        pub fn observe(&self) -> Vec<(&'static str, u64)> {{
+        /// The run's observations (SPEC 12.1), at its end: every device
+        /// caught up, then each observable's entries: what its trigger
+        /// recorded as the machine ran, or a snapshot now.
+        pub fn observe_run(&mut self) -> rt::observe::Run {{
             let now = self.now() as u128;
-            let mut c = self.clone();
-            c.catch_up_all();
-            let b = &c.{cpu_name}.bus;
+            self.catch_up_all();
+            let b = &self.{cpu_name}.bus;
             let _ = (&b, now);
-            vec![
-{observe}            ]
-        }}
-        /// `observe` as a line: `<step> <name>=<hash> ...` (what `machine
-        /// conform` compares).
-        pub fn observe_line(&self, step: u64) -> String {{
-            let mut s = format!("{{step}}");
-            for (n, h) in self.observe() {{
-                s.push_str(&format!(" {{n}}={{h:016x}}"));
-            }}
-            s
+            rt::observe::Run {{ observables: vec![
+{observe}            ] }}
         }}
 {with}        /// Catch every device up to the present, scheduled or not (before
         /// the host reads a device's state directly), and deliver edges.

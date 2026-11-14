@@ -1313,18 +1313,66 @@ impl Parser {
             "observe" if self.nth_is_punct(1, Punct::LBrace) => {
                 self.advance();
                 let entries = self.parse_delimited(Punct::LBrace, Punct::RBrace, &[Punct::Semi], |p| {
+                    let _ = p.take_docs();
                     let name = p.expect_ident()?;
                     p.expect_punct(Punct::Eq)?;
                     let what = p.parse_path_dotted()?;
-                    Ok((name, what))
+                    let by = if p.eat_word("by") { Some(p.expect_int()?) } else { None };
+                    let at = if p.eat_word("at") {
+                        if p.eat_word("halt") {
+                            ObserveAt::Halt
+                        } else if p.eat_word("write") {
+                            ObserveAt::Write
+                        } else {
+                            ObserveAt::State(p.parse_path_dotted()?)
+                        }
+                    } else {
+                        ObserveAt::Halt
+                    };
+                    Ok(ObserveEntry { name, what, by, at })
                 })?;
                 Ok(SystemItem::Observe { entries, span: start.to(self.prev_span()) })
             }
             "profile" => {
                 self.advance();
                 let name = self.expect_ident()?;
+                let mut keeps = None;
                 let entries =
                     self.parse_delimited(Punct::LBrace, Punct::RBrace, &[Punct::Semi], |p| {
+                        // `keeps of <profile> { name: equal | free | within N rows; }`
+                        if p.at_word("keeps") && p.nth_is_word(1, "of") {
+                            let kstart = p.cur_span();
+                            p.advance();
+                            p.advance();
+                            let of = p.expect_ident()?;
+                            let rels = p.parse_delimited(Punct::LBrace, Punct::RBrace, &[Punct::Semi], |q| {
+                                let n = q.expect_ident()?;
+                                q.expect_punct(Punct::Colon)?;
+                                let rel = if q.eat_word("free") {
+                                    KeepRel::Free
+                                } else {
+                                    let rows = if q.eat_word("equal") {
+                                        0
+                                    } else if q.eat_word("within") {
+                                        let k = q.expect_int()?;
+                                        if !q.eat_word("rows") {
+                                            return Err(q.error_expected("`rows`"));
+                                        }
+                                        k
+                                    } else {
+                                        return Err(q.error_expected("`equal`, `free` or `within N rows`"));
+                                    };
+                                    let shift = if q.eat_word("shifted") { q.expect_int()? } else { 0 };
+                                    let but = if q.eat_word("but") { q.expect_int()? } else { 0 };
+                                    let percent = but != 0 && q.eat_punct(Punct::Percent);
+                                    KeepRel::Within { rows, shift, but, percent }
+                                };
+                                Ok((n, rel))
+                            })?;
+                            keeps = Some((of.clone(), rels));
+                            // (A marker the profile's entries drop.)
+                            return Ok(ProfileEntry { target: Path::single(of.clone()), level: Ident { name: "keeps".into(), span: kstart }, arg: None, span: kstart });
+                        }
                         let target = p.parse_path_dotted()?;
                         p.expect_punct(Punct::Colon)?;
                         let level = p.expect_ident()?;
@@ -1344,10 +1392,12 @@ impl Parser {
                             span,
                         })
                     })?;
+                let entries = entries.into_iter().filter(|e| e.level.name != "keeps").collect();
                 Ok(SystemItem::Profile(ProfileDecl {
                     docs,
                     name,
                     entries,
+                    keeps,
                     span: start.to(self.prev_span()),
                 }))
             }

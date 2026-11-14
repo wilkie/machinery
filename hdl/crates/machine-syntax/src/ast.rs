@@ -1216,7 +1216,42 @@ pub struct ProfileDecl {
     pub docs: Docs,
     pub name: Ident,
     pub entries: Vec<ProfileEntry>,
+    /// `keeps of <profile> { picture: within 20 rows; sound: equal; }`:
+    /// what this profile keeps of another's observables (SPEC 12.1).
+    pub keeps: Option<(Ident, Vec<(Ident, KeepRel)>)>,
     pub span: Span,
+}
+
+/// How an observable stands to the other profile's, entry for entry.
+#[derive(Clone, Debug, PartialEq)]
+pub enum KeepRel {
+    /// Nothing claimed.
+    Free,
+    /// `equal` (rows 0) or `within N rows`, then `shifted S` and `but E`
+    /// or `but E%`: each entry differs in at most `rows` rows from one of
+    /// the other's entries at most `shift` before or after it, but for
+    /// `but` entries (or that percentage of them).
+    Within { rows: u64, shift: u64, but: u64, percent: bool },
+}
+
+/// One observable: `name = what [by N] [at halt | at inst.state | at write];`
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObserveEntry {
+    pub name: Ident,
+    pub what: Path,
+    /// `by N`: a snapshot's rows.
+    pub by: Option<u64>,
+    pub at: ObserveAt,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ObserveAt {
+    /// At the end of the run (the default).
+    Halt,
+    /// Each time this state is assigned.
+    State(Path),
+    /// Each value written to the (memory) observable.
+    Write,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1235,7 +1270,7 @@ pub enum SystemItem {
     /// observer sees (SPEC 12, "Fidelity"): `now`, or an instance's state
     /// or memory.
     Observe {
-        entries: Vec<(Ident, Path)>,
+        entries: Vec<ObserveEntry>,
         span: Span,
     },
 }

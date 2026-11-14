@@ -1600,8 +1600,20 @@ fn a_system_names_what_is_observed() {
     assert_clean(&c);
     let o = &c.hir.systems[0].observes;
     assert_eq!(o.len(), 2);
-    assert_eq!(o[0], ("time".to_string(), machine_sema::hir::Observed::Now));
-    assert_eq!(o[1], ("count".to_string(), machine_sema::hir::Observed::State(1, 0)));
+    assert_eq!((o[0].name.as_str(), &o[0].what), ("time", &machine_sema::hir::Observed::Now));
+    assert_eq!((o[1].name.as_str(), &o[1].what), ("count", &machine_sema::hir::Observed::State(1, 0)));
+    // When: each time a state of the same component is assigned; and what
+    // a profile keeps of another's.
+    let c = check_src(&system(&format!("{base} profile loose {{ default: model; keeps of reference {{ count: free; }} }} observe {{ count = d.n at d.n; }}")));
+    assert_clean(&c);
+    let s = &c.hir.systems[0];
+    assert_eq!(s.observes[0].at, machine_sema::hir::ObservedAt::State(1, 0));
+    assert_eq!(s.profiles[1].keeps, Some(("reference".to_string(), vec![("count".to_string(), machine_sema::hir::KeepRel::Free)])));
+    let c = check_src(&system(&format!("{base} profile loose {{ default: model; keeps of reference {{ count: within 3 rows shifted 1 but 2; }} }} observe {{ count = d.n at d.n; }}")));
+    assert_clean(&c);
+    assert_eq!(c.hir.systems[0].profiles[1].keeps.as_ref().unwrap().1[0].1, machine_sema::hir::KeepRel::Within { rows: 3, shift: 1, but: 2, percent: false });
+    assert_codes(&system(&format!("{base} profile loose {{ default: model; keeps of nothing {{ }} }}")), &["E1049"]);
+    assert_codes(&system(&format!("{base} observe {{ t = now at d.n; }}")), &["E1049"]);
     // Not a component's state, or named twice.
     assert_codes(&system(&format!("{base} observe {{ x = d.nothing; }}")), &["E1049"]);
     assert_codes(&system(&format!("{base} observe {{ t = now; t = now; }}")), &["E1049"]);

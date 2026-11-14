@@ -586,7 +586,7 @@ system At386Vga {
     profile trace { default: model; memory: direct; core: trace; }
     /// The emulator with the JIT core: runs entered often compiled to host
     /// code.
-    profile jit { default: model; memory: direct; core: jit; }
+    profile jit { default: model; memory: direct; core: jit; keeps of emulate { } }
     /// The JIT with its concessions: devices caught up once a run, and a
     /// compiled step's time in one add (SPEC 12, "Concessions").
     profile approx { default: model; memory: direct; core: jit; sync: run; timing: approximate; }
@@ -596,7 +596,14 @@ system At386Vga {
     /// entered or goes round (QEMU's block starts), a repeated string
     /// instruction run within its step until a device is due or an edge
     /// waits (then seen at the first element boundary after). Time exact.
-    profile blocks { default: model; memory: direct; core: jit; sync: block; events: block; repeat: bulk; }
+    profile blocks { default: model; memory: direct; core: jit; sync: block; events: block; repeat: bulk;
+        // (Events seen at run boundaries move when the program sees its
+        // interrupts. Lemmings then draws the same pictures up to a frame
+        // apart, no frame more than 13 lines off; One Must Fall and
+        // Jetpack, whose play hangs on the timing, go on to play another
+        // game: nothing of the picture or the samples can be claimed over
+        // a long run. The FM chip's output has been the same in all.)
+        keeps of jit { picture: free; sound: free; fm: equal; ram: free; time: free; } }
     /// As `blocks`, with the devices caught up once a millisecond
     /// (MAME's quantum): a repeated string instruction's batch ends at the
     /// catch-up.
@@ -605,17 +612,22 @@ system At386Vga {
     /// not first bring the VGA's beam up to the present (lines drawn after
     /// show it, as DOSBox draws lines at its own events), registers still
     /// caught up.
-    profile lazy { default: model; memory: direct; core: jit; sync: block; events: block; repeat: bulk; devices: lazy; }
+    profile lazy { default: model; memory: direct; core: jit; sync: block; events: block; repeat: bulk; devices: lazy;
+        // (The same run as `blocks`: its sound and its memory are equal.
+        // A write to video memory shows on lines the beam had not yet
+        // drawn: a few lines of a frame, in a few frames in a hundred more.)
+        keeps of blocks { picture: within 24 rows shifted 1 but 4%; sound: equal; fm: equal; ram: equal; time: equal; } }
 
     /// What an observer sees of the machine (`machine conform` compares
     /// profiles by these): its memory, the time, the picture, the sound.
     observe {
+        /// Each completed frame, by its lines.
+        picture = vga.frame by 720 at vga.frames;
+        /// The samples the Sound Blaster and the FM chip play, in order.
+        sound = sb.pcm at write;
+        fm = opl.pcm at write;
+        /// At the end of the run.
         ram = ram.cells;
         time = now;
-        picture = vga.frame;
-        frames = vga.frames;
-        sound = sb.pcm;
-        sound_played = sb.played;
-        fm = opl.pcm;
     }
 }

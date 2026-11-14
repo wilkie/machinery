@@ -278,11 +278,12 @@ impl Checker<'_> {
         }
 
         // Observables: the time, or an instance's state or memory.
-        let mut observes: Vec<(String, hir::Observed)> = Vec::new();
+        let mut observes: Vec<hir::Observable> = Vec::new();
         for item in &decl.items {
             let SystemItem::Observe { entries, .. } = item else { continue };
-            for (name, what) in entries {
-                if observes.iter().any(|o| o.0 == name.name) {
+            for entry in entries {
+                let (name, what) = (&entry.name, &entry.what);
+                if observes.iter().any(|o| o.name == name.name) {
                     self.error(module, "E1049", name.span, format!("`{}` is observed twice", name.name));
                     ok = false;
                     continue;
@@ -313,12 +314,47 @@ impl Checker<'_> {
                     }),
                     _ => None,
                 };
-                match found {
-                    Some(f) => observes.push((name.name.clone(), f)),
-                    None => {
-                        self.error(module, "E1049", what.span, format!("`{}` is not `now` or a component's state or memory", what.dotted()));
-                        ok = false;
+                let Some(found) = found else {
+                    self.error(module, "E1049", what.span, format!("`{}` is not `now` or a component's state or memory", what.dotted()));
+                    ok = false;
+                    continue;
+                };
+                // When: at the end; at each assignment of a state of the
+                // same component; at each write of the memory itself.
+                let at = match (&entry.at, &found) {
+                    (ast::ObserveAt::Halt, _) => Some(hir::ObservedAt::Halt),
+                    (ast::ObserveAt::Write, hir::Observed::Mem(..)) => Some(hir::ObservedAt::Write),
+                    (ast::ObserveAt::Write, _) => {
+                        self.error(module, "E1049", what.span, "`at write` observes a memory");
+                        None
                     }
+                    (ast::ObserveAt::State(t), hir::Observed::State(ii, _) | hir::Observed::Mem(ii, _)) => {
+                        let state = match t.segments.as_slice() {
+                            [inst, member] if sys.inst_names.get(&inst.name) == Some(ii) => {
+                                let decl = self.prog.component_decl(sys.insts[*ii as usize].component);
+                                decl.model.iter().flat_map(|m| m.stmts.iter()).filter_map(|s| match &s.kind {
+                                    ast::StmtKind::State { name: n, .. } => Some(n.name.clone()),
+                                    _ => None,
+                                }).position(|n| n == member.name)
+                            }
+                            _ => None,
+                        };
+                        match state {
+                            Some(s) => Some(hir::ObservedAt::State(*ii, s as u32)),
+                            None => {
+                                self.error(module, "E1049", t.span, format!("`{}` is not a state of the observable's own component", t.dotted()));
+                                None
+                            }
+                        }
+                    }
+                    (ast::ObserveAt::State(t), hir::Observed::Now) => {
+                        self.error(module, "E1049", t.span, "`now` is observed at the end of the run");
+                        None
+                    }
+                };
+                match at {
+                    Some(at) => observes.push(hir::Observable { name: name.name.clone(), what: found, by: entry.by.unwrap_or(0), at }),
+                    None => ok = false,
                 }
             }
         }
@@ -492,7 +528,32 @@ impl Checker<'_> {
                         self.error(module, "E1049", p.name.span, "`sync: run`, `sync: block`, `sync: quantum(...)`, `events: block`, `repeat: bulk(...)` and `timing: approximate` are concessions of the JIT core (`core: jit`)");
                         ok = false;
                     }
+                    // `keeps of`: the observables named exist (the other
+                    // profile is checked once all are known).
+                    let keeps = p.keeps.as_ref().map(|(of, rels)| {
+                        for (n, _) in rels {
+                            if !observes.iter().any(|o| o.name == n.name) {
+                                self.error(module, "E1049", n.span, format!("`{}` is not an observable of this system", n.name));
+                                ok = false;
+                            }
+                        }
+                        (
+                            of.name.clone(),
+                            rels.iter()
+                                .map(|(n, r)| {
+                                    (
+                                        n.name.clone(),
+                                        match r {
+                                            ast::KeepRel::Free => hir::KeepRel::Free,
+                                            ast::KeepRel::Within { rows, shift, but, percent } => hir::KeepRel::Within { rows: *rows, shift: *shift, but: *but, percent: *percent },
+                                        },
+                                    )
+                                })
+                                .collect(),
+                        )
+                    });
                     profiles.push(hir::Profile {
+                        keeps,
                         name: p.name.name.clone(),
                         direct_memory,
                         core,
@@ -553,6 +614,21 @@ impl Checker<'_> {
             });
         }
 
+        if !ok {
+            return None;
+        }
+        // A profile's `keeps of` names a profile of this system.
+        for (p, item) in profiles.iter().zip(decl.items.iter().filter_map(|i| match i {
+            SystemItem::Profile(p) => Some(p),
+            _ => None,
+        })) {
+            if let Some((of, _)) = &p.keeps {
+                if !profiles.iter().any(|q| &q.name == of) || of == &p.name {
+                    self.error(module, "E1049", item.name.span, format!("`keeps of {of}`: not another profile of this system"));
+                    ok = false;
+                }
+            }
+        }
         if !ok {
             return None;
         }

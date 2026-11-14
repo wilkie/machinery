@@ -17,7 +17,7 @@ Usage:
   machine build --system <Name> [--profile <name>] --out <dir> <file.machine>...
   machine test --isa <Name> <file.machine>...
   machine vectors --isa <Name> [--filter 00,80.] [--max-failures N] [--quiet] [--timing | --fit] <file.machine>...
-  machine conform --system <Name> --profiles a,b[,c] --harness <test.rs> --test <name> [--out <dir>] <file.machine>...
+  machine conform --system <Name> --profiles a[,b,...] --harness <test.rs> --test <name> [--out <dir>] [--reuse] <file.machine>...
   machine dump-ast <file.machine>
 
 Commands:
@@ -33,13 +33,14 @@ Commands:
              test vectors) through the interpreter in release mode. With
              --timing, compare the isa's timing table with the cycle traces;
              with --fit, suggest timing entries from them.
-  conform    Build the system under each profile, run the harness's test on
-             each (a Rust test file that drives the machine and, with
-             CONFORM_OUT set, writes `System::observe_line` at its
-             checkpoints; its workload comes from the environment), and
-             compare the system's observables (`observe { ... }`) between
-             the first profile and each other: equal throughout, or the
-             first checkpoint where each differs. Fails if any differ.
+  conform    Build the system under each profile (and those they keep of),
+             run the harness's test on each (a Rust test file that drives
+             the machine and, with CONFORM_OUT set, writes
+             `System::observe_run()` there at its end; its workload comes
+             from the environment), and compare each profile's observations
+             with the profile it `keeps of` (else the first named), entry
+             for entry, by what it says it keeps (`equal`, `within N rows`,
+             `free`; unnamed: equal). Fails if anything is not kept.
   dump-ast   Parse one file and print its syntax tree (debug form).
 
 Options:
@@ -384,8 +385,13 @@ fn build(args: &[String], run_tests: bool) -> ExitCode {
 }
 
 /// `machine conform`: the same run under several profiles, their
-/// observables compared.
+/// observations compared entry for entry, each profile against the one it
+/// `keeps of` (the first profile named, when it says none) and by what it
+/// says it keeps (an observable it does not name: equal).
 fn conform(args: &[String]) -> ExitCode {
+    use machine_runtime::observe::Run;
+    use machine_sema::hir::KeepRel;
+    let mut reuse = false;
     let mut system = None;
     let mut profiles: Vec<String> = Vec::new();
     let mut harness = None;
@@ -402,6 +408,13 @@ fn conform(args: &[String]) -> ExitCode {
             "--harness" => harness = v,
             "--test" => test = v,
             "--out" => out_dir = v,
+            // The observations of the last run kept, not made again: to
+            // try a contract against them.
+            "--reuse" => {
+                reuse = true;
+                i += 1;
+                continue;
+            }
             _ if a.starts_with('-') => {
                 eprintln!("error: unknown option `{a}`");
                 return ExitCode::from(2);
@@ -418,8 +431,8 @@ fn conform(args: &[String]) -> ExitCode {
         eprintln!("error: `--system`, `--harness` and `--test` are required");
         return ExitCode::from(2);
     };
-    if profiles.len() < 2 || paths.is_empty() {
-        eprintln!("error: two or more `--profiles` and the system's files are required");
+    if profiles.is_empty() || paths.is_empty() {
+        eprintln!("error: `--profiles` and the system's files are required");
         return ExitCode::from(2);
     }
     let mut files = Vec::new();
@@ -440,15 +453,59 @@ fn conform(args: &[String]) -> ExitCode {
         eprintln!("not generating: the program has errors");
         return ExitCode::FAILURE;
     }
+    let Some(sys) = checked.hir.systems.iter().find(|s| s.name == system) else {
+        eprintln!("error: no system named `{system}`");
+        return ExitCode::FAILURE;
+    };
+    if sys.observes.is_empty() {
+        eprintln!("error: `{system}` observes nothing (`observe {{ ... }}`)");
+        return ExitCode::FAILURE;
+    }
+    // Each profile against the one it keeps of (else the first named).
+    let mut pairs: Vec<(String, String, Vec<(String, KeepRel)>)> = Vec::new();
+    for p in &profiles {
+        let Some(prof) = sys.profiles.iter().find(|q| &q.name == p) else {
+            eprintln!("error: `{system}` has no profile `{p}`");
+            return ExitCode::FAILURE;
+        };
+        match &prof.keeps {
+            Some((of, rels)) => pairs.push((p.clone(), of.clone(), rels.clone())),
+            None if p != &profiles[0] => pairs.push((p.clone(), profiles[0].clone(), Vec::new())),
+            None => {}
+        }
+    }
+    let mut to_run: Vec<String> = Vec::new();
+    for (p, of, _) in &pairs {
+        for x in [of, p] {
+            if !to_run.contains(x) {
+                to_run.push(x.clone());
+            }
+        }
+    }
+    if pairs.is_empty() {
+        eprintln!("error: nothing to compare: name two profiles, or one that `keeps of` another");
+        return ExitCode::from(2);
+    }
     let runtime = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("machine-runtime");
     let runtime = runtime.canonicalize().unwrap_or(runtime);
     let name = machine_model::crate_name(&system);
     let root = out_dir.map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from("target").join("machine").join("conform"));
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    // Each profile's observations: (step, [(name, hash)]) a checkpoint.
-    type Log = Vec<(u64, Vec<(String, String)>)>;
-    let mut logs: Vec<Log> = Vec::new();
-    for profile in &profiles {
+    let mut runs: Vec<(String, Run)> = Vec::new();
+    for profile in &to_run {
+        let dir = root.join(format!("{name}-{profile}"));
+        if reuse {
+            match Run::read(dir.join("observe.bin")) {
+                Ok(r) => {
+                    runs.push((profile.clone(), r));
+                    continue;
+                }
+                Err(e) => {
+                    eprintln!("error: {profile}: no observations to reuse in `{}` ({e})", dir.display());
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
         let src = match machine_model::generate_system(&checked, &system, Some(profile)) {
             Ok(s) => s,
             Err(e) => {
@@ -456,7 +513,6 @@ fn conform(args: &[String]) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        let dir = root.join(format!("{name}-{profile}"));
         let crate_ = machine_model::package(&name, src, &runtime);
         let written = machine_model::write_crate(&dir, &crate_)
             .and_then(|_| std::fs::create_dir_all(dir.join("tests")))
@@ -465,7 +521,7 @@ fn conform(args: &[String]) -> ExitCode {
             eprintln!("error: cannot write `{}`: {e}", dir.display());
             return ExitCode::FAILURE;
         }
-        let log = dir.join("observe.log");
+        let log = std::fs::canonicalize(&dir).unwrap_or(dir.clone()).join("observe.bin");
         let _ = std::fs::remove_file(&log);
         eprintln!("conform: {profile}: building and running `{test}`");
         // (A target directory a profile: builds are not shared.)
@@ -474,54 +530,82 @@ fn conform(args: &[String]) -> ExitCode {
             .arg(dir.join("Cargo.toml"))
             .args(["--", "--include-ignored", "--nocapture", "--exact", &test])
             .env("CARGO_TARGET_DIR", dir.join("target"))
-            .env("CONFORM_OUT", std::fs::canonicalize(&dir).unwrap_or(dir.clone()).join("observe.log"))
+            .env("CONFORM_OUT", &log)
             .stdout(std::process::Stdio::null())
             .status();
         if !matches!(status, Ok(s) if s.success()) {
             eprintln!("error: {profile}: the harness failed");
             return ExitCode::FAILURE;
         }
-        let Ok(text) = std::fs::read_to_string(&log) else {
-            eprintln!("error: {profile}: the harness wrote no observations (does `{test}` write `observe_line` to CONFORM_OUT?)");
-            return ExitCode::FAILURE;
-        };
-        let parsed: Log = text
-            .lines()
-            .filter_map(|l| {
-                let mut w = l.split_whitespace();
-                let step = w.next()?.parse().ok()?;
-                Some((step, w.filter_map(|p| p.split_once('=')).map(|(n, h)| (n.to_string(), h.to_string())).collect()))
-            })
-            .collect();
-        if parsed.is_empty() {
-            eprintln!("error: {profile}: no checkpoints were observed");
-            return ExitCode::FAILURE;
-        }
-        logs.push(parsed);
-    }
-    // The first profile against each other.
-    let base = &logs[0];
-    let mut all_equal = true;
-    for (k, other) in logs.iter().enumerate().skip(1) {
-        println!("{} against {}: {} and {} checkpoints, the last at step {} and {}", profiles[k], profiles[0], other.len(), base.len(), other.last().unwrap().0, base.last().unwrap().0);
-        let apart = other.iter().zip(base).filter(|(a, b)| a.0 != b.0).count();
-        if other.len() != base.len() || apart != 0 {
-            println!("  the runs were not observed at the same steps ({apart} checkpoints apart): compared in order");
-            all_equal = false;
-        }
-        for (name, _) in &base[0].1 {
-            let first = base.iter().zip(other).find(|(a, b)| a.1.iter().find(|x| &x.0 == name) != b.1.iter().find(|x| &x.0 == name));
-            match first {
-                None => println!("  {name}: equal"),
-                Some((a, _)) => {
-                    let n = base.iter().zip(other).filter(|(a, b)| a.1.iter().find(|x| &x.0 == name) != b.1.iter().find(|x| &x.0 == name)).count();
-                    println!("  {name}: differs from step {} ({n} of {} checkpoints)", a.0, base.len().min(other.len()));
-                    all_equal = false;
-                }
+        match Run::read(&log) {
+            Ok(r) => runs.push((profile.clone(), r)),
+            Err(e) => {
+                eprintln!("error: {profile}: no observations ({e}): does `{test}` write `observe_run()` to CONFORM_OUT?");
+                return ExitCode::FAILURE;
             }
         }
     }
-    if all_equal {
+    let mut kept = true;
+    for (p, of, rels) in &pairs {
+        let a = &runs.iter().find(|r| &r.0 == of).unwrap().1;
+        let b = &runs.iter().find(|r| &r.0 == p).unwrap().1;
+        println!("{p} keeps of {of}:");
+        for (name, ea) in &a.observables {
+            let Some((_, eb)) = b.observables.iter().find(|o| &o.0 == name) else { continue };
+            let rel = rels.iter().find(|r| &r.0 == name).map(|r| r.1.clone()).unwrap_or(KeepRel::Within { rows: 0, shift: 0, but: 0, percent: false });
+            // (A stream's unfinished end is where each run stopped: compared
+            // only when both stopped in it alike.)
+            let mut n = ea.len().min(eb.len());
+            let mut end_note = "";
+            if n > 0 && (ea[n - 1].partial || eb[n - 1].partial) && ea[n - 1].hash != eb[n - 1].hash {
+                n -= 1;
+                end_note = " (their unfinished ends apart)";
+            }
+            let lens = if ea.len() == eb.len() { format!("{n} entries") } else { format!("the first {n} entries of {} and {}", eb.len(), ea.len()) };
+            // Two entries: equal, or how many rows differ (all of it, when
+            // not by rows).
+            let diff = |x: &machine_runtime::observe::Entry, y: &machine_runtime::observe::Entry| -> u64 {
+                if x.hash == y.hash {
+                    0
+                } else if x.rows.is_empty() || x.rows.len() != y.rows.len() {
+                    u64::MAX
+                } else {
+                    x.rows.iter().zip(&y.rows).filter(|(r, s)| r != s).count() as u64
+                }
+            };
+            let (rows, shift, but, claim) = match &rel {
+                KeepRel::Free => (0, 0, 0, "free".to_string()),
+                KeepRel::Within { rows, shift, but, percent } => {
+                    let mut c = if *rows == 0 { "equal".to_string() } else { format!("within {rows} rows") };
+                    if *shift != 0 {
+                        c.push_str(&format!(" shifted {shift}"));
+                    }
+                    if *but != 0 {
+                        c.push_str(&format!(" but {but}{}", if *percent { "%" } else { "" }));
+                    }
+                    // (A percentage: of the entries compared.)
+                    (*rows, *shift as usize, if *percent { n as u64 * *but / 100 } else { *but }, c)
+                }
+            };
+            // Each of this profile's entries against the other's nearest
+            // (within the shift): the least difference.
+            let best: Vec<u64> = (0..n).map(|k| (k.saturating_sub(shift)..(k + shift + 1).min(ea.len())).map(|j| diff(&eb[k], &ea[j])).min().unwrap_or(u64::MAX)).collect();
+            let differing = best.iter().filter(|d| **d != 0).count();
+            let over = best.iter().filter(|d| **d > rows).count() as u64;
+            let worst = best.iter().copied().max().unwrap_or(0);
+            let first = best.iter().position(|d| *d != 0);
+            let amount = |d: u64| if d == u64::MAX { "wholly".to_string() } else { format!("in {d} rows") };
+            let ok = matches!(rel, KeepRel::Free) || over <= but;
+            let found = match first {
+                None => "all equal".to_string(),
+                Some(k) if matches!(rel, KeepRel::Free) => format!("{differing} differ, the first entry {k} {}, the worst {}", amount(best[k]), amount(worst)),
+                Some(k) => format!("{differing} differ, the first entry {k} {}, the worst {}; {over} past the claim ({but} allowed)", amount(best[k]), amount(worst)),
+            };
+            println!("  {name} ({claim}): {} over {lens}{end_note}: {found}", if ok { "kept" } else { "NOT KEPT" });
+            kept &= ok;
+        }
+    }
+    if kept {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

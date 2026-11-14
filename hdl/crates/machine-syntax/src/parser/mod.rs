@@ -415,6 +415,17 @@ impl Parser {
         }
     }
 
+    /// An integer literal's value.
+    pub(crate) fn expect_int(&mut self) -> PResult<u64> {
+        match self.peek_kind() {
+            TokenKind::Int(_) => match self.advance().kind {
+                TokenKind::Int(i) => Ok(i.value as u64),
+                _ => unreachable!(),
+            },
+            _ => Err(self.error_expected("integer")),
+        }
+    }
+
     pub(crate) fn expect_ident(&mut self) -> PResult<Ident> {
         match self.peek_kind() {
             TokenKind::Ident(_) => {

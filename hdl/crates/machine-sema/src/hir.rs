@@ -1104,6 +1104,10 @@ pub struct Profile {
     /// write, and what it writes that they read is `mem` alone (video
     /// memory, not registers): the ticks see such writes early.
     pub devices_lazy: bool,
+    /// `keeps of <profile> { ... }`: the profile it is measured against
+    /// and, per observable named, how it stands to that profile's (those
+    /// not named: equal).
+    pub keeps: Option<(String, Vec<(String, KeepRel)>)>,
     pub default: Level,
     /// Instance paths (`vga`, `vga.crtc`) and their level.
     pub overrides: Vec<(String, Level)>,
@@ -1123,8 +1127,41 @@ pub struct SystemInfo {
     /// `wire` items: what drives each connected input port.
     pub wires: Vec<SystemWire>,
     pub profiles: Vec<Profile>,
-    /// `observe`: each observable's name and what it is.
-    pub observes: Vec<(String, Observed)>,
+    /// `observe`: the system's observables.
+    pub observes: Vec<Observable>,
+}
+
+/// One observable (SPEC 12.1).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Observable {
+    pub name: String,
+    pub what: Observed,
+    /// A snapshot's rows (`by N`; 0: not by rows).
+    pub by: u64,
+    pub at: ObservedAt,
+}
+
+/// When an observable is recorded.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ObservedAt {
+    /// Once, at the end of the run.
+    Halt,
+    /// A snapshot each time this state (of the observable's own
+    /// component: instance, state) is assigned.
+    State(u32, u32),
+    /// Each value written to the memory.
+    Write,
+}
+
+/// How a profile's observable stands to another's (`keeps of`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum KeepRel {
+    /// Nothing claimed.
+    Free,
+    /// Each entry within `rows` rows (0: equal) of one of the other's at
+    /// most `shift` entries before or after it, but for `but` entries
+    /// (`percent`: that percentage of them).
+    Within { rows: u64, shift: u64, but: u64, percent: bool },
 }
 
 /// What an observable is: the time, or a component instance's state or

@@ -134,6 +134,12 @@ impl Checker<'_> {
                     self.check_operand_write(cx, idx, value, span)
                 } else {
                     match self.check_assign(cx, target, value) {
+                        // (A bundle with derived fields is written whole: a
+                        // field alone would leave them behind.)
+                        Some((place, _)) if matches!(&place.kind, hir::ExprKind::Field(b, _) if matches!(&b.ty, Ty::Bundle(d) if self.bundle_info(*d).is_some_and(|i| i.fields.iter().any(|f| f.derived)))) => {
+                            self.error(cx.module, "E1045", span, "a bundle with derived fields is assigned whole (its derived fields follow its others)");
+                            H::Error
+                        }
                         Some((place, v)) => H::Assign(place, v),
                         None => H::Error,
                     }

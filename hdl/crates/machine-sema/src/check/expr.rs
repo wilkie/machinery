@@ -6,7 +6,10 @@ use machine_syntax::ast::{self, BinaryOp, ExprKind as A, UnaryOp};
 use machine_syntax::diagnostics::Diagnostic;
 use machine_syntax::span::Span;
 
+use std::collections::HashMap;
+
 use super::{Checker, FnCtx};
+use crate::hir::LocalId;
 use crate::builtins::{bits_for, Builtin};
 use crate::consteval::{truncate, ConstVal};
 use crate::hir::{self, Expr, ExprKind as H, RuleKind};
@@ -2133,9 +2136,19 @@ impl Checker<'_> {
             };
             inits[idx] = Some(value);
         }
+        let derived = self.bundle_derived(def);
         let mut out = Vec::new();
         let mut missing = Vec::new();
         for (i, slot) in inits.into_iter().enumerate() {
+            if info.fields[i].derived {
+                if slot.is_some() {
+                    self.error(cx.module, "E1008", span, format!("field `{}` of `{name}` is derived: it is not given", info.fields[i].name));
+                    ok = false;
+                }
+                // (Its value below.)
+                out.push(mk(H::Error, info.fields[i].ty.clone(), span));
+                continue;
+            }
             match slot {
                 Some(e) => out.push(e),
                 None => {
@@ -2168,7 +2181,79 @@ impl Checker<'_> {
         if !ok {
             return err(span);
         }
+        if info.fields.iter().any(|f| f.derived) {
+            let Some(derived) = derived else { return err(span) };
+            return Self::with_derived(cx, def, out, &derived, span);
+        }
         mk(H::BundleLit(def, out), Ty::Bundle(def), span)
+    }
+
+    /// A literal of a bundle with `derived` fields: each worked out from the
+    /// plain fields' values (kept in locals), or, where every field it reads
+    /// is the same field of one value (`limit: old.limit, ...`), that
+    /// value's own.
+    fn with_derived(cx: &mut FnCtx, def: DefId, mut out: Vec<Expr>, derived: &[Option<super::DerivedField>], span: Span) -> Expr {
+        fn path_eq(a: &Expr, b: &Expr) -> bool {
+            match (&a.kind, &b.kind) {
+                (H::Local(x), H::Local(y)) => x == y,
+                (H::Register(x), H::Register(y)) => x == y,
+                (H::State(c, x), H::State(d, y)) => c == d && x == y,
+                (H::Latch(x), H::Latch(y)) => x == y,
+                (H::Field(p, i), H::Field(q, j)) => i == j && path_eq(p, q),
+                _ => false,
+            }
+        }
+        let mut lets: Vec<hir::Stmt> = Vec::new();
+        let mut held: Vec<Option<LocalId>> = vec![None; out.len()];
+        for (j, d) in derived.iter().enumerate() {
+            let Some(d) = d else { continue };
+            // The same field of one value, for every field read: its own.
+            let base = d.reads.first().and_then(|&k| match &out[k].kind {
+                H::Field(b, f) if *f as usize == k => Some((**b).clone()),
+                _ => None,
+            });
+            if let Some(b) = base.filter(|b| {
+                d.reads.iter().all(|&k| matches!(&out[k].kind, H::Field(c, f) if *f as usize == k && path_eq(c, b)))
+            }) {
+                let ty = out[j].ty.clone();
+                out[j] = mk(H::Field(Box::new(b), j as u32), ty, span);
+                continue;
+            }
+            for &k in &d.reads {
+                if held[k].is_none() {
+                    let l = cx.locals.len() as LocalId;
+                    cx.locals.push(hir::Local { name: format!("bundle_{k}"), ty: out[k].ty.clone(), span, mutable: false });
+                    let v = std::mem::replace(&mut out[k], mk(H::Local(l), Ty::Error, span));
+                    out[k].ty = v.ty.clone();
+                    lets.push(hir::Stmt { kind: hir::StmtKind::Let(hir::LetTarget::Local(l), Some(v)), span });
+                    held[k] = Some(l);
+                }
+            }
+            // The value over this body's locals: the fields' to the held
+            // ones, its own others copied in.
+            let mut map: HashMap<LocalId, LocalId> = HashMap::new();
+            for (k, h) in held.iter().enumerate() {
+                if let Some(h) = h {
+                    map.insert(k as LocalId, *h);
+                }
+            }
+            let mut e = d.expr.clone();
+            let src = &d.locals;
+            let locals = &mut cx.locals;
+            crate::derived::remap_expr(&mut e, &mut |l| {
+                *map.entry(l).or_insert_with(|| {
+                    locals.push(src[l as usize].clone());
+                    (locals.len() - 1) as LocalId
+                })
+            });
+            out[j] = e;
+        }
+        let lit = mk(H::BundleLit(def, out), Ty::Bundle(def), span);
+        if lets.is_empty() {
+            return lit;
+        }
+        lets.push(hir::Stmt { kind: hir::StmtKind::Expr(lit), span });
+        mk(H::Block(hir::Block { stmts: lets, span }), Ty::Bundle(def), span)
     }
 
     fn check_tuple(

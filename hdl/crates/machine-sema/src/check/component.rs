@@ -131,6 +131,7 @@ impl Checker<'_> {
         // may appear in any order.
         let mut states: Vec<(String, Ty)> = Vec::new();
         let mut mems: Vec<(String, Ty, u64, Option<hir::MemDirect>)> = Vec::new();
+        let mut derived_mems: Vec<(u32, &ast::Ident, &ast::Expr)> = Vec::new();
         let mut state_decls: Vec<(&ast::Stmt, Ty)> = Vec::new();
         let mut fns: Vec<ModelFnSig> = Vec::new();
         let mut fn_names: HashMap<String, u32> = HashMap::new();
@@ -159,8 +160,12 @@ impl Checker<'_> {
                         name: n,
                         ty,
                         options,
+                        derived,
                         ..
                     } => {
+                        if let Some((i, e)) = derived {
+                            derived_mems.push((mems.len() as u32, i, e));
+                        }
                         let t = self.resolve_type(scope, &empty, ty);
                         let (elem, len) = match &t {
                             Ty::Array(e, n) => ((**e).clone(), *n),
@@ -287,7 +292,7 @@ impl Checker<'_> {
             init_cx.component = Some(comp);
             let mut hstates = Vec::new();
             for (s, t) in &state_decls {
-                let S::State { name: n, init, .. } = &s.kind else {
+                let S::State { name: n, init, derived, .. } = &s.kind else {
                     unreachable!()
                 };
                 let init = init
@@ -297,17 +302,28 @@ impl Checker<'_> {
                     name: n.name.clone(),
                     ty: t.clone(),
                     init,
+                    derived: *derived,
                 });
             }
-            let hmems = mems
+            let mut hmems: Vec<hir::ModelMem> = mems
                 .iter()
                 .map(|(n, e, l, d)| hir::ModelMem {
                     name: n.clone(),
                     elem: e.clone(),
                     len: *l,
                     direct: d.clone(),
+                    derived: None,
                 })
                 .collect();
+            // A `derived mem`'s element: its index a `u32` local.
+            for (m, i, e) in &derived_mems {
+                init_cx.push_scope();
+                let index = init_cx.declare(&i.name, Ty::UInt(32), i.span);
+                let elem = hmems[*m as usize].elem.clone();
+                let expr = self.check_expr(&mut init_cx, e, Some(&elem));
+                init_cx.pop_scope();
+                hmems[*m as usize].derived = Some(hir::DerivedMem { index, expr });
+            }
             let mut handlers = Vec::new();
             let mut hfns = Vec::new();
             for s in &body.stmts {
@@ -351,6 +367,12 @@ impl Checker<'_> {
             }
             if let Some(isa) = isa {
                 ok &= self.check_space_bindings(module, isa, &handlers, decl.name.span);
+            }
+            // `derived` state and memories kept after every write to what
+            // they read (before the analyses below, which see those writes).
+            if let Err(msg) = crate::derived::apply(comp, &hstates, &hmems, &mut handlers, &mut hfns, &init_cx.locals) {
+                self.error(module, "E1044", decl.name.span, msg);
+                ok = false;
             }
             ok &= self.check_model_fn_graph(module, &mut hfns, &handlers);
             let memo = self.check_memo(module, &hfns, &handlers, &mems, &states);

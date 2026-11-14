@@ -16,6 +16,7 @@
 pub mod builtins;
 pub mod check;
 pub mod consteval;
+pub mod derived;
 pub mod hir;
 pub mod lazy;
 pub mod program;

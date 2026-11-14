@@ -473,18 +473,22 @@ pub enum StmtKind {
         ty: Type,
         init: Option<Expr>,
     },
-    /// `state name: T = init;` (model body)
+    /// `state name: T = init;` (model body); `derived name: T = expr;`
+    /// keeps `expr` as the state's value (SPEC 8.3c).
     State {
         name: Ident,
         ty: Type,
         init: Option<Expr>,
+        derived: bool,
     },
-    /// `mem name: [T; N] { options }`
+    /// `mem name: [T; N] { options }`; `derived mem name: [T; N] [i] =
+    /// expr;` keeps element `i` as `expr` (SPEC 8.3c).
     Mem {
         docs: Docs,
         name: Ident,
         ty: Type,
         options: Vec<MemOption>,
+        derived: Option<(Ident, Expr)>,
     },
     /// `instance name: Comp<..> @ clk { port = expr, ... };`
     Instance {
@@ -697,8 +701,11 @@ pub struct BundleField {
     pub ty: Type,
     /// `@ offset`
     pub offset: Option<Expr>,
-    /// `= default`
+    /// `= default`; for a `derived` field, its value over the others.
     pub default: Option<Expr>,
+    /// `derived name: T = expr`: worked out from the other fields wherever a
+    /// value is made (SPEC 8.3c).
+    pub derived: bool,
     pub span: Span,
 }
 

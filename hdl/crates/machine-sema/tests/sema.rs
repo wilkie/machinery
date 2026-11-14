@@ -1006,6 +1006,64 @@ fn dev(model: &str) -> String {
     format!("{BUS_PRELUDE}\ncomponent D {{ ports {{ clock clk; bus io: B::S; in en: bool; out led: bool; }} model {{ {model} }} }}")
 }
 
+/// `derived` state and memories (SPEC 8.3c): kept after every write to
+/// what they read; not assigned themselves.
+#[test]
+fn derived_state_follows_what_it_reads() {
+    let src = dev("state r: [u8; 4]; derived x: u32 = (r[1] as u32) * 0x01010101; mem m: [u8; 16]; derived mem w: [u16; 8] [i] = (m[i * 2] as u16) | ((m[i * 2 + 1] as u16) << 8); on io.write(addr: u8, data: u8) -> (wait: u8) { r[addr & 3] = data; m[addr & 15] = data; return (wait: 0); }");
+    let c = check_src(&src);
+    assert_clean(&c);
+    let model = c.hir.components.iter().find(|k| k.name == "D").unwrap().model.as_ref().unwrap();
+    let h = model.handlers.iter().find(|h| matches!(h.kind, machine_sema::hir::HandlerKind::Transaction { .. })).unwrap();
+    // The two writes, each followed by what follows from it: `x` after `r`;
+    // after `m`, `w`'s element for each way it reads `m` (at `2i` and at
+    // `2i + 1`: each under its own guard, the written index once, in a
+    // local).
+    let mut assigned = Vec::new();
+    machine_sema::hir::visit_block(&h.body, &mut |s| {
+        if let machine_sema::hir::StmtKind::Assign(p, _) = &s.kind {
+            let mut e = p;
+            loop {
+                match &e.kind {
+                    machine_sema::hir::ExprKind::State(_, i) => { assigned.push(model.states[*i as usize].name.clone()); break; }
+                    machine_sema::hir::ExprKind::ModelMem(_, i) => { assigned.push(model.mems[*i as usize].name.clone()); break; }
+                    machine_sema::hir::ExprKind::Index(b, _) => e = b,
+                    _ => break,
+                }
+            }
+        }
+    }, &mut |_| {});
+    assert_eq!(assigned, ["r", "x", "m", "w", "w"]);
+    // Assigned itself, or read at an index it cannot follow: errors.
+    assert_codes(&dev("state r: u8 = 0; derived x: u8 = r; on reset { x = 1; }"), &["E1044"]);
+    assert_codes(&dev("mem m: [u8; 16]; derived mem w: [u8; 16] [i] = m[15 - i]; on reset { }"), &["E1044"]);
+    // Declared before what it reads.
+    assert_codes(&dev("derived x: u8 = r; state r: u8 = 0; on reset { }"), &["E1044"]);
+}
+
+/// A bundle's `derived` fields: made with every value, taken from the
+/// value whose fields a literal passes on; the bundle assigned whole.
+#[test]
+fn derived_bundle_fields_are_made_with_the_value() {
+    let b = "bundle P { a: u8, b: u8, derived s: u16 = (a as u16) + (b as u16) }\n";
+    let ok = |body: &str| format!("{b}{}", isa(body));
+    assert_codes(&ok("fn f(x: u8) -> P { return P { a: x, b: 2 }; }"), &[]);
+    // Given in a literal, or a field assigned alone: errors.
+    assert_codes(&ok("fn f(x: u8) -> P { return P { a: x, b: 2, s: 0 }; }"), &["E1008"]);
+    assert_codes(&ok("fn f(x: u8) -> u8 { let mut p = P { a: x, b: 2 }; p.a = 3; return p.a; }"), &["E1045"]);
+    // Passed on: the value's own.
+    let c = check_src(&ok("fn f(p: P, x: u8) -> P { return P { a: p.a, b: p.b }; }"));
+    assert_clean(&c);
+    let f = &c.hir.isas[0].fns.iter().find(|f| f.name == "f").unwrap().body;
+    let mut copied = false;
+    machine_sema::hir::visit_block(f, &mut |_| {}, &mut |e| {
+        if let machine_sema::hir::ExprKind::BundleLit(_, xs) = &e.kind {
+            copied = matches!(&xs[2].kind, machine_sema::hir::ExprKind::Field(_, 2));
+        }
+    });
+    assert!(copied, "s taken from p");
+}
+
 /// `port.clocks(n)`: a duration in the component's clock, in the bus's.
 #[test]
 fn port_clocks_check() {

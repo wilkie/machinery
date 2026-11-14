@@ -605,6 +605,46 @@ on the generated model struct, and shows what is configuration (written
 by I/O), content (by memory transactions), time (by `on tick`) and
 derived (by memo fns).
 
+### 8.3c Derived state
+
+```
+state seq: [u8; 5];
+state gc: [u8; 9];
+derived xmap: u32 = VgaPlanes((seq[2] & 15) as u4);
+derived mem pal: [u32; 256] [i] = ((dac[i * 3] as u32) << 16) | ((dac[i * 3 + 1] as u32) << 8) | (dac[i * 3 + 2] as u32);
+derived mem spread: [u32; 256] [i] = VgaSpread(i as u8);
+
+bundle Segment {
+    selector: u16, base: u32, limit: u32, rights: u8, big: bool, stack: bool,
+    derived wr: bool = rights != 0 && rights[3] == 0 && rights[1] == 1,
+}
+```
+
+What an emulator keeps beside the hardware's state (a register expanded
+for the work it feeds, a memory in another layout, a table) is declared
+as following from that state rather than kept by hand. The hardware's
+description holds only its own state; another backend may ignore the
+declarations, or work them out where they are read.
+
+- `derived name: T = expr;` in a model: the state's value is always
+  `expr` over the model's other state and memories. After every
+  assignment to something it reads, the compiler works it out again; it
+  starts so. It is declared after what it reads.
+- `derived mem name: [T; N] [i] = expr;`: element `i` is always `expr`,
+  which reads memories at `i` or at `a * i + b`, and constant derived
+  memories (tables) anywhere. A write to one element of what it reads
+  works out the elements that read it, at that index alone. A memory the
+  board writes directly (`direct`) is not one it may read.
+- `derived name: T = expr` in a bundle: worked out from the value's other
+  fields wherever a value is made. A literal does not give it; one whose
+  fields it reads are all the same fields of one value (`limit:
+  old.limit, rights: old.rights, ...`) takes that value's. A bundle with
+  derived fields is assigned whole.
+
+A derived value is not assigned. The rewrite is of the checked program,
+before the backends (`machine_sema::derived`, and bundle literals as they
+are checked), so every profile has the same state.
+
 ### 8.4 Processors
 
 A processor component declares its ISA:

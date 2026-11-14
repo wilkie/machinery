@@ -324,6 +324,20 @@ impl<'a> Gen<'a> {
             comp: Some(comp),
             opt: false,
         };
+        // `derived mem`s whole (they read memories, at hand already), then
+        // the states in order (a derived state after what it reads).
+        for m in &model.mems {
+            if let Some(d) = &m.derived {
+                let _ = writeln!(
+                    st,
+                    "        for i in 0..{} {{ let {} = i as u32; s.{}[i] = {}; }}",
+                    m.len,
+                    self.local_name(&cx, d.index),
+                    ident(&m.name),
+                    self.expr(&cx, &d.expr)?
+                );
+            }
+        }
         for s in &model.states {
             if let Some(init) = &s.init {
                 let _ = writeln!(

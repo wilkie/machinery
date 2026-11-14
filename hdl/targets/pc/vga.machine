@@ -78,21 +78,19 @@ component Vga {
     model {
         /// The four planes, a word an offset: plane p in byte p.
         mem planes: [u32; 0x10000];
-        /// The planes as dots, kept as they are written: at each offset, its
-        /// eight dots' 4-bit colours (dot d, from the left, in bits 4(7-d) to
-        /// 4(7-d)+3; plane p's bit in each nibble's bit p), what the 16-colour
-        /// modes draw, a word a character clock rather than four bytes and
-        /// eight gatherings of four bits.
-        mem chunky: [u32; 0x10000];
-        /// `VgaSpread` of every byte, made at reset: a write's chunky word
-        /// four loads.
-        mem spread: [u32; 256];
+        /// `VgaSpread` of every byte: a chunky word four loads.
+        derived mem spread: [u32; 256] [i] = VgaSpread(i as u8);
+        /// The planes as dots: at each offset, its eight dots' 4-bit colours
+        /// (dot d, from the left, in bits 4(7-d) to 4(7-d)+3; plane p's bit
+        /// in each nibble's bit p), what the 16-colour modes draw, a word a
+        /// character clock rather than four bytes and eight gatherings of
+        /// four bits.
+        derived mem chunky: [u32; 0x10000] [o] = spread[planes[o] & 0xFF] | (spread[(planes[o] >> 8) & 0xFF] << 1) | (spread[(planes[o] >> 16) & 0xFF] << 2) | (spread[planes[o] >> 24] << 3);
         mem bios: [u8; 0x10000];
         mem frame: [u32; 345600];
         mem dac: [u8; 768];
-        /// The DAC's colours as `frame`'s words, kept as the DAC is written:
-        /// a dot's colour one load.
-        mem pal: [u32; 256];
+        /// The DAC's colours as `frame`'s words: a dot's colour one load.
+        derived mem pal: [u32; 256] [i] = ((dac[i * 3] as u32) << 16) | ((dac[i * 3 + 1] as u32) << 8) | (dac[i * 3 + 2] as u32);
         state frame_width: u32 = 0;
         state frame_height: u32 = 0;
         /// Completed frames.
@@ -121,32 +119,31 @@ component Vga {
         state st_val: u8 = 0;
         state adv_total: u32 = 0;
         state latch: u32 = 0;
-        /// What a write needs of the sequencer and graphics controller, as
-        /// words of the four planes (`VgaPlanes`), kept as they are
-        /// written: the map mask, set/reset, enable set/reset; the bit
-        /// mask in every byte.
-        state xmap: u32 = 0;
-        state xsr: u32 = 0;
-        state xesr: u32 = 0;
-        state xbit: u32 = 0;
 
         state misc: u8 = 0;
         state feature: u8 = 0;
         state seq_index: u8 = 0;
         state seq: [u8; 5];
+        state gc_index: u8 = 0;
+        state gc: [u8; 9];
         /// What the display reads of the sequencer and graphics controller
         /// (`render`'s memo looks at these, not at the registers a program
         /// rewrites as it draws: the map mask, the write mode, the bit mask):
         /// R1, R3, and GC R5 bits 5-6 with R6 bit 1.
-        state dseq1: u8 = 0;
-        state dseq3: u8 = 0;
-        state dgc: u8 = 0;
-        state gc_index: u8 = 0;
-        state gc: [u8; 9];
+        derived dseq1: u8 = seq[1];
+        derived dseq3: u8 = seq[3];
+        derived dgc: u8 = (gc[5] & 0x60) | (gc[6] & 0x02);
+        /// What a write needs of the sequencer and graphics controller, as
+        /// words of the four planes (`VgaPlanes`): the map mask, set/reset,
+        /// enable set/reset; the bit mask in every byte.
+        derived xmap: u32 = VgaPlanes((seq[2] & 15) as u4);
+        derived xsr: u32 = VgaPlanes((gc[0] & 15) as u4);
+        derived xesr: u32 = VgaPlanes((gc[1] & 15) as u4);
+        derived xbit: u32 = (gc[8] as u32) * 0x01010101;
         state crtc_index: u8 = 0;
         state crtc: [u8; 25];
-        /// What the CRTC's registers give, derived when one is written.
-        state t: VgaCrtcFrame;
+        /// What the CRTC's registers give.
+        derived t: VgaCrtcFrame = VgaCrtcTiming(crtc);
         state attr_flip: bool = false;
         state attr_index: u8 = 0;
         state attr: [u8; 21];
@@ -160,21 +157,14 @@ component Vga {
         state dac_reading: bool = false;
 
         on reset {
-            t = VgaCrtcTiming(crtc);
             adv_end = 0;
             st_hi = 0;
-            for i in 0..256 { spread[i] = VgaSpread(i as u8); }
         }
 
         // -- the processor's side --------------------------------------------------
 
         fn plane(p: u2, off: u32) -> u8 { return (planes[off & 0xFFFF] >> ((p as u32) * 8)) as u8; }
-        /// The four planes at `off` written: the chunky copy with them (each
-        /// plane's bits spread, at its bit of each nibble).
-        fn set_planes(off: u32, v: u32) {
-            planes[off] = v;
-            chunky[off] = spread[v & 0xFF] | (spread[(v >> 8) & 0xFF] << 1) | (spread[(v >> 16) & 0xFF] << 2) | (spread[v >> 24] << 3);
-        }
+        fn set_planes(off: u32, v: u32) { planes[off] = v; }
         fn chunk(off: u32) -> u32 { return chunky[off & 0xFFFF]; }
 
         /// The offset of `addr` in the processor's window, or 0x10000.
@@ -619,10 +609,7 @@ component Vga {
                 seq_index = d & 7;
             } else if r == 0x3C5 {
                 if seq_index < 5 { seq[seq_index] = d; }
-                xmap = VgaPlanes((seq[2] & 15) as u4);
-                dseq1 = seq[1];
                 st_hi = 0;
-                dseq3 = seq[3];
             } else if r == 0x3C6 {
                 pel_mask = d;
             } else if r == 0x3C7 {
@@ -635,18 +622,12 @@ component Vga {
                 dac_reading = false;
             } else if r == 0x3C9 {
                 dac[(dac_write as u32) * 3 + dac_wc as u32] = d & 0x3F;
-                let c = (dac_write as u32) * 3;
-                pal[dac_write] = ((dac[c] as u32) << 16) | ((dac[c + 1] as u32) << 8) | (dac[c + 2] as u32);
                 dac_wc = dac_wc + 1;
                 if dac_wc == 3 { dac_wc = 0; dac_write = dac_write + 1; }
             } else if r == 0x3CE {
                 gc_index = d & 15;
             } else if r == 0x3CF {
                 if gc_index < 9 { gc[gc_index] = d; }
-                xsr = VgaPlanes((gc[0] & 15) as u4);
-                xesr = VgaPlanes((gc[1] & 15) as u4);
-                xbit = (gc[8] as u32) * 0x01010101;
-                dgc = (gc[5] & 0x60) | (gc[6] & 0x02);
             } else if r == 0x3D4 || r == 0x3B4 {
                 crtc_index = d & 31;
             } else if r == 0x3D5 || r == 0x3B5 {
@@ -657,7 +638,6 @@ component Vga {
                     } else {
                         crtc[crtc_index] = d;
                     }
-                    t = VgaCrtcTiming(crtc);
                     st_hi = 0;
                 }
             } else if r == 0x3DA || r == 0x3BA {

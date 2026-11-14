@@ -174,6 +174,10 @@ impl Parser {
         let name = self.expect_ident()?;
         let fields = self.parse_delimited(Punct::LBrace, Punct::RBrace, &[Punct::Comma], |p| {
             let docs = p.take_docs();
+            let derived = p.at_word("derived") && p.nth_is_ident(1) && p.nth_is_punct(2, Punct::Colon);
+            if derived {
+                p.advance();
+            }
             let name = p.expect_ident()?;
             p.expect_punct(Punct::Colon)?;
             let ty = p.parse_type()?;
@@ -194,6 +198,7 @@ impl Parser {
                 ty,
                 offset,
                 default,
+                derived,
                 span,
             })
         })?;

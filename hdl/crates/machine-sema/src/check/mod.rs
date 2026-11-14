@@ -38,6 +38,18 @@ pub struct FieldInfo {
     pub ty: Ty,
     pub offset: Option<u32>,
     pub default: Option<ConstVal>,
+    /// A `derived` field (its value in the declaration: `bundle_derived`).
+    pub derived: bool,
+}
+
+/// A bundle's `derived` field checked: its value over locals `0..n`, the
+/// bundle's fields in order (the derived ones' locals unused), and the
+/// plain fields it reads.
+#[derive(Debug, Clone)]
+pub struct DerivedField {
+    pub expr: hir::Expr,
+    pub locals: Vec<hir::Local>,
+    pub reads: Vec<usize>,
 }
 
 #[derive(Debug)]
@@ -207,6 +219,8 @@ pub struct Checker<'p> {
     diags: &'p mut Vec<Diagnostics>,
     enums: HashMap<DefId, Lazy<EnumInfo>>,
     bundles: HashMap<DefId, Lazy<BundleInfo>>,
+    /// Per bundle with `derived` fields, each field's value (`None`: plain).
+    bundle_derived: HashMap<DefId, Option<Rc<Vec<Option<DerivedField>>>>>,
     unions: HashMap<DefId, Lazy<UnionInfo>>,
     consts: HashMap<DefId, Lazy<ConstInfo>>,
     unit_ids: HashMap<(DefId, Vec<i128>), UnitInstId>,
@@ -247,6 +261,7 @@ pub fn check_program(prog: &Program, diags: &mut Vec<Diagnostics>) -> (hir::Hir,
         diags,
         enums: HashMap::new(),
         bundles: HashMap::new(),
+        bundle_derived: HashMap::new(),
         unions: HashMap::new(),
         consts: HashMap::new(),
         unit_ids: HashMap::new(),
@@ -681,6 +696,7 @@ impl<'p> Checker<'p> {
                 None => None,
             };
             let default = match &f.default {
+                Some(_) if f.derived => None,
                 Some(e) => self.eval_const(scope, &empty, e),
                 None => None,
             };
@@ -698,6 +714,7 @@ impl<'p> Checker<'p> {
                 ty,
                 offset,
                 default,
+                derived: f.derived,
             });
         }
         if ok {
@@ -708,6 +725,57 @@ impl<'p> Checker<'p> {
             self.bundles.insert(id, Lazy::Failed);
             None
         }
+    }
+
+    /// A bundle's `derived` fields checked (once), in the bundle's scope:
+    /// None when it has none or one does not check.
+    pub fn bundle_derived(&mut self, id: DefId) -> Option<Rc<Vec<Option<DerivedField>>>> {
+        if let Some(d) = self.bundle_derived.get(&id) {
+            return d.clone();
+        }
+        // (A literal in a derived value of its own bundle: none.)
+        self.bundle_derived.insert(id, None);
+        let info = self.bundle_info(id)?;
+        if !info.fields.iter().any(|f| f.derived) {
+            return None;
+        }
+        let scope = self.scope_of(id);
+        let decl = self.prog.bundle_decl(id);
+        let mut cx = FnCtx::new(scope, HashMap::new(), None);
+        // Every field a local, by its name, in order.
+        let ids: Vec<LocalId> = info.fields.iter().map(|f| cx.declare(&f.name, f.ty.clone(), decl.span)).collect();
+        let mut out = Vec::new();
+        for (i, f) in info.fields.iter().enumerate() {
+            if !f.derived {
+                out.push(None);
+                continue;
+            }
+            let Some(e) = &decl.fields[i].default else {
+                self.error(scope.module, "E1013", decl.fields[i].span, format!("derived field `{}` has no value", f.name));
+                return None;
+            };
+            let expr = self.check_expr(&mut cx, e, Some(&f.ty));
+            let mut reads = Vec::new();
+            hir::visit_expr(&expr, &mut |_| {}, &mut |x| {
+                if let hir::ExprKind::Local(l) = &x.kind {
+                    if let Some(k) = ids.iter().position(|i| i == l) {
+                        if !reads.contains(&k) {
+                            reads.push(k);
+                        }
+                    }
+                }
+            });
+            if let Some(k) = reads.iter().find(|&&k| info.fields[k].derived) {
+                self.error(scope.module, "E1013", decl.fields[i].span, format!("derived field `{}` reads the derived field `{}`", f.name, info.fields[*k].name));
+                return None;
+            }
+            out.push(Some(DerivedField { expr, locals: Vec::new(), reads }));
+        }
+        let locals = cx.locals;
+        let out: Vec<Option<DerivedField>> = out.into_iter().map(|d| d.map(|d| DerivedField { locals: locals.clone(), ..d })).collect();
+        let rc = Rc::new(out);
+        self.bundle_derived.insert(id, Some(rc.clone()));
+        Some(rc)
     }
 
     pub fn union_info(&mut self, id: DefId) -> Option<Rc<UnionInfo>> {

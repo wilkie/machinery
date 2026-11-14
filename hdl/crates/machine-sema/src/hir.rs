@@ -813,6 +813,17 @@ pub struct ModelState {
     pub name: String,
     pub ty: Ty,
     pub init: Option<Expr>,
+    /// `derived`: `init` is the state's value always (`crate::derived`
+    /// keeps it so after every write to what it reads).
+    pub derived: bool,
+}
+
+/// A `derived mem`'s element `index` (a local of the model's initialisers)
+/// as `expr`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DerivedMem {
+    pub index: LocalId,
+    pub expr: Expr,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -824,6 +835,7 @@ pub struct ModelMem {
     /// writes are plain byte accesses of this memory, which an emulation
     /// profile (`memory: direct`) reaches without the handlers.
     pub direct: Option<MemDirect>,
+    pub derived: Option<DerivedMem>,
 }
 
 /// A memory a slave port reads and writes plainly: the byte at `addr` is

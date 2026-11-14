@@ -453,7 +453,29 @@ impl Parser {
                     None
                 };
                 self.expect_semi()?;
-                Ok(self.mk(StmtKind::State { name, ty, init }, start))
+                Ok(self.mk(StmtKind::State { name, ty, init, derived: false }, start))
+            }
+            "derived" if decl_like || self.nth_is_word(1, "mem") => {
+                self.advance();
+                if self.eat_word("mem") {
+                    let name = self.expect_ident()?;
+                    self.expect_punct(Punct::Colon)?;
+                    let ty = self.parse_type()?;
+                    self.expect_punct(Punct::LBracket)?;
+                    let index = self.expect_ident()?;
+                    self.expect_punct(Punct::RBracket)?;
+                    self.expect_punct(Punct::Eq)?;
+                    let expr = self.parse_expr()?;
+                    self.expect_semi()?;
+                    return Ok(self.mk(StmtKind::Mem { docs, name, ty, options: Vec::new(), derived: Some((index, expr)) }, start));
+                }
+                let name = self.expect_ident()?;
+                self.expect_punct(Punct::Colon)?;
+                let ty = self.parse_type()?;
+                self.expect_punct(Punct::Eq)?;
+                let init = self.parse_expr()?;
+                self.expect_semi()?;
+                Ok(self.mk(StmtKind::State { name, ty, init: Some(init), derived: true }, start))
             }
             "mem" if decl_like => {
                 self.advance();
@@ -498,6 +520,7 @@ impl Parser {
                         name,
                         ty,
                         options,
+                        derived: None,
                     },
                     start,
                 ))

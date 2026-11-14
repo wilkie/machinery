@@ -895,7 +895,10 @@ system Board286 {
     /// No A20 gate on this board: address line 20 always passes.
     wire cpu.a20_gate = true;
 
-    profile fast { default: model; }
+    /// The reference: the model as described (the processor's own bus
+    /// behaviour, devices at every access). What "exact" is measured
+    /// against (SPEC 12, "Fidelity").
+    profile reference { default: model; }
 }
 
 /// The IBM PC/AT (5170, the 8 MHz type 3 board) as it boots its own BIOS:
@@ -981,5 +984,8 @@ system At286 {
     wire cpu.a20_gate = kbc.a20;
     wire cpu.reset_pin = kbc.cpu_reset;
 
-    profile fast { default: model; }
+    /// The reference: the model as described (the processor's own bus
+    /// behaviour, devices at every access). What "exact" is measured
+    /// against (SPEC 12, "Fidelity").
+    profile reference { default: model; }
 }

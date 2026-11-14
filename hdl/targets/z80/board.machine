@@ -102,7 +102,10 @@ system BoardZ80 {
         slave ports.port @ io 0x0000..=0xFFFF;
     }
 
-    profile fast { default: model; }
+    /// The reference: the model as described (the processor's own bus
+    /// behaviour, devices at every access). What "exact" is measured
+    /// against (SPEC 12, "Fidelity").
+    profile reference { default: model; }
     profile emulate { default: model; memory: direct; }
     profile trace { default: model; memory: direct; core: trace; }
     profile jit { default: model; memory: direct; core: jit; }

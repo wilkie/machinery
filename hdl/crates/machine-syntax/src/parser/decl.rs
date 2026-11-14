@@ -1310,6 +1310,16 @@ impl Parser {
                     span: start.to(self.prev_span()),
                 })
             }
+            "observe" if self.nth_is_punct(1, Punct::LBrace) => {
+                self.advance();
+                let entries = self.parse_delimited(Punct::LBrace, Punct::RBrace, &[Punct::Semi], |p| {
+                    let name = p.expect_ident()?;
+                    p.expect_punct(Punct::Eq)?;
+                    let what = p.parse_path_dotted()?;
+                    Ok((name, what))
+                })?;
+                Ok(SystemItem::Observe { entries, span: start.to(self.prev_span()) })
+            }
             "profile" => {
                 self.advance();
                 let name = self.expect_ident()?;

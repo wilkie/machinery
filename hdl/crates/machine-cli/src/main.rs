@@ -17,6 +17,7 @@ Usage:
   machine build --system <Name> [--profile <name>] --out <dir> <file.machine>...
   machine test --isa <Name> <file.machine>...
   machine vectors --isa <Name> [--filter 00,80.] [--max-failures N] [--quiet] [--timing | --fit] <file.machine>...
+  machine conform --system <Name> --profiles a,b[,c] --harness <test.rs> --test <name> [--out <dir>] <file.machine>...
   machine dump-ast <file.machine>
 
 Commands:
@@ -32,6 +33,13 @@ Commands:
              test vectors) through the interpreter in release mode. With
              --timing, compare the isa's timing table with the cycle traces;
              with --fit, suggest timing entries from them.
+  conform    Build the system under each profile, run the harness's test on
+             each (a Rust test file that drives the machine and, with
+             CONFORM_OUT set, writes `System::observe_line` at its
+             checkpoints; its workload comes from the environment), and
+             compare the system's observables (`observe { ... }`) between
+             the first profile and each other: equal throughout, or the
+             first checkpoint where each differs. Fails if any differ.
   dump-ast   Parse one file and print its syntax tree (debug form).
 
 Options:
@@ -56,6 +64,7 @@ fn main() -> ExitCode {
         "build" => build(&args[1..], false),
         "test" => build(&args[1..], true),
         "vectors" => build(&args[1..], true),
+        "conform" => conform(&args[1..]),
         "dump-ast" => dump_ast(&args[1..]),
         "help" | "--help" | "-h" => {
             print!("{USAGE}");
@@ -371,5 +380,150 @@ fn build(args: &[String], run_tests: bool) -> ExitCode {
             eprintln!("error: cannot run cargo: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// `machine conform`: the same run under several profiles, their
+/// observables compared.
+fn conform(args: &[String]) -> ExitCode {
+    let mut system = None;
+    let mut profiles: Vec<String> = Vec::new();
+    let mut harness = None;
+    let mut test = None;
+    let mut out_dir = None;
+    let mut paths = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let v = args.get(i + 1).cloned();
+        match a {
+            "--system" => system = v,
+            "--profiles" => profiles = v.unwrap_or_default().split(',').filter(|p| !p.is_empty()).map(str::to_string).collect(),
+            "--harness" => harness = v,
+            "--test" => test = v,
+            "--out" => out_dir = v,
+            _ if a.starts_with('-') => {
+                eprintln!("error: unknown option `{a}`");
+                return ExitCode::from(2);
+            }
+            _ => {
+                paths.push(a.to_string());
+                i += 1;
+                continue;
+            }
+        }
+        i += 2;
+    }
+    let (Some(system), Some(harness), Some(test)) = (system, harness, test) else {
+        eprintln!("error: `--system`, `--harness` and `--test` are required");
+        return ExitCode::from(2);
+    };
+    if profiles.len() < 2 || paths.is_empty() {
+        eprintln!("error: two or more `--profiles` and the system's files are required");
+        return ExitCode::from(2);
+    }
+    let mut files = Vec::new();
+    for p in &paths {
+        match load(p) {
+            Some(f) => files.push(f),
+            None => return ExitCode::FAILURE,
+        }
+    }
+    let checked = check_files(files);
+    for (m, diags) in checked.diagnostics.iter().enumerate() {
+        let file = &checked.program.modules[m].file;
+        for d in diags.iter() {
+            eprintln!("{}", d.render_text(file));
+        }
+    }
+    if checked.has_errors() {
+        eprintln!("not generating: the program has errors");
+        return ExitCode::FAILURE;
+    }
+    let runtime = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("machine-runtime");
+    let runtime = runtime.canonicalize().unwrap_or(runtime);
+    let name = machine_model::crate_name(&system);
+    let root = out_dir.map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from("target").join("machine").join("conform"));
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    // Each profile's observations: (step, [(name, hash)]) a checkpoint.
+    type Log = Vec<(u64, Vec<(String, String)>)>;
+    let mut logs: Vec<Log> = Vec::new();
+    for profile in &profiles {
+        let src = match machine_model::generate_system(&checked, &system, Some(profile)) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: {profile}: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let dir = root.join(format!("{name}-{profile}"));
+        let crate_ = machine_model::package(&name, src, &runtime);
+        let written = machine_model::write_crate(&dir, &crate_)
+            .and_then(|_| std::fs::create_dir_all(dir.join("tests")))
+            .and_then(|_| std::fs::copy(&harness, dir.join("tests").join("conform.rs")).map(|_| ()));
+        if let Err(e) = written {
+            eprintln!("error: cannot write `{}`: {e}", dir.display());
+            return ExitCode::FAILURE;
+        }
+        let log = dir.join("observe.log");
+        let _ = std::fs::remove_file(&log);
+        eprintln!("conform: {profile}: building and running `{test}`");
+        // (A target directory a profile: builds are not shared.)
+        let status = std::process::Command::new(&cargo)
+            .args(["test", "--release", "--quiet", "--test", "conform", "--manifest-path"])
+            .arg(dir.join("Cargo.toml"))
+            .args(["--", "--include-ignored", "--nocapture", "--exact", &test])
+            .env("CARGO_TARGET_DIR", dir.join("target"))
+            .env("CONFORM_OUT", std::fs::canonicalize(&dir).unwrap_or(dir.clone()).join("observe.log"))
+            .stdout(std::process::Stdio::null())
+            .status();
+        if !matches!(status, Ok(s) if s.success()) {
+            eprintln!("error: {profile}: the harness failed");
+            return ExitCode::FAILURE;
+        }
+        let Ok(text) = std::fs::read_to_string(&log) else {
+            eprintln!("error: {profile}: the harness wrote no observations (does `{test}` write `observe_line` to CONFORM_OUT?)");
+            return ExitCode::FAILURE;
+        };
+        let parsed: Log = text
+            .lines()
+            .filter_map(|l| {
+                let mut w = l.split_whitespace();
+                let step = w.next()?.parse().ok()?;
+                Some((step, w.filter_map(|p| p.split_once('=')).map(|(n, h)| (n.to_string(), h.to_string())).collect()))
+            })
+            .collect();
+        if parsed.is_empty() {
+            eprintln!("error: {profile}: no checkpoints were observed");
+            return ExitCode::FAILURE;
+        }
+        logs.push(parsed);
+    }
+    // The first profile against each other.
+    let base = &logs[0];
+    let mut all_equal = true;
+    for (k, other) in logs.iter().enumerate().skip(1) {
+        println!("{} against {}: {} and {} checkpoints, the last at step {} and {}", profiles[k], profiles[0], other.len(), base.len(), other.last().unwrap().0, base.last().unwrap().0);
+        let apart = other.iter().zip(base).filter(|(a, b)| a.0 != b.0).count();
+        if other.len() != base.len() || apart != 0 {
+            println!("  the runs were not observed at the same steps ({apart} checkpoints apart): compared in order");
+            all_equal = false;
+        }
+        for (name, _) in &base[0].1 {
+            let first = base.iter().zip(other).find(|(a, b)| a.1.iter().find(|x| &x.0 == name) != b.1.iter().find(|x| &x.0 == name));
+            match first {
+                None => println!("  {name}: equal"),
+                Some((a, _)) => {
+                    let n = base.iter().zip(other).filter(|(a, b)| a.1.iter().find(|x| &x.0 == name) != b.1.iter().find(|x| &x.0 == name)).count();
+                    println!("  {name}: differs from step {} ({n} of {} checkpoints)", a.0, base.len().min(other.len()));
+                    all_equal = false;
+                }
+            }
+        }
+    }
+    if all_equal {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }

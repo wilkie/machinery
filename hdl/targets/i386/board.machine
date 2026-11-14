@@ -370,7 +370,10 @@ system Board386 {
     /// routine at F000:F065).
     wire ega.switches = 0x9;
 
-    profile fast { default: model; }
+    /// The reference: the model as described (the processor's own bus
+    /// behaviour, devices at every access). What "exact" is measured
+    /// against (SPEC 12, "Fidelity").
+    profile reference { default: model; }
     /// An emulator: the processor reaches RAM and ROM directly (time
     /// approximate: a transfer's clocks per dword touched).
     profile emulate { default: model; memory: direct; }
@@ -459,7 +462,10 @@ system Board386Vga {
     /// No A20 gate on this board: address line 20 always passes.
     wire cpu.a20_gate = true;
 
-    profile fast { default: model; }
+    /// The reference: the model as described (the processor's own bus
+    /// behaviour, devices at every access). What "exact" is measured
+    /// against (SPEC 12, "Fidelity").
+    profile reference { default: model; }
     /// An emulator: the processor reaches RAM and ROM directly (time
     /// approximate: a transfer's clocks per dword touched).
     profile emulate { default: model; memory: direct; }
@@ -569,7 +575,10 @@ system At386Vga {
     wire cpu.a20_gate = kbc.a20;
     wire cpu.reset_pin = kbc.cpu_reset;
 
-    profile fast { default: model; }
+    /// The reference: the model as described (the processor's own bus
+    /// behaviour, devices at every access). What "exact" is measured
+    /// against (SPEC 12, "Fidelity").
+    profile reference { default: model; }
     /// Direct memory bypasses the A20 gate: memory never wraps at 1 MB.
     profile emulate { default: model; memory: direct; }
     /// The emulator with the trace core: runs of decoded instructions kept
@@ -597,4 +606,16 @@ system At386Vga {
     /// show it, as DOSBox draws lines at its own events), registers still
     /// caught up.
     profile lazy { default: model; memory: direct; core: jit; sync: block; events: block; repeat: bulk; devices: lazy; }
+
+    /// What an observer sees of the machine (`machine conform` compares
+    /// profiles by these): its memory, the time, the picture, the sound.
+    observe {
+        ram = ram.cells;
+        time = now;
+        picture = vga.frame;
+        frames = vga.frames;
+        sound = sb.pcm;
+        sound_played = sb.played;
+        fm = opl.pcm;
+    }
 }

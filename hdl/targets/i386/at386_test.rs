@@ -479,11 +479,40 @@ fn play_disk() {
     let mut sbwav: Vec<i16> = Vec::new();
     let mut sb_heard = 0u32;
     if let Some(total) = std::env::var("PLAY_STEPS").ok().and_then(|v| v.parse::<u64>().ok()) {
+        // `CONFORM_OUT` (`machine conform`): the system's observables
+        // (`observe` in the board) written there every `CONFORM_EVERY`
+        // steps (10 M) and at the end, a line each.
+        let conform = std::env::var_os("CONFORM_OUT");
+        let conform_every: u64 = std::env::var("CONFORM_EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(10_000_000);
+        let mut conform_log = String::new();
+        let mut conform_next = conform_every;
+        let mut done = 0u64;
         let mut run = |sys: &mut System, n: u64| -> u64 {
             let mut made = 0;
             while made < n {
-                let chunk = (n - made).min(if wav_path.is_some() || sbwav_path.is_some() { 1_000_000 } else { u64::MAX });
-                made += sys.run_until(chunk, |_| false).unwrap();
+                let mut chunk = (n - made).min(if wav_path.is_some() || sbwav_path.is_some() { 1_000_000 } else { u64::MAX });
+                if conform.is_some() {
+                    chunk = chunk.min(conform_next.saturating_sub(done).max(1));
+                }
+                let ran = sys.run_until(chunk, |_| false).unwrap();
+                made += ran;
+                done += ran;
+                if let Some(path) = &conform {
+                    // (A step that repeats within itself, `repeat: bulk`,
+                    // may pass the checkpoint: observed where it stopped.)
+                    if done >= conform_next || ran < chunk {
+                        while conform_next <= done {
+                            conform_next += conform_every;
+                        }
+                        conform_log.push_str(&sys.observe_line(done));
+                        conform_log.push('\n');
+                        std::fs::write(path, &conform_log).unwrap();
+                    }
+                }
+                if ran < chunk {
+                    // (Halted: nothing more runs.)
+                    break;
+                }
                 if sbwav_path.is_some() {
                     sys.with_sb(|d, _| {
                         assert!(d.played - sb_heard <= 0x10000, "the DSP's ring overran");

@@ -180,3 +180,15 @@ mod tests {
         assert_eq!(m.read_cell(4), 0);
     }
 }
+
+/// An observable's hash (`System::observe`): FNV-1a over each value's low
+/// `bytes` bytes, least significant first.
+pub fn observe_hash(values: impl Iterator<Item = u128>, bytes: usize) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for v in values {
+        for b in &v.to_le_bytes()[..bytes] {
+            h = (h ^ *b as u64).wrapping_mul(0x100000001b3);
+        }
+    }
+    h
+}

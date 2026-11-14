@@ -277,6 +277,52 @@ impl Checker<'_> {
             }
         }
 
+        // Observables: the time, or an instance's state or memory.
+        let mut observes: Vec<(String, hir::Observed)> = Vec::new();
+        for item in &decl.items {
+            let SystemItem::Observe { entries, .. } = item else { continue };
+            for (name, what) in entries {
+                if observes.iter().any(|o| o.0 == name.name) {
+                    self.error(module, "E1049", name.span, format!("`{}` is observed twice", name.name));
+                    ok = false;
+                    continue;
+                }
+                let found = match what.segments.as_slice() {
+                    [t] if t.name == "now" => Some(hir::Observed::Now),
+                    [inst, member] => sys.inst_names.get(&inst.name).and_then(|&ii| {
+                        let decl = self.prog.component_decl(sys.insts[ii as usize].component);
+                        let (mut st, mut me) = (0u32, 0u32);
+                        for s in decl.model.iter().flat_map(|m| m.stmts.iter()) {
+                            match &s.kind {
+                                ast::StmtKind::State { name: n, .. } => {
+                                    if n.name == member.name {
+                                        return Some(hir::Observed::State(ii, st));
+                                    }
+                                    st += 1;
+                                }
+                                ast::StmtKind::Mem { name: n, .. } => {
+                                    if n.name == member.name {
+                                        return Some(hir::Observed::Mem(ii, me));
+                                    }
+                                    me += 1;
+                                }
+                                _ => {}
+                            }
+                        }
+                        None
+                    }),
+                    _ => None,
+                };
+                match found {
+                    Some(f) => observes.push((name.name.clone(), f)),
+                    None => {
+                        self.error(module, "E1049", what.span, format!("`{}` is not `now` or a component's state or memory", what.dotted()));
+                        ok = false;
+                    }
+                }
+            }
+        }
+
         // Wires and profiles.
         let mut wires: Vec<hir::SystemWire> = Vec::new();
         let mut profiles = Vec::new();
@@ -516,6 +562,7 @@ impl Checker<'_> {
             base_num,
             base_den,
             clocks,
+            observes,
             components: sys.insts,
             buses,
             wires,

@@ -1123,6 +1123,18 @@ pub struct SystemInfo {
     /// `wire` items: what drives each connected input port.
     pub wires: Vec<SystemWire>,
     pub profiles: Vec<Profile>,
+    /// `observe`: each observable's name and what it is.
+    pub observes: Vec<(String, Observed)>,
+}
+
+/// What an observable is: the time, or a component instance's state or
+/// memory (indices into the system's components and the component's
+/// model).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Observed {
+    Now,
+    State(u32, u32),
+    Mem(u32, u32),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

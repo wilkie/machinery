@@ -553,7 +553,7 @@ fn i286_board_system_boots() {
         target("board.machine"),
     ]);
     assert!(!checked.has_errors());
-    let src = generate_system(&checked, "Board286", Some("fast")).unwrap_or_else(|e| panic!("{e}"));
+    let src = generate_system(&checked, "Board286", Some("reference")).unwrap_or_else(|e| panic!("{e}"));
     let root = hdl_root();
     let crate_ = package(
         &crate_name("Board286"),
@@ -602,7 +602,7 @@ fn i286_at_boots_its_bios() {
         target("board.machine"),
     ]);
     assert!(!checked.has_errors());
-    let src = generate_system(&checked, "At286", Some("fast")).unwrap_or_else(|e| panic!("{e}"));
+    let src = generate_system(&checked, "At286", Some("reference")).unwrap_or_else(|e| panic!("{e}"));
     let root = hdl_root();
     let crate_ = package(&crate_name("At286"), src, &root.join("crates").join("machine-runtime"));
     let dir = root.join("target").join("gen-tests").join("at286");
@@ -643,7 +643,7 @@ fn i386_at_boots_dos() {
     assert!(!checked.has_errors());
     // The exact build, and the emulator with the trace core: the same DOS
     // boots and installs on both.
-    for (profile, dir) in [("fast", "at386vga"), ("trace", "at386vga-trace"), ("jit", "at386vga-jit"), ("approx", "at386vga-approx"), ("blocks", "at386vga-blocks"), ("quantum", "at386vga-quantum"), ("lazy", "at386vga-lazy")] {
+    for (profile, dir) in [("reference", "at386vga"), ("trace", "at386vga-trace"), ("jit", "at386vga-jit"), ("approx", "at386vga-approx"), ("blocks", "at386vga-blocks"), ("quantum", "at386vga-quantum"), ("lazy", "at386vga-lazy")] {
         let src = generate_system(&checked, "At386Vga", Some(profile)).unwrap_or_else(|e| panic!("{e}"));
         // `repeat: bulk(n)`: the memory streams run through kernels; the
         // port streams do not.
@@ -701,7 +701,7 @@ fn i386_board_system_boots() {
         read("i386", "board.machine"),
     ]);
     assert!(!checked.has_errors());
-    let src = generate_system(&checked, "Board386", Some("fast")).unwrap_or_else(|e| panic!("{e}"));
+    let src = generate_system(&checked, "Board386", Some("reference")).unwrap_or_else(|e| panic!("{e}"));
     let crate_ = package(
         &crate_name("Board386"),
         src,
@@ -755,7 +755,7 @@ fn i386_vga_board_system_boots() {
     ]);
     assert!(!checked.has_errors());
     // Both builds: the exact one, and the emulator (`memory: direct`).
-    for (profile, dir) in [("fast", "board386vga"), ("emulate", "board386vga-emulate"), ("trace", "board386vga-trace"), ("jit", "board386vga-jit")] {
+    for (profile, dir) in [("reference", "board386vga"), ("emulate", "board386vga-emulate"), ("trace", "board386vga-trace"), ("jit", "board386vga-jit")] {
         let src = generate_system(&checked, "Board386Vga", Some(profile)).unwrap_or_else(|e| panic!("{e}"));
         let crate_ = package(
             &crate_name("Board386Vga"),
@@ -809,7 +809,7 @@ fn i286_pipeline_reproduces_bus_traces() {
         target("rig.machine"),
     ]);
     assert!(!checked.has_errors());
-    let src = generate_system(&checked, "Rig286", Some("fast")).unwrap_or_else(|e| panic!("{e}"));
+    let src = generate_system(&checked, "Rig286", Some("reference")).unwrap_or_else(|e| panic!("{e}"));
     let root = hdl_root();
     let crate_ = package(
         &crate_name("Rig286"),
@@ -929,7 +929,7 @@ fn z80_board_runs_on_every_core() {
     let root = hdl_root();
     let checked = check_files(vec![target_z80("z80.machine"), target_z80("timing.machine"), target_z80("board.machine")]);
     assert!(!checked.has_errors());
-    for profile in ["fast", "emulate", "trace", "jit", "approx"] {
+    for profile in ["reference", "emulate", "trace", "jit", "approx"] {
         let src = generate_system(&checked, "BoardZ80", Some(profile)).unwrap_or_else(|e| panic!("{e}"));
         let crate_ = package(&crate_name("BoardZ80"), src, &root.join("crates").join("machine-runtime"));
         let dir = root.join("target").join("gen-tests").join(format!("boardz80-{profile}"));

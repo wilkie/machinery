@@ -2164,6 +2164,54 @@ processor, the generated `bridge` binding (a bridge is written as a
 component for now, as `targets/i286/board.machine`'s `AtBus286` is), and
 an rtl level in the profile.
 
+### 12.1 Fidelity: the reference, exactness and observables
+
+A system's profiles are a ladder of fidelity, and one of them is its
+**reference**: the model as described, with the processor's own bus
+behaviour and the devices at every access (`profile reference { default:
+model; }`). Two words say how another profile stands to it:
+
+- **exact**: equal to `reference` in everything the system observes.
+- **core-exact**: equal to the decode core under the same options. The
+  cores (`decode`, `trace`, `jit`) are core-exact with one another, so
+  `trace` and `jit` equal `emulate`. They are not exact: `memory: direct`
+  takes the processor model's buffering out of the time (on the 386 AT,
+  Lemmings and Jetpack at 240 M steps end 14 and 28 ms of emulated time
+  from `reference`, 0.02 to 0.04%, with other memory). A generated crate
+  says which it is (`system::CORE_EXACT`).
+
+Every option past those is a concession, and what it gives up is
+measured against the profile above it.
+
+```
+observe {
+    ram = ram.cells;
+    time = now;
+    picture = vga.frame;
+    sound = sb.pcm;
+}
+```
+
+`observe` in a system names what an observer sees of it: `now` (the
+time), or a component's state or memory (numbers, bools and arrays of
+them). The generated `System::observe()` hashes each on a copy of the
+system with every device caught up, leaving the machine as it was;
+`observe_line(step)` is the same as a line of text.
+
+`machine conform --system S --profiles a,b,... --harness test.rs --test
+name files...` builds the system under each profile, runs the harness's
+test on each (a Rust test that drives the machine as its host would and,
+with `CONFORM_OUT` set, writes `observe_line` at its checkpoints; the
+workload comes from its environment), and compares the first profile with
+each other: every observable equal at every checkpoint, or the first
+checkpoint where it differs and how many do. It fails when any differs.
+The checkpoints are part of the run: where a profile recognises events
+only at a run's boundaries, stopping to observe adds one.
+
+Not yet: what a profile *keeps* stated in the description (`keeps of
+<profile> { ram: equal; picture: within ... }`), so that a difference
+within its contract passes and one outside it fails.
+
 ## 13. Verification
 
 Built into the language and the compiler:

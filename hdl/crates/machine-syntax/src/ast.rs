@@ -1231,6 +1231,13 @@ pub enum SystemItem {
         span: Span,
     },
     Profile(ProfileDecl),
+    /// `observe { ram = ram.cells; time = now; }`: what of the system an
+    /// observer sees (SPEC 12, "Fidelity"): `now`, or an instance's state
+    /// or memory.
+    Observe {
+        entries: Vec<(Ident, Path)>,
+        span: Span,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]

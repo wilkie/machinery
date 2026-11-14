@@ -664,7 +664,7 @@ impl<'a> Gen<'a> {
         let mut o = String::new();
         let _ = write!(
             o,
-            "\n/// The system `{}`.\npub mod system {{\n    use super::*;\n\n    /// `e / p` for times: in 64 bits when both fit (an elapsed time is\n    /// short), else in 128.\n    #[inline(always)]\n    pub fn div_time(e: clock::Time, p: clock::Time) -> clock::Time {{\n        if (e | p) >> 64 == 0 {{ (e as u64 / p as u64) as clock::Time }} else {{ e / p }}\n    }}\n\n    /// The time unit is `BASE_NUM / BASE_DEN` seconds.\n    pub const BASE_NUM: u128 = {};\n    pub const BASE_DEN: u128 = {};\n    /// The profile this crate was built with, its core, and whether the\n    /// processor reaches memory directly (`memory: direct`: approximate\n    /// time).\n    pub const PROFILE: &str = {:?};\n    pub const CORE: &str = {:?};\n    pub const DIRECT_MEMORY: bool = {};\n    /// No concession: time and device order as the decode core keeps them\n    /// (any concession: `sync: run`, `sync: quantum`, `events: block`,\n    /// `timing: approximate`, `devices: lazy`, makes it false).\n    pub const EXACT: bool = {};\n    /// Clock periods in time units.\n    pub mod clock {{\n        /// A time: a count of the system's time unit. 128 bits, so that time\n        /// stays exact over any run however fine the unit the clocks need.\n        pub type Time = u128;\n",
+            "\n/// The system `{}`.\npub mod system {{\n    use super::*;\n\n    /// `e / p` for times: in 64 bits when both fit (an elapsed time is\n    /// short), else in 128.\n    #[inline(always)]\n    pub fn div_time(e: clock::Time, p: clock::Time) -> clock::Time {{\n        if (e | p) >> 64 == 0 {{ (e as u64 / p as u64) as clock::Time }} else {{ e / p }}\n    }}\n\n    /// The time unit is `BASE_NUM / BASE_DEN` seconds.\n    pub const BASE_NUM: u128 = {};\n    pub const BASE_DEN: u128 = {};\n    /// The profile this crate was built with, its core, and whether the\n    /// processor reaches memory directly (`memory: direct`: approximate\n    /// time).\n    pub const PROFILE: &str = {:?};\n    pub const CORE: &str = {:?};\n    pub const DIRECT_MEMORY: bool = {};\n    /// Core-exact (SPEC 12, \"Fidelity\"): no concession beyond the\n    /// profile's memory, so time and device order as the decode core keeps\n    /// them (any of `sync: run`, `sync: quantum`, `events: block`,\n    /// `timing: approximate`, `devices: lazy` makes it false). With\n    /// `memory: direct` that is `emulate`'s behaviour, not `reference`'s.\n    pub const CORE_EXACT: bool = {};\n    /// Clock periods in time units.\n    pub mod clock {{\n        /// A time: a count of the system's time unit. 128 bits, so that time\n        /// stays exact over any run however fine the unit the clocks need.\n        pub type Time = u128;\n",
             sys.name,
             sys.base_num,
             sys.base_den,
@@ -2250,6 +2250,34 @@ impl<'a> Gen<'a> {
                 .collect();
             (before, after)
         };
+        // `observe`: each observable hashed, on a copy with every device
+        // caught up (the machine itself is not touched).
+        let mut observe = String::new();
+        let mut observe_names = String::new();
+        for (name, what) in &sys.observes {
+            let _ = write!(observe_names, "{name:?}, ");
+            let bytes = |t: &Ty| -> R<usize> {
+                let (n, _, _) = self.int_shape(t).ok_or_else(|| GenError::new(format!("observable `{name}`: not a number, a bool or an array of them")))?;
+                Ok((native(n, false).0 as usize).div_ceil(8))
+            };
+            let hash = match what {
+                hir::Observed::Now => "rt::observe_hash([now].into_iter(), 16)".to_string(),
+                hir::Observed::Mem(ii, m) => {
+                    let i = &insts[*ii as usize];
+                    let mm = &i.model.mems[*m as usize];
+                    format!("rt::observe_hash(b.{}.{}.iter().map(|v| *v as u128), {})", ident(&i.name), ident(&mm.name), bytes(&mm.elem)?)
+                }
+                hir::Observed::State(ii, s) => {
+                    let i = &insts[*ii as usize];
+                    let st = &i.model.states[*s as usize];
+                    match &st.ty {
+                        Ty::Array(e, _) => format!("rt::observe_hash(b.{}.{}.iter().map(|v| *v as u128), {})", ident(&i.name), ident(&st.name), bytes(e)?),
+                        t => format!("rt::observe_hash([b.{}.{} as u128].into_iter(), {})", ident(&i.name), ident(&st.name), bytes(t)?),
+                    }
+                }
+            };
+            let _ = writeln!(observe, "                ({name:?}, {hash}),");
+        }
         // Host entry points: a model's fns with a live context.
         let mut with = String::new();
         for (ii, i) in insts.iter().enumerate() {
@@ -2426,6 +2454,28 @@ impl<'a> Gen<'a> {
         /// have run; returns how many ran.
         pub fn run_until(&mut self, max: u64, mut stop: impl FnMut(&mut System) -> bool) -> Result<u64, Fault> {{
 {run_loop}        }}
+        /// The system's observables (`observe`), by name.
+        pub const OBSERVABLES: &'static [&'static str] = &[{observe_names}];
+        /// Each observable's hash now (`rt::observe_hash`), taken from a
+        /// copy with every device caught up: the machine is left as it was.
+        pub fn observe(&self) -> Vec<(&'static str, u64)> {{
+            let now = self.now() as u128;
+            let mut c = self.clone();
+            c.catch_up_all();
+            let b = &c.{cpu_name}.bus;
+            let _ = (&b, now);
+            vec![
+{observe}            ]
+        }}
+        /// `observe` as a line: `<step> <name>=<hash> ...` (what `machine
+        /// conform` compares).
+        pub fn observe_line(&self, step: u64) -> String {{
+            let mut s = format!("{{step}}");
+            for (n, h) in self.observe() {{
+                s.push_str(&format!(" {{n}}={{h:016x}}"));
+            }}
+            s
+        }}
 {with}        /// Catch every device up to the present, scheduled or not (before
         /// the host reads a device's state directly), and deliver edges.
         pub fn catch_up_all(&mut self) {{

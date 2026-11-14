@@ -1590,6 +1590,23 @@ fn transaction_base_cycles_count_the_initiator_cycles() {
     assert_eq!(bus.transactions[1].base_cycles, None);
 }
 
+/// `observe` (SPEC 12.1): the time, or a component's state or memory.
+#[test]
+fn a_system_names_what_is_observed() {
+    let base = "clock a: 4 MHz; component h: Host; component d: Dev @ a;
+        bus x: B @ a { master h.io; slave d.io @ mem 0x00..=0x0F; }
+        profile reference { default: model; }";
+    let c = check_src(&system(&format!("{base} observe {{ time = now; count = d.n; }}")));
+    assert_clean(&c);
+    let o = &c.hir.systems[0].observes;
+    assert_eq!(o.len(), 2);
+    assert_eq!(o[0], ("time".to_string(), machine_sema::hir::Observed::Now));
+    assert_eq!(o[1], ("count".to_string(), machine_sema::hir::Observed::State(1, 0)));
+    // Not a component's state, or named twice.
+    assert_codes(&system(&format!("{base} observe {{ x = d.nothing; }}")), &["E1049"]);
+    assert_codes(&system(&format!("{base} observe {{ t = now; t = now; }}")), &["E1049"]);
+}
+
 #[test]
 fn systems_check() {
     let good = "clock a: 4 MHz; clock b = a / 4; component h: Host; component d: Dev @ b;

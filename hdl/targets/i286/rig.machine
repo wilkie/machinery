@@ -47,5 +47,8 @@ system Rig286 {
     /// No A20 gate: the vectors address all 16 MB.
     wire cpu.a20_gate = true;
 
-    profile fast { default: model; }
+    /// The reference: the model as described (the processor's own bus
+    /// behaviour, devices at every access). What "exact" is measured
+    /// against (SPEC 12, "Fidelity").
+    profile reference { default: model; }
 }

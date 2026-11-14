@@ -156,6 +156,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-13 | generator | the bus's way through each model always inlined: transaction and space handlers, fns that start transactions and what they call (`#[inline(always)]`, was a hint the compiler declined) | undrawn (`lazy`): Lemmings 0.402 → 0.362 G, Jetpack 0.692 → 0.673 G, One Must Fall 0.581 → 0.579 G; a VGA byte read 258 → 177, write 320 → 248 host instructions; `jit` exact | kept | b325578 |
 | 2026-11-13 | generator, VGA | the board's far access inlined into the JIT's shims (their constant width drops the other widths' paths); the VGA's bit spread a 256-entry table made at reset | undrawn (`lazy`): Lemmings 0.362 → 0.352 G, Jetpack 0.673 → 0.668 G, One Must Fall 0.579 G; 60 shots the same; `jit` exact | kept | 223c615 |
 | 2026-11-13 | VGA | Input Status 1 first in `read_io`, and kept with the beam range it holds over (a line's start to its display end, or from there to its end), forgotten when the CRTC's timing or the character clock changes | undrawn (`lazy`): Lemmings 0.352 → 0.348 G, Jetpack 0.668 → 0.664 G; a 3DA poll 377 → 241 host instructions (the catch-up most of it); `jit` exact | kept | f8d156b |
+| 2026-11-13 | language | `derived` state, memories and bundle fields (SPEC 8.3c): the VGA's and the segment cache's emulator state declared as following from the hardware's, kept by the compiler (no hand-written updates) | no change: Lemmings 0.348 G, Jetpack 0.661 G, One Must Fall 0.579 G; `jit` exact; 60 shots, the real-mode vectors (correctness and timing) the same | kept | 2b119f7 |
 
 ## Entries
 
@@ -1023,6 +1024,34 @@ bus cycles, the devices caught up to it) and the hops between runs.
   but read the status until it changes could be run to the change in
   one step (the status is a function of time, its range known), as an
   idle loop.
+
+### 2026-11-13: derived state
+
+- Why: the day's speed work put emulator state in the hardware's
+  description, kept by hand beside what it follows from: the VGA's
+  expanded registers (`xmap`, `xsr`, `xesr`, `xbit`), display copies
+  (`dseq1`, `dseq3`, `dgc`), CRTC timing `t`, palette words `pal`, chunky
+  copy and spread table; the segment cache's `lo`, `hi`, `rd`, `wr`. A
+  description another backend derives from (RTL) should hold the
+  hardware's state alone.
+- Change: the language's `derived` (SPEC 8.3c). `derived name: T =
+  expr;` and `derived mem name: [T; N] [i] = expr;` in a model (a
+  rewrite of the checked model, `machine_sema::derived`: after every
+  write to what they read, worked out again, a memory's element at the
+  written index, `a * i + b` reads inverted; made at construction);
+  `derived` bundle fields (worked out in every literal; one whose fields
+  they read are the same fields of one value takes that value's, as the
+  real-mode segment load). The VGA and `Segment` declare theirs;
+  `make_segment` and the hand-written updates are gone. Left by hand:
+  the VGA's status memo (`st_lo`, `st_hi`, `st_val`), which needs the
+  beam range it holds over (an overlay's work).
+- Measured: Lemmings 0.348 G, Jetpack 0.661 G, One Must Fall 0.579 G
+  (unchanged within 0.5%).
+- Exactness: `jit` unchanged; the 60 shots the same; the real-mode 386
+  vectors as before the day (1,757,673 passed, 29 failed, 997
+  undefined-flag leaks; timing 44.2% exact, 77.0% within 1), and the
+  `trace` profile's end states as before the day; the full round passes.
+- Outcome: kept.
 
 ## Open leads
 

@@ -346,6 +346,39 @@ impl<'a> Gen<'a> {
             );
         }
 
+        // The bus's way through a model: the fns that start transactions,
+        // those a handler that starts them calls, and what they call in
+        // turn. Always inlined (with the transaction and space handlers),
+        // so a flattened access is one function the compiler folds: called
+        // apart, each layer's lanes, checks and time were made at run time.
+        let calls_of = |b: &hir::Block| -> Vec<u32> {
+            let mut v = Vec::new();
+            hir::visit_block(b, &mut |_| {}, &mut |x| {
+                if let hir::ExprKind::ModelFnCall(i, _) = &x.kind {
+                    v.push(*i);
+                }
+            });
+            v
+        };
+        let mut bus_fns: Vec<u32> = model.fns.iter().enumerate().filter(|(_, f)| f.starts_transaction).map(|(i, _)| i as u32).collect();
+        for h in &model.handlers {
+            if matches!(h.kind, HandlerKind::Transaction { .. } | HandlerKind::SpaceRead { .. } | HandlerKind::SpaceWrite { .. }) {
+                let mut e = Effects::default();
+                self.effects(model, &h.body, None, &mut e, &mut Vec::new());
+                if e.bus {
+                    bus_fns.extend(calls_of(&h.body));
+                }
+            }
+        }
+        let mut k = 0;
+        while k < bus_fns.len() {
+            for c in calls_of(&model.fns[bus_fns[k] as usize].body) {
+                if !bus_fns.contains(&c) {
+                    bus_fns.push(c);
+                }
+            }
+            k += 1;
+        }
         for (fi, f) in model.fns.iter().enumerate() {
             let is_memo = memo.is_some_and(|m| m.fns.contains(&(fi as u32)));
             let rec_copy = memo.is_some_and(|m| m.reach.contains(&(fi as u32)));
@@ -377,9 +410,8 @@ impl<'a> Gen<'a> {
                     st,
                     "    /// `fn {}` of the model.\n{}    pub fn fn_{fname}<P: {name}Ports>(&mut self, ctx: &mut P{ps}){ret} {{\n{body}{tail}    }}\n",
                     f.name,
-                    // (One that starts transactions: inlined into its
-                    // callers, so a flattened access is one function.)
-                    if f.starts_transaction { "    #[inline]\n" } else { "" }
+                    // (On the bus's way through: above.)
+                    if bus_fns.contains(&(fi as u32)) { "    #[inline(always)]\n" } else { "" }
                 );
             }
             if rec_copy {
@@ -461,14 +493,9 @@ impl<'a> Gen<'a> {
                 ref t if opt => (format!(" -> Option<{}>", self.rty(t)?), "        #[allow(unreachable_code)]\n        { unreachable!(\"handler fell off its end\") }\n"),
                 ref t => (format!(" -> {}", self.rty(t)?), "        #[allow(unreachable_code)]\n        { unreachable!(\"handler fell off its end\") }\n"),
             };
-            // (A transaction's or a space access's handler that starts
-            // transactions itself, a bridge's: inlined, as above.)
-            let starts = matches!(h.kind, HandlerKind::Transaction { .. } | HandlerKind::SpaceRead { .. } | HandlerKind::SpaceWrite { .. }) && {
-                let mut e = Effects::default();
-                self.effects(model, &h.body, None, &mut e, &mut Vec::new());
-                e.bus
-            };
-            let inl = if starts { "    #[inline]\n" } else { "" };
+            // (A transaction's or a space access's handler: inlined, as
+            // above; a device's ends the way.)
+            let inl = if matches!(h.kind, HandlerKind::Transaction { .. } | HandlerKind::SpaceRead { .. } | HandlerKind::SpaceWrite { .. }) { "    #[inline(always)]\n" } else { "" };
             let _ = write!(
                 st,
                 "{inl}    pub fn {mname}<P: {name}Ports>(&mut self, ctx: &mut P{ps}){ret} {{\n{body}{tail}    }}\n"

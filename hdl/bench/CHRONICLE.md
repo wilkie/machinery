@@ -153,6 +153,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-13 | 386 model | segment checks worked out at load: the descriptor cache carries its protected-mode check (`lo`, `hi`, `rd`, `wr`, by `make_segment`); an access tests the mode, one permission and two bounds; a real-mode load copies the check | undrawn (`lazy`): One Must Fall 0.625 → 0.593 G, Lemmings 0.413 → 0.416 G, Jetpack 0.697 → 0.697 G; `jit` exact | kept | 5438126 |
 | 2026-11-13 | JIT | direct ranges: one compare a range (`a - lo` unsigned), no mirror check where the ranges lie in one period of the mask | undrawn (`lazy`): One Must Fall 0.593 → 0.581 G, Jetpack 0.697 → 0.692 G, Lemmings 0.416 G; chk 30.3 → 30.0 a guest instruction (both changes); `jit` exact | kept | cf074a3 |
 | 2026-11-13 | VGA | the planes a word an offset (plane p in byte p), the latch a word; a write's mode, function and masks on the word (the registers kept expanded), the chunky copy made from it | undrawn (`lazy`): Lemmings 0.416 → 0.402 G; Jetpack, One Must Fall 0; the VGA's own byte read 89, write 157 host instructions before; 60 shots the same; `jit` exact | kept | 06d5722 |
+| 2026-11-13 | generator | the bus's way through each model always inlined: transaction and space handlers, fns that start transactions and what they call (`#[inline(always)]`, was a hint the compiler declined) | undrawn (`lazy`): Lemmings 0.402 → 0.362 G, Jetpack 0.692 → 0.673 G, One Must Fall 0.581 → 0.579 G; a VGA byte read 258 → 177, write 320 → 248 host instructions; `jit` exact | kept | b325578 |
 
 ## Entries
 
@@ -946,6 +947,35 @@ bus cycles, the devices caught up to it) and the hops between runs.
   full round passes (the tests that read `planes` read its bytes).
 - Outcome: kept. The layers above the VGA remain, about 170 host
   instructions an access.
+
+### 2026-11-13: the bus's way through the models inlined
+
+- Where: above the VGA's own read and write (89 / 157 then), the layers
+  of a VGA byte access cost about 170 host instructions: the board's far
+  access, the processor model's bus cycle, the AT bus's lanes and pair.
+  The generator marked the fns that start transactions `#[inline]`, so
+  that a flattened access would be one function; the compiler declined
+  for the larger ones (the AT bus's `read_pair`, called twice), and each
+  layer's lanes, checks and time were made at run time apart.
+- Change (`gen/system.rs`): `#[inline(always)]` for every transaction and
+  space handler, every model fn that starts transactions, and the fns a
+  handler that starts them or such a fn calls, transitively (the A20
+  gate, wait states, the bus width, the prefetch check). The VGA's own
+  `read_byte` and `write_byte` stay calls.
+- Measured: by hand on 18 fns first (the same numbers), then by the rule.
+  The layers, each with those below it, host instructions a call (read /
+  write): the board 258 → 177 / 320 → 248, the processor 228 → 109 / 276
+  → 170, the AT bus 171 → 102 / 171 → 165, the VGA itself 75 / 144 (the
+  planes as words). The chain's time folds to one constant addition, the
+  A20 gate to an AND. Games (`lazy`, undrawn): Lemmings 0.402 → 0.362 G,
+  Jetpack 0.692 → 0.673 G, One Must Fall 0.581 → 0.579 G. The crate
+  builds in 261 s.
+- Exactness: `jit` unchanged (Lemmings ram 465c43d9a544405b, Jetpack
+  65b84fec71367577); the full round passes.
+- Outcome: kept. Left: the board's dispatch (the width, a range test for
+  each of its variants with the DMA deadlines, the lanes), about 70; the
+  VGA's own work, a write's four bit spreads for the chunky copy among
+  it.
 
 ## Open leads
 

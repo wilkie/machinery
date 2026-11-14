@@ -12,6 +12,21 @@ unit VgaFontBase(n: u8) -> u32 {
     return if n < 4 { (n as u32) * 0x4000 } else { ((n - 4) as u32) * 0x4000 + 0x2000 };
 }
 
+/// A 4-bit plane mask as a word of the four planes: plane p's byte all
+/// ones where bit p is set.
+unit VgaPlanes(n: u4) -> u32 {
+    let x = n as u32;
+    return ((x & 1) * 0xFF) | ((x & 2) * 0x7F80) | ((x & 4) * 0x3FC000) | ((x & 8) * 0x1FE00000);
+}
+
+/// A byte's bits spread four apart (bit i to bit 4i).
+unit VgaSpread(v: u8) -> u32 {
+    let mut x = v as u32;
+    x = (x | (x << 12)) & 0x000F000F;
+    x = (x | (x << 6)) & 0x03030303;
+    return (x | (x << 3)) & 0x11111111;
+}
+
 /// The IBM VGA with 256 KB: four 64 KB bit planes behind the sequencer,
 /// the graphics controller and the attribute controller, a CRTC, and the
 /// DAC, at the ISA bus's window A0000-BFFFF and ports 3B0-3DF; its BIOS
@@ -61,7 +76,8 @@ component Vga {
         bus port: IsaBus::Slave;
     }
     model {
-        mem planes: [u8; 0x40000];
+        /// The four planes, a word an offset: plane p in byte p.
+        mem planes: [u32; 0x10000];
         /// The planes as dots, kept as they are written: at each offset, its
         /// eight dots' 4-bit colours (dot d, from the left, in bits 4(7-d) to
         /// 4(7-d)+3; plane p's bit in each nibble's bit p), what the 16-colour
@@ -93,7 +109,15 @@ component Vga {
         /// the clocks, the sequencer) forgets them.
         state adv_end: u32 = 0;
         state adv_total: u32 = 0;
-        state latch: [u8; 4];
+        state latch: u32 = 0;
+        /// What a write needs of the sequencer and graphics controller, as
+        /// words of the four planes (`VgaPlanes`), kept as they are
+        /// written: the map mask, set/reset, enable set/reset; the bit
+        /// mask in every byte.
+        state xmap: u32 = 0;
+        state xsr: u32 = 0;
+        state xesr: u32 = 0;
+        state xbit: u32 = 0;
 
         state misc: u8 = 0;
         state feature: u8 = 0;
@@ -128,17 +152,12 @@ component Vga {
 
         // -- the processor's side --------------------------------------------------
 
-        fn plane(p: u2, off: u32) -> u8 { return planes[((p as u32) << 16) | (off & 0xFFFF)]; }
-        fn set_plane(p: u2, off: u32, v: u8) {
-            planes[((p as u32) << 16) | (off & 0xFFFF)] = v;
-            // The byte's bits spread four apart (bit i to bit 4i), at the
-            // plane's bit of each nibble.
-            let mut x = v as u32;
-            x = (x | (x << 12)) & 0x000F000F;
-            x = (x | (x << 6)) & 0x03030303;
-            x = (x | (x << 3)) & 0x11111111;
-            let o = off & 0xFFFF;
-            chunky[o] = (chunky[o] & ~(0x11111111_u32 << (p as u32))) | (x << (p as u32));
+        fn plane(p: u2, off: u32) -> u8 { return (planes[off & 0xFFFF] >> ((p as u32) * 8)) as u8; }
+        /// The four planes at `off` written: the chunky copy with them (each
+        /// plane's bits spread, at its bit of each nibble).
+        fn set_planes(off: u32, v: u32) {
+            planes[off] = v;
+            chunky[off] = VgaSpread(v as u8) | (VgaSpread((v >> 8) as u8) << 1) | (VgaSpread((v >> 16) as u8) << 2) | (VgaSpread((v >> 24) as u8) << 3);
         }
         fn chunk(off: u32) -> u32 { return chunky[off & 0xFFFF]; }
 
@@ -159,60 +178,57 @@ component Vga {
             let w = window(addr);
             if w > 0xFFFF || misc[1] == 0 { return 0xFF; }
             let off = if chain4() { w & 0xFFFC } else if odd_even() { w & 0xFFFE } else { w };
-            for p in 0..4 { latch[p] = plane(p as u2, off); }
+            latch = planes[off];
             if gc[5][3] == 1 {
-                let mut r: u8 = 0xFF;
-                for p in 0..4 {
-                    if gc[7][p] == 1 {
-                        let want: u8 = if gc[2][p] == 1 { 0xFF } else { 0 };
-                        r = r & ~(latch[p] ^ want);
-                    }
-                }
-                return r;
+                // Colour compare: a bit set where every plane cared about
+                // holds the colour's bit (planes not cared about all ones).
+                let x = ~(latch ^ VgaPlanes((gc[2] & 15) as u4)) | ~VgaPlanes((gc[7] & 15) as u4);
+                let y = x & (x >> 16);
+                return (y & (y >> 8)) as u8;
             }
             let p = if chain4() { (w & 3) as u8 }
                 else if odd_even() && gc[5][4] == 1 { (gc[4] & 2) | (w as u8 & 1) }
                 else { gc[4] & 3 };
-            return latch[p];
+            return (latch >> ((p as u32) * 8)) as u8;
         }
 
         fn write_byte(addr: u24, data: u8) {
             let w = window(addr);
             if w > 0xFFFF || misc[1] == 0 { return; }
-            let mut mask = seq[2] & 15;
+            // The planes written, as a word.
+            let mut mask = xmap;
             let mut off = w;
             if chain4() {
-                mask = mask & (1 << (w & 3));
+                mask = mask & (0xFF_u32 << ((w & 3) * 8));
                 off = w & 0xFFFC;
             } else if odd_even() {
-                mask = mask & (if w[0] == 1 { 0x0A } else { 0x05 });
+                mask = mask & (if w[0] == 1 { 0xFF00FF00_u32 } else { 0x00FF00FF_u32 });
                 off = w & 0xFFFE;
             }
+            if mask == 0 { return; }
             let rot = gc[3] & 7;
             let rotated = if rot == 0 { data } else { (data >> rot) | (data << (8 - rot)) };
             let mode = gc[5] & 3;
             let func = (gc[3] >> 3) & 3;
-            let bitmask = if mode == 3 { rotated & gc[8] } else { gc[8] };
-            for p in 0..4 {
-                if mask[p] == 1 {
-                    let mut v: u8 = if mode == 1 {
-                        latch[p]
-                    } else if mode == 2 {
-                        if data[p] == 1 { 0xFF } else { 0 }
-                    } else if mode == 3 || gc[1][p] == 1 {
-                        if gc[0][p] == 1 { 0xFF } else { 0 }
-                    } else {
-                        rotated
-                    };
-                    if mode != 1 {
-                        if func == 1 { v = v & latch[p]; }
-                        if func == 2 { v = v | latch[p]; }
-                        if func == 3 { v = v ^ latch[p]; }
-                        v = (v & bitmask) | (latch[p] & ~bitmask);
-                    }
-                    set_plane(p as u2, off, v);
-                }
+            // Each plane's byte: the latch (mode 1), the data's bit (2),
+            // set/reset (3, or where enabled in 0), else the rotated data.
+            let mut v: u32 = if mode == 1 {
+                latch
+            } else if mode == 2 {
+                VgaPlanes((data & 15) as u4)
+            } else if mode == 3 {
+                xsr
+            } else {
+                (((rotated as u32) * 0x01010101) & ~xesr) | (xsr & xesr)
+            };
+            if mode != 1 {
+                if func == 1 { v = v & latch; }
+                if func == 2 { v = v | latch; }
+                if func == 3 { v = v ^ latch; }
+                let bitmask: u32 = if mode == 3 { ((rotated & gc[8]) as u32) * 0x01010101 } else { xbit };
+                v = (v & bitmask) | (latch & ~bitmask);
             }
+            set_planes(off, (planes[off] & ~mask) | (v & mask));
         }
 
         // -- the display -----------------------------------------------------------------
@@ -569,6 +585,7 @@ component Vga {
                 seq_index = d & 7;
             } else if r == 0x3C5 {
                 if seq_index < 5 { seq[seq_index] = d; }
+                xmap = VgaPlanes((seq[2] & 15) as u4);
                 dseq1 = seq[1];
                 dseq3 = seq[3];
             } else if r == 0x3C6 {
@@ -591,6 +608,9 @@ component Vga {
                 gc_index = d & 15;
             } else if r == 0x3CF {
                 if gc_index < 9 { gc[gc_index] = d; }
+                xsr = VgaPlanes((gc[0] & 15) as u4);
+                xesr = VgaPlanes((gc[1] & 15) as u4);
+                xbit = (gc[8] as u32) * 0x01010101;
                 dgc = (gc[5] & 0x60) | (gc[6] & 0x02);
             } else if r == 0x3D4 || r == 0x3B4 {
                 crtc_index = d & 31;

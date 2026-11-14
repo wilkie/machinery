@@ -116,7 +116,7 @@ fn screen(sys: &mut System) -> Vec<String> {
     (0..25)
         .map(|r| {
             (0..80)
-                .map(|c| match p[(r * 80 + c) * 2] {
+                .map(|c| match p[(r * 80 + c) * 2] as u8 {
                     0 => ' ',
                     b if (0x20..0x7F).contains(&b) => b as char,
                     _ => '.',

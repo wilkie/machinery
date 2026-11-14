@@ -139,10 +139,12 @@ fn vga_bios_sets_text_mode() {
     assert_eq!((b.vga.frame_width, b.vga.frame_height), (720, 400));
     let font16 = font("vga_8x16.bin");
     for c in [b'H', b'i'] {
-        let at = 0x20000 + c as usize * 32;
-        assert_eq!(&b.vga.planes[at..at + 16], &font16[c as usize * 16..c as usize * 16 + 16]);
+        // (Plane 2, a word's byte 2.)
+        let at = c as usize * 32;
+        let glyph: Vec<u8> = b.vga.planes[at..at + 16].iter().map(|w| (w >> 16) as u8).collect();
+        assert_eq!(&glyph[..], &font16[c as usize * 16..c as usize * 16 + 16]);
     }
-    assert_eq!((b.vga.planes[0], b.vga.planes[2]), (b'H', b'i'));
+    assert_eq!((b.vga.planes[0] as u8, b.vga.planes[2] as u8), (b'H', b'i'));
     // Light grey on black, nine dots a character (the ninth blank for a
     // letter).
     let grey = [0x2A, 0x2A, 0x2A];
@@ -177,7 +179,7 @@ fn vga_bios_mode_13h() {
     assert_eq!(b.ram.cells[0x500], 0x80, "read back");
     assert_eq!((b.vga.frame_width, b.vga.frame_height), (640, 400));
     // Chain-4: byte 319 of the window is plane 3's byte at 316.
-    assert_eq!(b.vga.planes[0x30000 + 316], 0x80);
+    assert_eq!((b.vga.planes[316] >> 24) as u8, 0x80);
     let magenta = [0x3F, 0x00, 0x20];
     for (x, y) in [(5, 3), (319, 0)] {
         for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
@@ -279,8 +281,9 @@ fn vga_chain4_and_write_mode_3() {
     for (i, b) in [0x11u8, 0x22, 0x33, 0x44, 0x55].iter().enumerate() {
         v.on_port_write(&mut Quiet, 0, 0xA0000 + i as u32, 0, *b as u16);
     }
-    assert_eq!((v.planes[0], v.planes[0x10000], v.planes[0x20000], v.planes[0x30000]), (0x11, 0x22, 0x33, 0x44));
-    assert_eq!(v.planes[4], 0x55, "byte 4: plane 0 at 4");
+    // (The planes a word an offset: plane p in byte p.)
+    assert_eq!(v.planes[0], 0x44332211);
+    assert_eq!(v.planes[4] as u8, 0x55, "byte 4: plane 0 at 4");
     // Unchained, write mode 3: Set/Reset colour 5, rotated byte F0 ANDed
     // with the bit mask 3C.
     out(&mut v, 0x3C4, 0x04);
@@ -293,7 +296,7 @@ fn vga_chain4_and_write_mode_3() {
     out(&mut v, 0x3CF, 0x3C);
     let _ = v.on_port_read(&mut Quiet, 0, 0xA0100, 0); // latches: zero
     v.on_port_write(&mut Quiet, 0, 0xA0100, 0, 0xF0);
-    let p = |n: u32| v.planes[(n * 0x10000 + 0x100) as usize];
+    let p = |n: u32| (v.planes[0x100] >> (n * 8)) as u8;
     assert_eq!((p(0), p(1), p(2), p(3)), (0x30, 0x00, 0x30, 0x00));
 }
 
@@ -424,14 +427,17 @@ fn bench_vga_modes() {
         let Some(mut sys) = run_vga_bios(&int10(mode, 0, 0, 0)) else { return skip() };
         let mut v = sys.board().vga.clone();
         let mut x: u32 = 12345;
-        for b in v.planes.iter_mut() {
-            x = x.wrapping_mul(1103515245).wrapping_add(12345);
-            *b = (x >> 16) as u8;
+        // (Plane by plane, as when each was 64 KB of bytes.)
+        for p in 0..4 {
+            for w in v.planes.iter_mut() {
+                x = x.wrapping_mul(1103515245).wrapping_add(12345);
+                *w = (*w & !(0xFF << (8 * p))) | (((x >> 16) & 0xFF) << (8 * p));
+            }
         }
         if name.contains("blinking") {
             // Attributes (plane 1) without the blink bit.
-            for b in &mut v.planes[0x10000..0x20000] {
-                *b &= 0x7F;
+            for w in v.planes.iter_mut() {
+                *w &= !0x8000;
             }
         }
         // Written directly, not through the card: its memo is forgotten.

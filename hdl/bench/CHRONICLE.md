@@ -158,6 +158,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-13 | VGA | Input Status 1 first in `read_io`, and kept with the beam range it holds over (a line's start to its display end, or from there to its end), forgotten when the CRTC's timing or the character clock changes | undrawn (`lazy`): Lemmings 0.352 → 0.348 G, Jetpack 0.668 → 0.664 G; a 3DA poll 377 → 241 host instructions (the catch-up most of it); `jit` exact | kept | f8d156b |
 | 2026-11-13 | language | `derived` state, memories and bundle fields (SPEC 8.3c): the VGA's and the segment cache's emulator state declared as following from the hardware's, kept by the compiler (no hand-written updates) | no change: Lemmings 0.348 G, Jetpack 0.661 G, One Must Fall 0.579 G; `jit` exact; 60 shots, the real-mode vectors (correctness and timing) the same | kept | 2b119f7 |
 | 2026-11-14 | conformance | what the concession profiles keep, measured: `observe` (pictures a frame, sample streams), `keeps of` contracts and `machine conform` (SPEC 12.1) | `jit` = `emulate` on every frame, sample and byte in three games; `blocks` against `jit`: Lemmings the same pictures a frame apart (13 lines at most), One Must Fall and Jetpack play another game; `lazy` against `blocks`: the same run, 0 to 3.5% of frames over 24 lines apart | kept | c669b51 |
+| 2026-11-14 | conformance | a concession in itself: saved states (any profile's build loads one), every profile run from each for a stretch, contracts with a `local` part (SPEC 12.2); and whether the long-run divergence is the profile's or the program's | from 37 states of three games, 2 M steps each: `jit` = `emulate`; `blocks` draws and plays as `jit` but for 3 Lemmings frames a line off; `lazy` at most 46 lines of a frame off. One Must Fall under exact `jit` with its key a frame later diverges further than `blocks` does | kept | 1626436 |
 
 ## Entries
 
@@ -1088,6 +1089,50 @@ bus cycles, the devices caught up to it) and the hops between runs.
   sensitivity takes over; what it does in itself needs both profiles
   started from one saved state for a few frames.
 - Outcome: kept (the tool and the contracts as measured).
+
+### 2026-11-14: a concession in itself, from saved states
+
+- Why: over long runs `blocks` showed other pictures and samples than
+  `jit` in two games of three. Whether that is `blocks` or the games
+  could not be told from runs started at power-on.
+- Change: `System::save_state` / `load_state` (SPEC 12.2: what the
+  description declares, in named sections; any profile's build of the
+  system loads it; what a build keeps beside the state is forgotten or
+  worked out again). `machine conform --record-states` and
+  `--from-states`: every profile run from each saved state for the
+  harness's stretch, each stretch judged by the contracts; `keeps of P {
+  ...; local { ... } }` says what holds over such a stretch. A crate
+  whose text has not changed is not written, so not built again.
+- Checked: a machine restored at 40 M and at 80 M steps (Lemmings,
+  `emulate`) reaches the memory and time at 120 M of the run that never
+  stopped. A state saved by `emulate` loaded into `jit`, `blocks` and
+  `lazy`: `jit` equals `emulate` from all 37.
+- Measured (12 states each of Lemmings and Jetpack, 13 of One Must Fall,
+  from `emulate`; 2 M steps from each, drawn):
+  - `blocks` of `jit`: Lemmings 3 of 623 frames differ, by one line;
+    Jetpack 0 of 432; One Must Fall 0 of 406, and its 28 chunks of
+    samples equal.
+  - `lazy` of `blocks`: Lemmings 0 of 623; Jetpack 44 of 432, at most 46
+    lines; One Must Fall 13 of 406, at most 43. Samples equal.
+- The program's own sensitivity (One Must Fall, 700 M steps, against
+  `jit`): `jit` with the key press 1,000 instructions later is the same
+  run; 100,000 later (about a frame), 25% of its distinct pictures are
+  shared and the samples are equal for 95 chunks of 600; `blocks`, 38%
+  and 94 chunks. Both part at the same place. Each run is a whole game
+  (11,956 and 11,960 frames, 1,430 and 1,431 distinct pictures, 600 and
+  601 chunks of samples).
+- `lazy` looked at: in Jetpack's longest stretch of differing frames (26
+  frames, a screen wipe), a frame differs in 262 lines but 1,290 pixels
+  of 256,000: the wipe's two edges a step early below the beam.
+- Learned: `blocks` neither draws nor plays anything wrongly; over a long
+  run it shows a timing-sensitive program's own variation, less than the
+  exact machine shows for an input a frame late. It does cost
+  repeatability across profiles (a recorded input, a comparison of long
+  runs). A first hollow result (every picture equal) came from states
+  recorded with drawing off: `draw_every` is the VGA's state and came
+  back with them; the harness now sets it again after a load, and the
+  report says how many entries each claim was judged over.
+- Outcome: kept.
 
 ## Open leads
 

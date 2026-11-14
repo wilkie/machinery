@@ -2276,6 +2276,70 @@ profile); inputs given at observable events rather than at steps; the
 compiler's own account of what each concession can reach, against which
 a contract's claims could be checked.
 
+### 12.2 Saved state
+
+`System::save_state()` writes the machine as its description declares
+it, and `load_state()` of **any profile's build of the same system**
+reads it:
+
+- the processor's registers and mode, its latches, and what a step keeps
+  from the one before (halted, held in reset, shut down, where the last
+  step started);
+- every component's states and memories (`derived` ones with them: they
+  are state);
+- the signals' levels and the time, and the marks (when each device's
+  clock was last caught up, and when it is next due).
+
+Nothing a build keeps beside the state is saved. On loading, memos and
+observation logs are emptied, recorded and compiled runs forgotten, and
+the address mask and the next deadline worked out again. A state is
+taken between steps with the signal edges delivered, from a build whose
+devices may be caught up at any time (the reference or the emulator's
+exact cores).
+
+A saved state is a list of named sections (the processor, the signals,
+the marks, the board, each component), a section its fields in the order
+declared; one from another system, or from a description that has since
+changed its state, is refused.
+
+A restored machine goes on exactly as the one saved would have: on the
+386 AT, Lemmings restored at 40 M and at 80 M steps reaches the same
+memory and time at 120 M as the run that never stopped.
+
+Saved states are how a concession is measured **in itself**. `machine
+conform --record-states <dir>` has the first profile run save its state
+as it goes (the harness's `STATE_SAVE`, every `STATE_EVERY` steps);
+`--from-states <dir>` then runs every profile from each saved state for
+the harness's stretch (`STATE_LOAD`), compares each stretch by the
+contracts, and reports for each claim in how many stretches it was kept
+and the worst found. From one state, two profiles differ only by what
+the concession does over that stretch, not by where a program
+sensitive to timing has since gone.
+
+Measured on the 386 AT from 37 states of three games (2 M steps from
+each): `jit` equals `emulate` throughout; `blocks` draws and plays as
+`jit` does but for 3 of Lemmings' 623 frames, a line each; `lazy`
+differs from `blocks` in up to 46 lines of a frame (10% of Jetpack's
+frames, 3% of One Must Fall's, none of Lemmings').
+
+A contract says both: `keeps of <profile> { ...; local { name: relation;
+... } }`. The relations outside `local` are claimed of a whole run; those
+inside are claimed of a stretch from a state both profiles start in, and
+are what `--from-states` judges by (an observable `local` does not name:
+as over a run).
+
+Whether a difference over a long run is the concession's fault or the
+program's own is asked of the exact machine: One Must Fall under `jit`
+with its one key press 100,000 instructions later (about a frame) goes
+on to play another game (a quarter of its distinct pictures shared with
+the unshifted run, the sample stream equal for 95 chunks of 600), which
+is further than `blocks` lands from `jit` (38%, 94 chunks); a thousand
+instructions later it is the same run. Both part at the same place: the
+program takes something from the timing there. So `blocks` over a long
+run shows the program's variation, not a fault of its own; within one
+profile a run is still repeatable, but an input recording made under
+one profile will not replay under another past such a point.
+
 ## 13. Verification
 
 Built into the language and the compiler:

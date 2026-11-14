@@ -1216,9 +1216,11 @@ pub struct ProfileDecl {
     pub docs: Docs,
     pub name: Ident,
     pub entries: Vec<ProfileEntry>,
-    /// `keeps of <profile> { picture: within 20 rows; sound: equal; }`:
-    /// what this profile keeps of another's observables (SPEC 12.1).
-    pub keeps: Option<(Ident, Vec<(Ident, KeepRel)>)>,
+    /// `keeps of <profile> { picture: within 20 rows; sound: equal; local {
+    /// picture: equal; } }`: what this profile keeps of another's
+    /// observables (SPEC 12.1) over a run, and (`local`) over a stretch
+    /// from a state both start in.
+    pub keeps: Option<(Ident, Vec<(Ident, KeepRel)>, Vec<(Ident, KeepRel)>)>,
     pub span: Span,
 }
 

@@ -530,17 +530,14 @@ impl Checker<'_> {
                     }
                     // `keeps of`: the observables named exist (the other
                     // profile is checked once all are known).
-                    let keeps = p.keeps.as_ref().map(|(of, rels)| {
-                        for (n, _) in rels {
-                            if !observes.iter().any(|o| o.name == n.name) {
-                                self.error(module, "E1049", n.span, format!("`{}` is not an observable of this system", n.name));
-                                ok = false;
-                            }
-                        }
-                        (
-                            of.name.clone(),
+                    let keeps = p.keeps.as_ref().map(|(of, rels, local)| {
+                        let mut conv = |rels: &[(ast::Ident, ast::KeepRel)]| -> Vec<(String, hir::KeepRel)> {
                             rels.iter()
                                 .map(|(n, r)| {
+                                    if !observes.iter().any(|o| o.name == n.name) {
+                                        self.error(module, "E1049", n.span, format!("`{}` is not an observable of this system", n.name));
+                                        ok = false;
+                                    }
                                     (
                                         n.name.clone(),
                                         match r {
@@ -549,8 +546,11 @@ impl Checker<'_> {
                                         },
                                     )
                                 })
-                                .collect(),
-                        )
+                                .collect()
+                        };
+                        let over_run = conv(rels);
+                        let over_stretch = conv(local);
+                        (of.name.clone(), over_run, over_stretch)
                     });
                     profiles.push(hir::Profile {
                         keeps,
@@ -622,7 +622,7 @@ impl Checker<'_> {
             SystemItem::Profile(p) => Some(p),
             _ => None,
         })) {
-            if let Some((of, _)) = &p.keeps {
+            if let Some((of, _, _)) = &p.keeps {
                 if !profiles.iter().any(|q| &q.name == of) || of == &p.name {
                     self.error(module, "E1049", item.name.span, format!("`keeps of {of}`: not another profile of this system"));
                     ok = false;

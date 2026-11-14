@@ -603,7 +603,10 @@ system At386Vga {
         // Jetpack, whose play hangs on the timing, go on to play another
         // game: nothing of the picture or the samples can be claimed over
         // a long run. The FM chip's output has been the same in all.)
-        keeps of jit { picture: free; sound: free; fm: equal; ram: free; time: free; } }
+        // From a state both start in, over a short stretch, it draws and
+        // plays the same but for a line of a frame now and then.
+        keeps of jit { picture: free; sound: free; fm: equal; ram: free; time: free;
+            local { picture: within 2 rows; sound: equal; } } }
     /// As `blocks`, with the devices caught up once a millisecond
     /// (MAME's quantum): a repeated string instruction's batch ends at the
     /// catch-up.
@@ -616,7 +619,10 @@ system At386Vga {
         // (The same run as `blocks`: its sound and its memory are equal.
         // A write to video memory shows on lines the beam had not yet
         // drawn: a few lines of a frame, in a few frames in a hundred more.)
-        keeps of blocks { picture: within 24 rows shifted 1 but 4%; sound: equal; fm: equal; ram: equal; time: equal; } }
+        // From a state both start in: no frame more than 46 lines off (a
+        // wipe's edges, a step early below the beam).
+        keeps of blocks { picture: within 24 rows shifted 1 but 4%; sound: equal; fm: equal; ram: equal; time: equal;
+            local { picture: within 64 rows shifted 1; } } }
 
     /// What an observer sees of the machine (`machine conform` compares
     /// profiles by these): its memory, the time, the picture, the sound.

@@ -129,13 +129,22 @@ pub fn package(name: &str, lib_rs: String, runtime_path: &Path) -> GeneratedCrat
 /// Write a generated crate to `dir` (created if needed).
 pub fn write_crate(dir: &Path, crate_: &GeneratedCrate) -> std::io::Result<()> {
     std::fs::create_dir_all(dir.join("src"))?;
-    std::fs::write(dir.join("Cargo.toml"), &crate_.cargo_toml)?;
-    std::fs::write(dir.join("src").join("lib.rs"), &crate_.lib_rs)?;
+    write_changed(&dir.join("Cargo.toml"), crate_.cargo_toml.as_bytes())?;
+    write_changed(&dir.join("src").join("lib.rs"), crate_.lib_rs.as_bytes())?;
     if let Some(bin) = &crate_.vectors_bin {
         std::fs::create_dir_all(dir.join("src").join("bin"))?;
-        std::fs::write(dir.join("src").join("bin").join("vectors.rs"), bin)?;
+        write_changed(&dir.join("src").join("bin").join("vectors.rs"), bin.as_bytes())?;
     }
     Ok(())
+}
+
+/// Writes `text` to `path` unless it holds it already (a file left alone
+/// is not built again).
+pub fn write_changed(path: &Path, text: &[u8]) -> std::io::Result<()> {
+    if std::fs::read(path).is_ok_and(|old| old == text) {
+        return Ok(());
+    }
+    std::fs::write(path, text)
 }
 
 /// A crate name from an isa name: lower-case, `_`-separated.

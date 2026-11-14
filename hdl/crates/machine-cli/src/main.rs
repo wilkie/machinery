@@ -17,7 +17,7 @@ Usage:
   machine build --system <Name> [--profile <name>] --out <dir> <file.machine>...
   machine test --isa <Name> <file.machine>...
   machine vectors --isa <Name> [--filter 00,80.] [--max-failures N] [--quiet] [--timing | --fit] <file.machine>...
-  machine conform --system <Name> --profiles a[,b,...] --harness <test.rs> --test <name> [--out <dir>] [--reuse] <file.machine>...
+  machine conform --system <Name> --profiles a[,b,...] --harness <test.rs> --test <name> [--out <dir>] [--reuse] [--record-states <dir> | --from-states <dir>] <file.machine>...
   machine dump-ast <file.machine>
 
 Commands:
@@ -41,6 +41,10 @@ Commands:
              with the profile it `keeps of` (else the first named), entry
              for entry, by what it says it keeps (`equal`, `within N rows`,
              `free`; unnamed: equal). Fails if anything is not kept.
+             `--record-states` has the first run save the machine's state
+             as it goes (the harness's STATE_SAVE); `--from-states` runs
+             every profile from each saved state (STATE_LOAD) and says in
+             how many of those stretches each claim was kept.
   dump-ast   Parse one file and print its syntax tree (debug form).
 
 Options:
@@ -392,6 +396,8 @@ fn conform(args: &[String]) -> ExitCode {
     use machine_runtime::observe::Run;
     use machine_sema::hir::KeepRel;
     let mut reuse = false;
+    let mut record: Option<String> = None;
+    let mut from: Option<String> = None;
     let mut system = None;
     let mut profiles: Vec<String> = Vec::new();
     let mut harness = None;
@@ -408,6 +414,12 @@ fn conform(args: &[String]) -> ExitCode {
             "--harness" => harness = v,
             "--test" => test = v,
             "--out" => out_dir = v,
+            // `--record-states <dir>`: the first profile run saves the
+            // machine's state there as it goes (the harness's STATE_SAVE).
+            // `--from-states <dir>`: every profile is run from each state
+            // saved there (STATE_LOAD), and each stretch compared.
+            "--record-states" => record = v,
+            "--from-states" => from = v,
             // The observations of the last run kept, not made again: to
             // try a contract against them.
             "--reuse" => {
@@ -469,7 +481,17 @@ fn conform(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         };
         match &prof.keeps {
-            Some((of, rels)) => pairs.push((p.clone(), of.clone(), rels.clone())),
+            // (From saved states: what it keeps locally, where it says.)
+            Some((of, rels, local)) => {
+                let mut r = rels.clone();
+                if from.is_some() {
+                    for (n, rel) in local {
+                        r.retain(|x| &x.0 != n);
+                        r.push((n.clone(), rel.clone()));
+                    }
+                }
+                pairs.push((p.clone(), of.clone(), r))
+            }
             None if p != &profiles[0] => pairs.push((p.clone(), profiles[0].clone(), Vec::new())),
             None => {}
         }
@@ -491,118 +513,202 @@ fn conform(args: &[String]) -> ExitCode {
     let name = machine_model::crate_name(&system);
     let root = out_dir.map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from("target").join("machine").join("conform"));
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let mut runs: Vec<(String, Run)> = Vec::new();
-    for profile in &to_run {
+    // One profile built (once) and its harness run, with `extra` in its
+    // environment: the observations it wrote.
+    let mut built: Vec<String> = Vec::new();
+    let mut run_profile = |profile: &str, extra: &[(&str, std::path::PathBuf)], save_states: bool| -> Result<Run, String> {
         let dir = root.join(format!("{name}-{profile}"));
         if reuse {
-            match Run::read(dir.join("observe.bin")) {
-                Ok(r) => {
-                    runs.push((profile.clone(), r));
-                    continue;
-                }
-                Err(e) => {
-                    eprintln!("error: {profile}: no observations to reuse in `{}` ({e})", dir.display());
-                    return ExitCode::FAILURE;
-                }
-            }
+            return Run::read(dir.join("observe.bin")).map_err(|e| format!("{profile}: no observations to reuse in `{}` ({e})", dir.display()));
         }
-        let src = match machine_model::generate_system(&checked, &system, Some(profile)) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("error: {profile}: {e}");
-                return ExitCode::FAILURE;
-            }
-        };
-        let crate_ = machine_model::package(&name, src, &runtime);
-        let written = machine_model::write_crate(&dir, &crate_)
-            .and_then(|_| std::fs::create_dir_all(dir.join("tests")))
-            .and_then(|_| std::fs::copy(&harness, dir.join("tests").join("conform.rs")).map(|_| ()));
-        if let Err(e) = written {
-            eprintln!("error: cannot write `{}`: {e}", dir.display());
-            return ExitCode::FAILURE;
+        if !built.iter().any(|b| b == profile) {
+            let src = machine_model::generate_system(&checked, &system, Some(profile)).map_err(|e| format!("{profile}: {e}"))?;
+            let crate_ = machine_model::package(&name, src, &runtime);
+            machine_model::write_crate(&dir, &crate_)
+                .and_then(|_| std::fs::create_dir_all(dir.join("tests")))
+                .and_then(|_| std::fs::read(&harness))
+                .and_then(|h| machine_model::write_changed(&dir.join("tests").join("conform.rs"), &h))
+                .map_err(|e| format!("cannot write `{}`: {e}", dir.display()))?;
+            eprintln!("conform: {profile}: building");
+            built.push(profile.to_string());
         }
         let log = std::fs::canonicalize(&dir).unwrap_or(dir.clone()).join("observe.bin");
         let _ = std::fs::remove_file(&log);
-        eprintln!("conform: {profile}: building and running `{test}`");
         // (A target directory a profile: builds are not shared.)
-        let status = std::process::Command::new(&cargo)
-            .args(["test", "--release", "--quiet", "--test", "conform", "--manifest-path"])
+        let mut cmd = std::process::Command::new(&cargo);
+        cmd.args(["test", "--release", "--quiet", "--test", "conform", "--manifest-path"])
             .arg(dir.join("Cargo.toml"))
             .args(["--", "--include-ignored", "--nocapture", "--exact", &test])
             .env("CARGO_TARGET_DIR", dir.join("target"))
             .env("CONFORM_OUT", &log)
-            .stdout(std::process::Stdio::null())
-            .status();
-        if !matches!(status, Ok(s) if s.success()) {
-            eprintln!("error: {profile}: the harness failed");
-            return ExitCode::FAILURE;
+            .stdout(std::process::Stdio::null());
+        // (States are saved by the run asked to, and loaded only when given.)
+        if !save_states {
+            cmd.env_remove("STATE_SAVE");
         }
-        match Run::read(&log) {
-            Ok(r) => runs.push((profile.clone(), r)),
-            Err(e) => {
-                eprintln!("error: {profile}: no observations ({e}): does `{test}` write `observe_run()` to CONFORM_OUT?");
+        cmd.env_remove("STATE_LOAD");
+        for (k, v) in extra {
+            cmd.env(k, v);
+        }
+        if !matches!(cmd.status(), Ok(s) if s.success()) {
+            return Err(format!("{profile}: the harness failed"));
+        }
+        Run::read(&log).map_err(|e| format!("{profile}: no observations ({e}): does `{test}` write `observe_run()` to CONFORM_OUT?"))
+    };
+    // Each profile's run against the one it keeps of, by its contract:
+    // per pair and observable, whether kept and what was found.
+    let compare = |runs: &[(String, Run)], print: bool| -> Vec<(String, String, bool, u64, u64, u64)> {
+        let mut out = Vec::new();
+            for (p, of, rels) in &pairs {
+            let a = &runs.iter().find(|r| &r.0 == of).unwrap().1;
+            let b = &runs.iter().find(|r| &r.0 == p).unwrap().1;
+                if print {
+                    println!("{p} keeps of {of}:");
+                }
+            for (name, ea) in &a.observables {
+                let Some((_, eb)) = b.observables.iter().find(|o| &o.0 == name) else { continue };
+                let rel = rels.iter().find(|r| &r.0 == name).map(|r| r.1.clone()).unwrap_or(KeepRel::Within { rows: 0, shift: 0, but: 0, percent: false });
+                // (A stream's unfinished end is where each run stopped: compared
+                // only when both stopped in it alike.)
+                let mut n = ea.len().min(eb.len());
+                let mut end_note = "";
+                if n > 0 && (ea[n - 1].partial || eb[n - 1].partial) && ea[n - 1].hash != eb[n - 1].hash {
+                    n -= 1;
+                    end_note = " (their unfinished ends apart)";
+                }
+                let lens = if ea.len() == eb.len() { format!("{n} entries") } else { format!("the first {n} entries of {} and {}", eb.len(), ea.len()) };
+                // Two entries: equal, or how many rows differ (all of it, when
+                // not by rows).
+                let diff = |x: &machine_runtime::observe::Entry, y: &machine_runtime::observe::Entry| -> u64 {
+                    if x.hash == y.hash {
+                        0
+                    } else if x.rows.is_empty() || x.rows.len() != y.rows.len() {
+                        u64::MAX
+                    } else {
+                        x.rows.iter().zip(&y.rows).filter(|(r, s)| r != s).count() as u64
+                    }
+                };
+                let (rows, shift, but, claim) = match &rel {
+                    KeepRel::Free => (0, 0, 0, "free".to_string()),
+                    KeepRel::Within { rows, shift, but, percent } => {
+                        let mut c = if *rows == 0 { "equal".to_string() } else { format!("within {rows} rows") };
+                        if *shift != 0 {
+                            c.push_str(&format!(" shifted {shift}"));
+                        }
+                        if *but != 0 {
+                            c.push_str(&format!(" but {but}{}", if *percent { "%" } else { "" }));
+                        }
+                        // (A percentage: of the entries compared.)
+                        (*rows, *shift as usize, if *percent { n as u64 * *but / 100 } else { *but }, c)
+                    }
+                };
+                // Each of this profile's entries against the other's nearest
+                // (within the shift): the least difference.
+                let best: Vec<u64> = (0..n).map(|k| (k.saturating_sub(shift)..(k + shift + 1).min(ea.len())).map(|j| diff(&eb[k], &ea[j])).min().unwrap_or(u64::MAX)).collect();
+                let differing = best.iter().filter(|d| **d != 0).count();
+                let over = best.iter().filter(|d| **d > rows).count() as u64;
+                let worst = best.iter().copied().max().unwrap_or(0);
+                let first = best.iter().position(|d| *d != 0);
+                let amount = |d: u64| if d == u64::MAX { "wholly".to_string() } else { format!("in {d} rows") };
+                let ok = matches!(rel, KeepRel::Free) || over <= but;
+                let found = match first {
+                    None => "all equal".to_string(),
+                    Some(k) if matches!(rel, KeepRel::Free) => format!("{differing} differ, the first entry {k} {}, the worst {}", amount(best[k]), amount(worst)),
+                    Some(k) => format!("{differing} differ, the first entry {k} {}, the worst {}; {over} past the claim ({but} allowed)", amount(best[k]), amount(worst)),
+                };
+                if print {
+                    println!("  {name} ({claim}): {} over {lens}{end_note}: {found}", if ok { "kept" } else { "NOT KEPT" });
+                }
+                out.push((format!("{p} keeps of {of}"), format!("{name} ({claim})"), ok, differing as u64, worst, n as u64));
+            }
+        }
+        out
+    };
+    let mut kept = true;
+    match &from {
+        // The whole run, each profile from power-on.
+        None => {
+            let mut runs: Vec<(String, Run)> = Vec::new();
+            for (k, profile) in to_run.iter().enumerate() {
+                eprintln!("conform: {profile}: running `{test}`");
+                let extra: Vec<(&str, std::path::PathBuf)> = match &record {
+                    Some(d) if k == 0 => {
+                        let _ = std::fs::create_dir_all(d);
+                        vec![("STATE_SAVE", std::fs::canonicalize(d).unwrap_or_else(|_| d.into()))]
+                    }
+                    _ => Vec::new(),
+                };
+                match run_profile(profile, &extra, k == 0 && record.is_some()) {
+                    Ok(r) => runs.push((profile.clone(), r)),
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            kept &= compare(&runs, true).iter().all(|r| r.2);
+        }
+        // Each profile from each saved state, a stretch each: how many
+        // stretches kept each claim, and the worst found.
+        Some(d) => {
+            let mut states: Vec<std::path::PathBuf> = std::fs::read_dir(d)
+                .map(|it| it.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "bin")).collect())
+                .unwrap_or_default();
+            states.sort();
+            if states.is_empty() {
+                eprintln!("error: no saved states (`*.bin`) in `{d}`");
                 return ExitCode::FAILURE;
             }
-        }
-    }
-    let mut kept = true;
-    for (p, of, rels) in &pairs {
-        let a = &runs.iter().find(|r| &r.0 == of).unwrap().1;
-        let b = &runs.iter().find(|r| &r.0 == p).unwrap().1;
-        println!("{p} keeps of {of}:");
-        for (name, ea) in &a.observables {
-            let Some((_, eb)) = b.observables.iter().find(|o| &o.0 == name) else { continue };
-            let rel = rels.iter().find(|r| &r.0 == name).map(|r| r.1.clone()).unwrap_or(KeepRel::Within { rows: 0, shift: 0, but: 0, percent: false });
-            // (A stream's unfinished end is where each run stopped: compared
-            // only when both stopped in it alike.)
-            let mut n = ea.len().min(eb.len());
-            let mut end_note = "";
-            if n > 0 && (ea[n - 1].partial || eb[n - 1].partial) && ea[n - 1].hash != eb[n - 1].hash {
-                n -= 1;
-                end_note = " (their unfinished ends apart)";
+            // (pair, observable) -> stretches kept, stretches, worst rows, the
+            // states not kept, entries compared, entries differing.
+            let mut tally: Vec<(String, String, u64, u64, u64, Vec<String>, u64, u64)> = Vec::new();
+            for st in &states {
+                let stname = st.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                eprintln!("conform: from {stname}");
+                let mut runs: Vec<(String, Run)> = Vec::new();
+                for profile in &to_run {
+                    let st = std::fs::canonicalize(st).unwrap_or(st.clone());
+                    match run_profile(profile, &[("STATE_LOAD", st)], false) {
+                        Ok(r) => runs.push((profile.clone(), r)),
+                        Err(e) => {
+                            eprintln!("error: {e}");
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                }
+                for (pair, obs, ok, differing, worst, entries) in compare(&runs, false) {
+                    let t = match tally.iter_mut().find(|t| t.0 == pair && t.1 == obs) {
+                        Some(t) => t,
+                        None => {
+                            tally.push((pair.clone(), obs.clone(), 0, 0, 0, Vec::new(), 0, 0));
+                            tally.last_mut().unwrap()
+                        }
+                    };
+                    t.3 += 1;
+                    t.2 += ok as u64;
+                    t.4 = t.4.max(worst);
+                    t.6 += entries;
+                    t.7 += differing;
+                    if !ok {
+                        t.5.push(stname.clone());
+                    }
+                }
             }
-            let lens = if ea.len() == eb.len() { format!("{n} entries") } else { format!("the first {n} entries of {} and {}", eb.len(), ea.len()) };
-            // Two entries: equal, or how many rows differ (all of it, when
-            // not by rows).
-            let diff = |x: &machine_runtime::observe::Entry, y: &machine_runtime::observe::Entry| -> u64 {
-                if x.hash == y.hash {
-                    0
-                } else if x.rows.is_empty() || x.rows.len() != y.rows.len() {
-                    u64::MAX
-                } else {
-                    x.rows.iter().zip(&y.rows).filter(|(r, s)| r != s).count() as u64
+            let mut last = String::new();
+            for (pair, obs, ok, n, worst, bad, entries, differing) in &tally {
+                if *pair != last {
+                    println!("{pair}, from {} saved states:", states.len());
+                    last = pair.clone();
                 }
-            };
-            let (rows, shift, but, claim) = match &rel {
-                KeepRel::Free => (0, 0, 0, "free".to_string()),
-                KeepRel::Within { rows, shift, but, percent } => {
-                    let mut c = if *rows == 0 { "equal".to_string() } else { format!("within {rows} rows") };
-                    if *shift != 0 {
-                        c.push_str(&format!(" shifted {shift}"));
-                    }
-                    if *but != 0 {
-                        c.push_str(&format!(" but {but}{}", if *percent { "%" } else { "" }));
-                    }
-                    // (A percentage: of the entries compared.)
-                    (*rows, *shift as usize, if *percent { n as u64 * *but / 100 } else { *but }, c)
-                }
-            };
-            // Each of this profile's entries against the other's nearest
-            // (within the shift): the least difference.
-            let best: Vec<u64> = (0..n).map(|k| (k.saturating_sub(shift)..(k + shift + 1).min(ea.len())).map(|j| diff(&eb[k], &ea[j])).min().unwrap_or(u64::MAX)).collect();
-            let differing = best.iter().filter(|d| **d != 0).count();
-            let over = best.iter().filter(|d| **d > rows).count() as u64;
-            let worst = best.iter().copied().max().unwrap_or(0);
-            let first = best.iter().position(|d| *d != 0);
-            let amount = |d: u64| if d == u64::MAX { "wholly".to_string() } else { format!("in {d} rows") };
-            let ok = matches!(rel, KeepRel::Free) || over <= but;
-            let found = match first {
-                None => "all equal".to_string(),
-                Some(k) if matches!(rel, KeepRel::Free) => format!("{differing} differ, the first entry {k} {}, the worst {}", amount(best[k]), amount(worst)),
-                Some(k) => format!("{differing} differ, the first entry {k} {}, the worst {}; {over} past the claim ({but} allowed)", amount(best[k]), amount(worst)),
-            };
-            println!("  {name} ({claim}): {} over {lens}{end_note}: {found}", if ok { "kept" } else { "NOT KEPT" });
-            kept &= ok;
+                let w = match *worst {
+                    0 => "all equal".to_string(),
+                    u64::MAX => "the worst wholly different".to_string(),
+                    w => format!("the worst in {w} rows"),
+                };
+                let which = if bad.is_empty() { String::new() } else { format!(" (not from {})", bad.iter().take(4).cloned().collect::<Vec<_>>().join(", ")) };
+                println!("  {obs}: {} in {ok} of {n} stretches; {differing} of {entries} entries differ; {w}{which}", if ok == n { "kept" } else { "NOT KEPT" });
+                kept &= ok == n;
+            }
         }
     }
     if kept {

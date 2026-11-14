@@ -478,12 +478,43 @@ fn play_disk() {
     let sbwav_path = std::env::var_os("PLAY_SBWAV");
     let mut sbwav: Vec<i16> = Vec::new();
     let mut sb_heard = 0u32;
+    // `STATE_LOAD`: the run starts from this saved state (`save_state`:
+    // any profile's), not from power-on. `STATE_SAVE` with `STATE_EVERY`
+    // (steps; with `PLAY_STEPS`): the machine's state saved there every
+    // so many steps, as `state-<step>.bin`.
+    if let Some(path) = std::env::var_os("STATE_LOAD") {
+        sys.load_state(&std::fs::read(path).expect("STATE_LOAD")).expect("the saved state loads");
+        // (The host's own setting, which the model holds as state: this
+        // run's, not the saved one's.)
+        sys.board().vga.draw_every = var("PLAY_DRAW", 1.0) as u32;
+    }
+    let state_dir = std::env::var_os("STATE_SAVE").map(std::path::PathBuf::from);
+    let state_every: u64 = std::env::var("STATE_EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(20_000_000);
+    let mut state_next = state_every;
+    let mut done = 0u64;
     if let Some(total) = std::env::var("PLAY_STEPS").ok().and_then(|v| v.parse::<u64>().ok()) {
         let mut run = |sys: &mut System, n: u64| -> u64 {
             let mut made = 0;
             while made < n {
-                let chunk = (n - made).min(if wav_path.is_some() || sbwav_path.is_some() { 1_000_000 } else { u64::MAX });
-                made += sys.run_until(chunk, |_| false).unwrap();
+                let mut chunk = (n - made).min(if wav_path.is_some() || sbwav_path.is_some() { 1_000_000 } else { u64::MAX });
+                if state_dir.is_some() {
+                    chunk = chunk.min(state_next.saturating_sub(done).max(1));
+                }
+                let ran = sys.run_until(chunk, |_| false).unwrap();
+                made += ran;
+                done += ran;
+                if let Some(dir) = &state_dir {
+                    if done >= state_next {
+                        std::fs::write(dir.join(format!("state-{done:012}.bin")), sys.save_state()).unwrap();
+                        while state_next <= done {
+                            state_next += state_every;
+                        }
+                    }
+                }
+                if ran < chunk {
+                    // (Halted: nothing more runs.)
+                    break;
+                }
                 if sbwav_path.is_some() {
                     sys.with_sb(|d, _| {
                         assert!(d.played - sb_heard <= 0x10000, "the DSP's ring overran");

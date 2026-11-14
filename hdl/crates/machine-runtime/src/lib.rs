@@ -9,6 +9,7 @@ use std::collections::HashMap;
 pub mod bulk;
 pub mod memo;
 pub mod observe;
+pub mod state;
 #[cfg(feature = "vectors")]
 pub mod vectors;
 

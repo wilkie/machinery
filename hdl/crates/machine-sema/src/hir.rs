@@ -1107,7 +1107,10 @@ pub struct Profile {
     /// `keeps of <profile> { ... }`: the profile it is measured against
     /// and, per observable named, how it stands to that profile's (those
     /// not named: equal).
-    pub keeps: Option<(String, Vec<(String, KeepRel)>)>,
+    /// The third: `local { ... }`, what holds over a stretch from a state
+    /// both profiles start in (an observable not named there: as over a
+    /// run).
+    pub keeps: Option<(String, Vec<(String, KeepRel)>, Vec<(String, KeepRel)>)>,
     pub default: Level,
     /// Instance paths (`vga`, `vga.crtc`) and their level.
     pub overrides: Vec<(String, Level)>,

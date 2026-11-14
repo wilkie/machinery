@@ -1345,31 +1345,25 @@ impl Parser {
                             p.advance();
                             p.advance();
                             let of = p.expect_ident()?;
+                            let mut local: Vec<(Ident, KeepRel)> = Vec::new();
                             let rels = p.parse_delimited(Punct::LBrace, Punct::RBrace, &[Punct::Semi], |q| {
+                                // `local { ... }`: what holds from a shared state.
+                                if q.at_word("local") && q.nth_is_punct(1, Punct::LBrace) {
+                                    let at = q.cur_span();
+                                    q.advance();
+                                    local = q.parse_delimited(Punct::LBrace, Punct::RBrace, &[Punct::Semi], |r| {
+                                        let n = r.expect_ident()?;
+                                        r.expect_punct(Punct::Colon)?;
+                                        Ok((n, Self::parse_keep_rel(r)?))
+                                    })?;
+                                    return Ok((Ident { name: "local".into(), span: at }, KeepRel::Free));
+                                }
                                 let n = q.expect_ident()?;
                                 q.expect_punct(Punct::Colon)?;
-                                let rel = if q.eat_word("free") {
-                                    KeepRel::Free
-                                } else {
-                                    let rows = if q.eat_word("equal") {
-                                        0
-                                    } else if q.eat_word("within") {
-                                        let k = q.expect_int()?;
-                                        if !q.eat_word("rows") {
-                                            return Err(q.error_expected("`rows`"));
-                                        }
-                                        k
-                                    } else {
-                                        return Err(q.error_expected("`equal`, `free` or `within N rows`"));
-                                    };
-                                    let shift = if q.eat_word("shifted") { q.expect_int()? } else { 0 };
-                                    let but = if q.eat_word("but") { q.expect_int()? } else { 0 };
-                                    let percent = but != 0 && q.eat_punct(Punct::Percent);
-                                    KeepRel::Within { rows, shift, but, percent }
-                                };
-                                Ok((n, rel))
+                                Ok((n, Self::parse_keep_rel(q)?))
                             })?;
-                            keeps = Some((of.clone(), rels));
+                            let rels: Vec<(Ident, KeepRel)> = rels.into_iter().filter(|r| r.0.name != "local").collect();
+                            keeps = Some((of.clone(), rels, local));
                             // (A marker the profile's entries drop.)
                             return Ok(ProfileEntry { target: Path::single(of.clone()), level: Ident { name: "keeps".into(), span: kstart }, arg: None, span: kstart });
                         }
@@ -1403,6 +1397,28 @@ impl Parser {
             }
             _ => Err(self.error_expected("`clock`, `component`, `bus`, `wire` or `profile`")),
         }
+    }
+
+    /// `free`, or `equal` / `within N rows`, then `shifted S` and `but E[%]`.
+    fn parse_keep_rel(q: &mut Parser) -> PResult<KeepRel> {
+        if q.eat_word("free") {
+            return Ok(KeepRel::Free);
+        }
+        let rows = if q.eat_word("equal") {
+            0
+        } else if q.eat_word("within") {
+            let k = q.expect_int()?;
+            if !q.eat_word("rows") {
+                return Err(q.error_expected("`rows`"));
+            }
+            k
+        } else {
+            return Err(q.error_expected("`equal`, `free` or `within N rows`"));
+        };
+        let shift = if q.eat_word("shifted") { q.expect_int()? } else { 0 };
+        let but = if q.eat_word("but") { q.expect_int()? } else { 0 };
+        let percent = but != 0 && q.eat_punct(Punct::Percent);
+        Ok(KeepRel::Within { rows, shift, but, percent })
     }
 
     fn parse_bus_binding(&mut self) -> PResult<BusBinding> {

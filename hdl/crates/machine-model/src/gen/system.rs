@@ -569,6 +569,10 @@ impl<'a> Gen<'a> {
             );
         }
         st.push_str("}\n");
+        // A saved state holds its states and memories (SPEC 12.2): not what
+        // a build keeps beside them (memos, logs, code marks).
+        let fields: Vec<String> = model.states.iter().map(|s| ident(&s.name)).chain(model.mems.iter().map(|m| ident(&m.name))).collect();
+        st.push_str(&Self::save_impl(&name, &fields));
         self.out.push_str(&st);
         *self.memo_cur.borrow_mut() = None;
         Ok(())
@@ -768,6 +772,15 @@ impl<'a> Gen<'a> {
             "    #[allow(non_camel_case_types)]\n    #[derive(Clone, Copy, Debug, PartialEq)]\n    pub enum Event {{\n{events}    }}\n    /// Time and signal levels.\n    #[derive(Clone, Debug)]\n    pub struct Signals {{\n        /// Time in units of `BASE_NUM / BASE_DEN` seconds.\n        pub now: clock::Time,\n{sig_fields}        /// Edges not yet delivered, and whether there are any (for compiled\n        /// code, which cannot look into the queue).\n        pub events: Vec<Event>,\n        pub pending: bool,\n        /// Changes of the wires the processor's address hook reads (its\n        /// key, `<space>_addr_key`): counted with code memory's writes, so\n        /// that what checks those sees them.\n        pub addr_gen: u64,\n        /// The mask the address hook makes (`<space>_addr_mask`) as of\n        /// `addr_gen` = `gate_seen`; 0 until it is worked out (a change of\n        /// a wire it reads zeroes it), or when the hook is not a mask.\n        pub gate_seen: u64,\n        pub gate_mask: u64,\n    }}\n    impl Signals {{\n        pub fn new() -> Signals {{\n            Signals {{\n                now: 0,\n{sig_init}                events: Vec::new(),\n                pending: false,\n                addr_gen: 0,\n                gate_seen: u64::MAX,\n                gate_mask: 0,\n            }}\n        }}\n    }}\n"
         );
 
+        // A saved state holds the time and the wires' levels (SPEC 12.2).
+        // (Edges are delivered before a save; the address mask is worked
+        // out again.)
+        let pub_names = |text: &str| -> Vec<String> {
+            text.lines().filter_map(|l| l.trim().strip_prefix("pub ")).filter_map(|l| l.split(':').next()).map(|n| n.to_string()).collect()
+        };
+        let mut saved_signals = vec!["now".to_string()];
+        saved_signals.extend(pub_names(&sig_fields));
+        o.push_str(&Self::save_impl("Signals", &saved_signals).replace("\n", "\n    ").replacen("impl", "    impl", 1).trim_end_matches(' ').to_string());
         // Tick marks: the last time each device's clock was caught up to.
         let mut marks = String::new();
         // (inst, handler clock port, system clock)
@@ -818,6 +831,9 @@ impl<'a> Gen<'a> {
             "    #[derive(Clone, Debug, Default)]\n    pub struct Marks {{\n{marks}        /// No device is due before this (at most the least `due_`):\n        /// `sync` has nothing to do until then.\n        pub next_due: clock::Time,\n    }}\n"
         );
 
+        // (The marks whole: when each device was last caught up, and when
+        // it is next due.)
+        o.push_str(&Self::save_impl("Marks", &pub_names(&marks)).replace("\n", "\n    ").replacen("impl", "    impl", 1).trim_end_matches(' ').to_string());
         // Who masters a bus: the processor, and at most one device.
         // Only a bus with transactions has anything to initiate: the
         // first role of a signals-only bus (an interrupt controller on its
@@ -2324,6 +2340,21 @@ impl<'a> Gen<'a> {
             };
             let _ = writeln!(observe, "                ({name:?}.to_string(), {entries}),");
         }
+        // A saved state (SPEC 12.2): the processor's part, the signals and
+        // marks, the board's own, and each component's states and memories.
+        let mut save_devs = String::new();
+        let mut load_devs = String::new();
+        for i in insts.iter() {
+            let n = ident(&i.name);
+            let _ = writeln!(save_devs, "            w.section(\"dev.{n}\", |o| b.{n}.save(o));");
+            let _ = writeln!(load_devs, "            r.section(\"dev.{n}\", |i| b.{n}.load(i))?;");
+            if i.model.memo.is_some() {
+                let _ = writeln!(load_devs, "            b.{n}.memo_clear();");
+            }
+            if self.observe_hooks.borrow().keys().any(|k| k.0 == i.comp.def) {
+                let _ = writeln!(load_devs, "            b.{n}.observed = rt::observe::Log::default();");
+            }
+        }
         // Host entry points: a model's fns with a live context.
         let mut with = String::new();
         for (ii, i) in insts.iter().enumerate() {
@@ -2502,6 +2533,43 @@ impl<'a> Gen<'a> {
 {run_loop}        }}
         /// The system's observables (`observe`), by name.
         pub const OBSERVABLES: &'static [&'static str] = &[{observe_names}];
+        /// The machine's state as its description declares it (SPEC 12.2):
+        /// the processor's registers and mode, every component's states and
+        /// memories, the signals and the time. Taken between steps, with the
+        /// signal edges delivered. Any profile's build of this system loads
+        /// it.
+        pub fn save_state(&mut self) -> Vec<u8> {{
+            use rt::state::Save;
+            self.deliver();
+            assert!(self.{cpu_name}.bus.sig.events.is_empty(), "edges still to deliver");
+            let mut w = rt::state::Writer::new();
+            w.section("cpu", |o| self.{cpu_name}.save_core(o));
+            let b = &self.{cpu_name}.bus;
+            w.section("signals", |o| b.sig.save(o));
+            w.section("marks", |o| b.marks.save(o));
+            w.section("board", |o| {{ b.code_time.save(o); b.direct_code.save(o); }});
+{save_devs}            w.finish()
+        }}
+        /// Puts the machine in a saved state (`save_state`). What a build
+        /// keeps beside the state is forgotten or worked out again: memos,
+        /// runs and compiled code, the address mask, the next deadline, the
+        /// observations so far.
+        pub fn load_state(&mut self, data: &[u8]) -> Result<(), String> {{
+            use rt::state::Save;
+            let r = rt::state::Reader::new(data)?;
+            r.section("cpu", |i| self.{cpu_name}.load_core(i))?;
+            let b = &mut self.{cpu_name}.bus;
+            r.section("signals", |i| b.sig.load(i))?;
+            r.section("marks", |i| b.marks.load(i))?;
+            r.section("board", |i| b.code_time.load(i) && b.direct_code.load(i))?;
+{load_devs}            b.sig.events.clear();
+            b.sig.pending = false;
+            b.sig.gate_seen = u64::MAX;
+            b.sig.gate_mask = 0;
+            b.marks.next_due = 0;
+            self.code_changed();
+            Ok(())
+        }}
         /// The run's observations (SPEC 12.1), at its end: every device
         /// caught up, then each observable's entries: what its trigger
         /// recorded as the machine ran, or a snapshot now.

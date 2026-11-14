@@ -1608,7 +1608,11 @@ fn a_system_names_what_is_observed() {
     assert_clean(&c);
     let s = &c.hir.systems[0];
     assert_eq!(s.observes[0].at, machine_sema::hir::ObservedAt::State(1, 0));
-    assert_eq!(s.profiles[1].keeps, Some(("reference".to_string(), vec![("count".to_string(), machine_sema::hir::KeepRel::Free)])));
+    assert_eq!(s.profiles[1].keeps, Some(("reference".to_string(), vec![("count".to_string(), machine_sema::hir::KeepRel::Free)], vec![])));
+    // `local`: what holds from a state both start in.
+    let c = check_src(&system(&format!("{base} profile loose {{ default: model; keeps of reference {{ count: free; local {{ count: equal; }} }} }} observe {{ count = d.n at d.n; }}")));
+    assert_clean(&c);
+    assert_eq!(c.hir.systems[0].profiles[1].keeps.as_ref().unwrap().2, vec![("count".to_string(), machine_sema::hir::KeepRel::Within { rows: 0, shift: 0, but: 0, percent: false })]);
     let c = check_src(&system(&format!("{base} profile loose {{ default: model; keeps of reference {{ count: within 3 rows shifted 1 but 2; }} }} observe {{ count = d.n at d.n; }}")));
     assert_clean(&c);
     assert_eq!(c.hir.systems[0].profiles[1].keeps.as_ref().unwrap().1[0].1, machine_sema::hir::KeepRel::Within { rows: 3, shift: 1, but: 2, percent: false });

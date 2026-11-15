@@ -565,6 +565,10 @@ fn play_disk() {
         };
         for &(at, c) in &keys {
             let at = at as u64;
+            // (A key past the run's end is not pressed.)
+            if at >= total {
+                break;
+            }
             if at > steps {
                 steps += run(&mut sys, at - steps);
             }

@@ -38,3 +38,9 @@ All boot FreeDOS 1.4 on the Bochs project's LGPL BIOS and the LGPL
 VGABIOS: nothing that is not free.
 
 A new case is a manifest without `state` lines, run once with `--record`.
+
+The same workloads are what speeds are measured over:
+`python3 bench/corpus_bench.py --profiles lazy` runs each manifest's
+workload under perf and reports host instructions a guest instruction
+and an emulated second, a window between each two state points
+(`--cold`: from each saved state).

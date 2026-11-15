@@ -20,7 +20,7 @@ Usage:
   machine test --isa <Name> <file.machine>...
   machine vectors --isa <Name> [--filter 00,80.] [--max-failures N] [--quiet] [--timing | --fit] <file.machine>...
   machine conform --system <Name> --profiles a[,b,...] --harness <test.rs> --test <name> [--out <dir>] [--reuse] [--record-states <dir> | --from-states <dir>] <file.machine>...
-  machine conform --corpus <manifest> [--profiles a[,b,...]] [--out <dir>] [--reuse] [--record]
+  machine conform --corpus <manifest> [--profiles a[,b,...]] [--out <dir>] [--record] [--derive]
   machine dump-ast <file.machine>
 
 Commands:
@@ -53,7 +53,8 @@ Commands:
              workload; the profile it names derives the states from
              power-on, they are checked against the fingerprints it
              records (`--record` writes them), and every profile is run
-             from each.
+             from each (`--derive`: the states only, their directory
+             printed).
   dump-ast   Parse one file and print its syntax tree (debug form).
 
 Options:
@@ -415,6 +416,7 @@ fn conform(args: &[String]) -> ExitCode {
     let mut paths = Vec::new();
     let mut corpus_path: Option<String> = None;
     let mut record_corpus = false;
+    let mut derive_only = false;
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -428,6 +430,13 @@ fn conform(args: &[String]) -> ExitCode {
             "--corpus" => corpus_path = v,
             "--record" => {
                 record_corpus = true;
+                i += 1;
+                continue;
+            }
+            // (`--derive`: the corpus's states derived and checked, no
+            // profile compared: for what else runs from them.)
+            "--derive" => {
+                derive_only = true;
                 i += 1;
                 continue;
             }
@@ -744,6 +753,10 @@ fn conform(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         } else {
             println!("{}: the {} states `{}` derives are those recorded", m.name(), have.len(), m.from);
+        }
+        if derive_only {
+            println!("{}", std::fs::canonicalize(&dir).unwrap_or(dir).display());
+            return ExitCode::SUCCESS;
         }
         stretch_env = m.stretch.iter().map(|(k, v)| (k.as_str(), v.into())).collect();
         from = Some(dir.to_string_lossy().to_string());

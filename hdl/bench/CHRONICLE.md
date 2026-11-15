@@ -162,6 +162,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-14 | conformance | a corpus any clone can make: saved states without media (`mem ... { media }`: only the blocks written, a hash of the rest), the free media fetched and built by `media/` at the repository's root, manifests (`hdl/corpus/*.corpus`) from which `machine conform --corpus` derives the states under `reference` from power-on and checks their fingerprints (SPEC 12.3) | a state 6 MB where it was 41; 36 states of three games derived in under 2 minutes a case, the same fingerprints derived again; `jit` = `emulate`, `blocks` draws and plays as `jit`, `lazy` up to 105 lines of a frame off (its local claim widened from 64 to 128) | kept | 68829a0 |
 | 2026-11-14 | conformance | how much of a picture differs: an observable taken `by N in C` is hashed in cells of C values too, and a relation may be `within N cells` (SPEC 12.1) | `lazy` against `blocks` over the corpus: all but 8 of 1,280 frames within 64 of 43,200 cells (0.15%); five within 0.65%; three frames of one Jetpack screen change 3 to 10%. The claim by rows (128 of 480) said none of this | kept | 219a130 |
 | 2026-11-14 | observation | recording observables is off unless asked for (`System::observe(true)`): since c669b51 every build hashed the whole frame at every frame, compared or not | `lazy`, undrawn, host instructions an emulated second: Lemmings 1.524 G to 0.348 G, Jetpack 1.840 G to 0.662 G, One Must Fall 1.755 G to 0.578 G (what they were before observables) | kept | 219a130 |
+| 2026-11-14 | measurement | speeds from the corpus (`bench/corpus_bench.py`): each manifest's workload from power-on on the free media, a window between each two of its state points; `--cold`: from each saved state | `lazy`, undrawn, G host instructions an emulated second: Lemmings 0.491 (its menu 0.32 to 0.38), Jetpack 0.719, One Must Fall 0.972 (its intro 1.5, its menu 0.62 to 0.75). From a loaded state the same code costs 2.2 times as much for the next 40 M instructions: a JIT core takes hundreds of millions to warm | kept | COMMIT |
 
 ## Entries
 
@@ -1224,7 +1225,49 @@ bus cycles, the devices caught up to it) and the hops between runs.
   change to what generated code does on a device's path, whatever the
   change is for.
 
+### 2026-11-14: speeds from the corpus
+
+- Why: the speeds here were taken over three windows chosen by hand,
+  from power-on on AMI's BIOS and IBM's VGA BIOS, by a script in the
+  scratch directory: not repeatable from a clone, and only of each
+  game's menu.
+- Change: `bench/corpus_bench.py`. For each corpus manifest and profile
+  it builds the system and runs the manifest's workload under perf from
+  power-on to each of the points where the manifest saves a state; the
+  host's instructions between two points are a window (the boot's is
+  reported and left out of the case's figure). `--cold` measures from
+  each saved state instead (`machine conform --corpus --derive` makes
+  them): `--steps` instructions after `--warm`. The harness no longer
+  presses a key that falls after a short run's end.
+- Measured, `lazy`, undrawn, host instructions an emulated second (and
+  a guest instruction), 11 windows a case, 6 minutes for the three:
+  Lemmings 0.491 G (151), its menu's windows 0.32 to 0.38 G where the
+  old window said 0.348; Jetpack 0.719 G (163), from 0.42 to 2.2;
+  One Must Fall 0.972 G (218): its intro 1.2 to 1.5 G (280 to 400 a
+  guest instruction), its menu 0.62 to 0.75 where the old window said
+  0.578. The old windows were each game's cheapest scene.
+- Found on the way, from saved states: a machine just loaded is slow
+  for long. One Must Fall's menu, the same 40 M instructions: 3.26 G
+  host instructions in the run from power-on, 7.18 G from a state
+  loaded 100 M instructions before (179 a guest instruction, not 81);
+  still 109 after 300 M. Its profile then is 28% compiling, 3% in the
+  run from power-on. Lowering the thresholds does not warm it sooner:
+  with `MACHINE_JIT_HOT=64 MACHINE_JIT_HOT2=1000` the same stretch
+  costs 600 a guest instruction and stays there (932 runs compiled in
+  60 M instructions). Neither is understood yet (open leads).
+- Outcome: kept (COMMIT). The corpus figure, not the menu windows, is
+  what a change is measured against from here.
+
 ## Open leads
+
+- **A cold JIT:** from a loaded state One Must Fall's menu costs 2.2
+  times what it costs warm, for hundreds of millions of instructions,
+  with 28% of it compiling (2026-11-14, speeds from the corpus); and
+  compiling sooner (`MACHINE_JIT_HOT=64`) makes it 7 times, for good.
+  What is compiled again and again, and what a run compiled early
+  lacks, is not known: count compiles by run and by cause.
+- **One Must Fall's intro** (1.5 G an emulated second, 400 host
+  instructions a guest instruction: twice its menu).
 
 - **Drawing's stores:** one bounds-checked word a dot now (2026-11-12);
   the generator proving the frame's indices in range would drop the

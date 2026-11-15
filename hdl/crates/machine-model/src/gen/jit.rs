@@ -208,11 +208,25 @@ impl Gen<'_> {
                         deadline: if {quantum}u128 != 0 {{ Some(std::mem::offset_of!(Self, jit_sync_at)) }} else {{ b.due.map(|d| bus + d) }},
                     }});
                 self.jit.tier = t.tier;
+                let log_steps = std::env::var_os("MACHINE_JIT_STEPS").is_some();
                 self.jit.compile_with(steps.len(), 1, |e, k| {{
                     let checked = k == 0 || lowered[k - 1];
                     // Only reached from a lowered step before it.
                     let follows = k >= 1 && lowered[k - 1];
+                    let before = e.ir_len();
+                    JIT_PHASE.with(|p| p.set([0; 3]));
                     lowered[k] = Self::jit_emit_step(e, &steps[k], k, checked, follows, fetch[k], units[k], &spec, &key);
+                    // `MACHINE_JIT_STEPS`: what each step adds to the IR.
+                    if log_steps {{
+                        let name = format!("{{:?}}", steps[k].step.instr);
+                        // (Its gate and checks, its decode state and fetch, its
+                        // timing entry and semantics, its retiring.)
+                        let end = e.ir_len();
+                        let p = JIT_PHASE.with(|p| p.get()).map(|v| if v < before {{ end }} else {{ v }});
+                        let (p0, p1) = (p[0].min(end), p[1].max(p[0]).min(end));
+                        let p2 = if p[2] < p1 {{ end }} else {{ p[2] }};
+                        eprintln!("machine-jit step: {{}} lowered {{}} insts {{}} gate {{}} fetch {{}} body {{}} retire {{}}", name.split(['(', ' ', '{{']).next().unwrap_or(""), lowered[k], end - before, p0 - before, p1 - p0, p2 - p1, end - p2);
+                    }}
                 }})
             }}
             None => None,
@@ -1045,6 +1059,7 @@ impl Gen<'_> {
         // Past the check: the processor runs.
         e.assume(std::mem::offset_of!(Self, halted), machine_jit::N::Bool, 0);
         }}
+        JIT_PHASE.with(|p| p.set([e.ir_len(), 0, 0]));
         // Past the gate, the step is the instruction's: what an interrupt's
         // path (which left the run) forgot holds again.
         assume(e);
@@ -1157,6 +1172,7 @@ impl Gen<'_> {
                 q
             }}
         }};
+        JIT_PHASE.with(|p| {{ let mut v = p.get(); v[1] = e.ir_len(); p.set(v); }});
         // The instruction: its timing entry on the state before it, then
         // its semantics.
         // `last`, as `run_<name>` sets it before the instruction runs (a
@@ -1190,6 +1206,7 @@ impl Gen<'_> {
             e.exit_on(r);
             return true;
         }};
+        JIT_PHASE.with(|p| {{ let mut v = p.get(); v[2] = e.ir_len(); p.set(v); }});
         // Retired in host code: the time (serial: the fetch for a step that
         // reached no bus space, then the cycles, the code unit and time
         // starting over; overlapped: what execution adds beyond the

@@ -165,6 +165,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-14 | measurement | speeds from the corpus (`bench/corpus_bench.py`): each manifest's workload from power-on on the free media, a window between each two of its state points; `--cold`: from each saved state | `lazy`, undrawn, G host instructions an emulated second: Lemmings 0.491 (its menu 0.32 to 0.38), Jetpack 0.719, One Must Fall 0.972 (its intro 1.5, its menu 0.62 to 0.75). From a loaded state the same code costs 2.2 times as much for the next 40 M instructions: a JIT core takes hundreds of millions to warm | kept | 878a211 |
 | 2026-11-14 | measurement | why a cold JIT is slow: counts of what the trace core does (`System::trace_counts`, the harness's `PLAY_TRACES`) and the engine's own times (`MACHINE_JIT_STATS`), on One Must Fall's menu from a loaded state | not a fault of loading: a compile is 16 ms (8,900 IR instructions and 35 KB of code for a run of 16 guest instructions), code not yet compiled costs 484 host instructions a guest instruction against 81 compiled, so a run pays for its compile after some 9,000 entries, which is what `HOT` waits for | kept (counts only) | 7444600 |
 | 2026-11-14 | JIT | a run recorded again over itself keeps its count of entries; and whether `HOT` is where it should be | no effect: the same 303 compiles, the corpus's figures the same to 0.1%. The runs recorded again are cold (a timer handler 18 times a second, pairs sharing a slot a few times a second). `HOT` at 4,096 / 8,192 / 16,384 / 32,768: One Must Fall 1.112 / 1.024 / 0.973 / 1.002 G, Jetpack 0.854 / 0.761 / 0.719 / 0.729, Lemmings 0.560 / 0.527 / 0.491 / 0.478 | not kept | experiments/2026-11-14-keep-entry-count.patch |
+| 2026-11-14 | measurement | what a compiled step is made of: `MACHINE_JIT_STEPS` logs each step's IR instructions, split at its gate, its fetch, its semantics and its retiring | One Must Fall (5,499 steps compiled): 572 IR instructions a step: gate and checks 126, fetch 4, semantics 351, retiring 91. A memory operand is 430 to 550; `INC r16` is 382 and `Jcc` 246, a flag read inlining the lazy record's whole materialisation for each width; a run's first step carries interrupt recognition (up to 1,000). Building twice is 10% of a compile | kept (the log only) | COMMIT |
 
 ## Entries
 
@@ -1338,16 +1339,65 @@ bus cycles, the devices caught up to it) and the hops between runs.
   replaced by another, and a lower one loses whatever the table does.
   What is left is the compile's own cost.
 
+### 2026-11-14: what a compiled step is made of
+
+- Why: a compile costs 16 ms, 550 IR instructions a guest instruction
+  (why a cold JIT is slow). Which instructions, and which part of each.
+- Change: a log, no behaviour. With `MACHINE_JIT_STEPS` set, each step
+  emitted says its instruction and how many IR instructions it added:
+  its gate and checks (the run's check, the speculation guards, reset,
+  interrupts, halted), its decode state and fetch charge, its timing
+  entry and semantics, and its retiring (time, devices due, the run's
+  code, going on). `Em::ir_len`, `JIT_PHASE`.
+- Measured, `lazy`, every step compiled in each corpus run (a run that
+  goes round logs its steps twice):
+  - One Must Fall, 5,499 steps: 572 IR instructions a step: gate 126
+    (22%), fetch 4, semantics 351 (61%), retiring 91 (16%). Lemmings,
+    912 steps: 637: gate 213 (33%), fetch 7, semantics 321, retiring 96.
+  - By instruction (One Must Fall; gate, semantics, retiring):
+    `MOV r8, rm8` 725 a step (154, 439, 128), 9% of all IR; `MOV r32,
+    rm32` 820 (260, 433, 122); `MOV rm32, r32` 706 (92, 515, 97); `Jcc`
+    330 (29, 246, 53), 6%; `ALU r32, rm32` 295 (29, 212, 51); `PUSH
+    r32` 1,027 (258, 644, 122); `LES` 1,455; `MOVS` 2,500 to 2,700
+    (the gate 900 to 1,050: its repeat's own).
+    Lemmings: `SHL/SHR rm8, 1` 2,083 (to video memory: 903, 1,083,
+    88), 16% of its IR; `INC r16` 424 (38, 382, 2); `LOOP` 334 (0, 43,
+    290).
+  - So: a memory operand is some 430 to 550 IR instructions (the
+    segment's check, the address, the regions, the time). An
+    instruction that only reads a flag is 250 to 380: `INC r16` keeps
+    CF, and reading CF with the lazy record's tag not known emits the
+    whole of `AluFlags_8`, `_16` and `_32` (every flag of every
+    operation) under a test of the tag, to take one bit of one of
+    them. A run's first step carries the interrupt recognition and its
+    exits: a run of one `INC r32` is 1,892 IR instructions, one of one
+    `Jcc` 2,481, in 244 blocks, with 34 loads and 20 stores of the
+    128-bit time.
+  - Building twice (a run that goes round): 45 of 69 compiles, 0.5 ms
+    a step built against 0.3: a tenth of all compile time. As designed
+    (the second build is what lets the loop keep what it knows).
+- Exactness: unchanged.
+- Outcome: the log kept (COMMIT). The open leads say what it points at.
+
 ## Open leads
 
-- **What a compile costs** (2026-11-14, why a cold JIT is slow): 16 ms
-  and 2.2 KB of host code a guest instruction's worth of run, which is
-  why `HOT` is 16,384 and a cold machine is slow for long. The IR built
-  once where the run does not go round (40% of a compile is building
-  it); less of it a step (550 IR instructions a guest instruction:
-  which steps, which checks); a cheaper first tier. Keeping a run's
-  count and two runs a slot do nothing while a compile costs this
-  (2026-11-14, a run's count kept).
+- **What a compile costs** (2026-11-14: why a cold JIT is slow; what a
+  compiled step is made of): 16 ms a run, 570 IR instructions a guest
+  instruction, which is why `HOT` is 16,384 and a cold machine is slow
+  for long. In the order the figures suggest:
+  a flag read with the lazy record's tag unknown as a call (or one
+  width's unit, by a test of the tag that leaves the run), not the
+  three units inlined (`Jcc` 246, `INC` 382);
+  the memory operand (430 to 550: what of the segment check, the
+  regions and the time is emitted for each access, and what a run
+  already knows);
+  the first step's interrupt recognition out of line (it leaves the
+  run when it finds one);
+  the exits (244 blocks for a run of one instruction: each stores what
+  it must; shared tails).
+  Each is less code as well as a quicker compile, so warm speed may
+  gain too. Keeping a run's count and two runs a slot do nothing while
+  a compile costs this (2026-11-14, a run's count kept).
 - **One Must Fall's intro** (1.5 G an emulated second, 400 host
   instructions a guest instruction: twice its menu).
 

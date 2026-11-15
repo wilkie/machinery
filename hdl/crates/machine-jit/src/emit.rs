@@ -1984,6 +1984,12 @@ impl<'a, 'f> Em<'a, 'f> {
     /// first build stores what is owed and knows nothing past it but the
     /// locals; a second (`repeat_plans`) passes the fields the loop holds as
     /// host values to the head and keeps the constants it keeps.
+    /// How many IR instructions the function has so far (for
+    /// `MACHINE_JIT_STEPS`: what each step of a run adds).
+    pub fn ir_len(&self) -> usize {
+        self.b.func.dfg.num_insts()
+    }
+
     pub fn repeat_head(&mut self) -> Option<Block> {
         if !self.live {
             return None;

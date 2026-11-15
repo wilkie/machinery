@@ -19,3 +19,5 @@ simulators/test/*/SingleStepTests/
 # Fetched and built media (media/fetch.sh, media/build.sh)
 media/cache/
 media/built/
+
+__pycache__/

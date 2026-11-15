@@ -159,7 +159,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-13 | language | `derived` state, memories and bundle fields (SPEC 8.3c): the VGA's and the segment cache's emulator state declared as following from the hardware's, kept by the compiler (no hand-written updates) | no change: Lemmings 0.348 G, Jetpack 0.661 G, One Must Fall 0.579 G; `jit` exact; 60 shots, the real-mode vectors (correctness and timing) the same | kept | 2b119f7 |
 | 2026-11-14 | conformance | what the concession profiles keep, measured: `observe` (pictures a frame, sample streams), `keeps of` contracts and `machine conform` (SPEC 12.1) | `jit` = `emulate` on every frame, sample and byte in three games; `blocks` against `jit`: Lemmings the same pictures a frame apart (13 lines at most), One Must Fall and Jetpack play another game; `lazy` against `blocks`: the same run, 0 to 3.5% of frames over 24 lines apart | kept | c669b51 |
 | 2026-11-14 | conformance | a concession in itself: saved states (any profile's build loads one), every profile run from each for a stretch, contracts with a `local` part (SPEC 12.2); and whether the long-run divergence is the profile's or the program's | from 37 states of three games, 2 M steps each: `jit` = `emulate`; `blocks` draws and plays as `jit` but for 3 Lemmings frames a line off; `lazy` at most 46 lines of a frame off. One Must Fall under exact `jit` with its key a frame later diverges further than `blocks` does | kept | 1626436 |
-| 2026-11-14 | conformance | a corpus any clone can make: saved states without media (`mem ... { media }`: only the blocks written, a hash of the rest), the free media fetched and built by `media/` at the repository's root, manifests (`hdl/corpus/*.corpus`) from which `machine conform --corpus` derives the states under `reference` from power-on and checks their fingerprints (SPEC 12.3) | a state 6 MB where it was 41; 36 states of three games derived in under 2 minutes a case, the same fingerprints derived again; `jit` = `emulate`, `blocks` draws and plays as `jit`, `lazy` up to 105 lines of a frame off (its local claim widened from 64 to 128) | kept | COMMIT |
+| 2026-11-14 | conformance | a corpus any clone can make: saved states without media (`mem ... { media }`: only the blocks written, a hash of the rest), the free media fetched and built by `media/` at the repository's root, manifests (`hdl/corpus/*.corpus`) from which `machine conform --corpus` derives the states under `reference` from power-on and checks their fingerprints (SPEC 12.3) | a state 6 MB where it was 41; 36 states of three games derived in under 2 minutes a case, the same fingerprints derived again; `jit` = `emulate`, `blocks` draws and plays as `jit`, `lazy` up to 105 lines of a frame off (its local claim widened from 64 to 128) | kept | 68829a0 |
 
 ## Entries
 
@@ -1173,7 +1173,7 @@ bus cycles, the devices caught up to it) and the hops between runs.
   not go on as the saved one does (it has compiled nothing yet, and such
   a profile ends its runs where its compiled code does); the test claims
   it of exact profiles only.
-- Outcome: kept (COMMIT).
+- Outcome: kept (68829a0).
 
 ## Open leads
 

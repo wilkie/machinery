@@ -1,0 +1,60 @@
+# Applies to 68386c6. A run recorded again over itself keeps its count of entries
+# (and waits twice as long each time it is recorded over its own compiled code).
+# Not kept: no effect (see CHRONICLE.md, 2026-11-14: a run's count kept).
+diff --git a/hdl/crates/machine-model/src/gen/jit.rs b/hdl/crates/machine-model/src/gen/jit.rs
+index 5e94967..5ee21cd 100644
+--- a/hdl/crates/machine-model/src/gen/jit.rs
++++ b/hdl/crates/machine-model/src/gen/jit.rs
+@@ -67,14 +67,14 @@ impl Gen<'_> {
+         if !self.jit {
+             return "";
+         }
+-        "    /// Compiled code for the run after its first instruction, what each\n    /// of its steps was compiled with, and how often the run has been\n    /// entered.\n    pub code: machine_jit::Code,\n    pub jit_steps: Vec<JitStep>,\n    pub hits: u32,\n    /// Entries its guard turned away: past a few, it is compiled again\n    /// for the values then.\n    pub guard_fails: u32,\n    /// The steps its compiled code has made, and the tier it is compiled\n    /// at (0 quick; past `HOT2` steps a step, compiled again optimised).\n    pub exec: u64,\n    pub tier: u8,\n"
++        "    /// Compiled code for the run after its first instruction, what each\n    /// of its steps was compiled with, and how often the run has been\n    /// entered.\n    pub code: machine_jit::Code,\n    pub jit_steps: Vec<JitStep>,\n    pub hits: u32,\n    /// Entries its guard turned away: past a few, it is compiled again\n    /// for the values then.\n    pub guard_fails: u32,\n    /// The steps its compiled code has made, and the tier it is compiled\n    /// at (0 quick; past `HOT2` steps a step, compiled again optimised).\n    pub exec: u64,\n    pub tier: u8,\n    /// How often it was recorded again over its own compiled code (its\n    /// page written): each time it waits twice as long to be compiled.\n    pub redone: u8,\n"
+     }
+ 
+     pub(crate) fn jit_trace_init(&self) -> &'static str {
+         if !self.jit {
+             return "";
+         }
+-        "code: machine_jit::Code::default(), jit_steps: Vec::new(), hits: 0, guard_fails: 0, exec: 0, tier: 0, "
++        "code: machine_jit::Code::default(), jit_steps: Vec::new(), hits: 0, guard_fails: 0, exec: 0, tier: 0, redone: 0, "
+     }
+ 
+     /// What a compiled step is compiled with (beside the trace types).
+@@ -311,7 +311,7 @@ impl Gen<'_> {
+         let cold = match self.traces[slot].as_mut() {{
+             Some(t) if t.code.addr().is_none() => {{
+                 t.hits = t.hits.saturating_add(1);
+-                Some(t.hits == Self::jit_hot() && !t.steps.is_empty())
++                Some(t.hits == Self::jit_hot().saturating_mul(1 << t.redone.min(8)) && !t.steps.is_empty())
+             }}
+             _ => None,
+         }};
+diff --git a/hdl/crates/machine-model/src/gen/trace.rs b/hdl/crates/machine-model/src/gen/trace.rs
+index 90f9c6e..c759a74 100644
+--- a/hdl/crates/machine-model/src/gen/trace.rs
++++ b/hdl/crates/machine-model/src/gen/trace.rs
+@@ -589,6 +589,13 @@ impl Gen<'_> {
+         // restored.
+         let pc0 = ident(&self.regs[&p.pc[0]].1.name);
+         let had_code = if self.jit { "o.code.addr().is_some()" } else { "false" };
++        // (The JIT core: a run recorded again over itself keeps how often
++        // it was entered; over its own compiled code, it waits longer.)
++        let carry = if self.jit {
++            "                if let Some(o) = self.traces[slot].as_ref().filter(|_| k == 1 || k == 2) {\n                    t.redone = o.redone;\n                    if k == 1 { t.hits = o.hits; } else { t.redone = t.redone.saturating_add(1); }\n                }\n"
++        } else {
++            ""
++        };
+         let mut save = String::new();
+         let mut restore = String::new();
+         for l in &self.latches {
+@@ -919,7 +926,7 @@ impl Gen<'_> {
+                     Some(o) => 1 + 2 * usize::from(!(o.phys == t.phys && o.pc == t.pc && o.key == t.key)) + usize::from({had_code}),
+                 }};
+                 self.tr_stat[k] += 1;
+-                self.traces[slot] = Some(t);
++{carry}                self.traces[slot] = Some(t);
+             }}
+         }}
+     }}

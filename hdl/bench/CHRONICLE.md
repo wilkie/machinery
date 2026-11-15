@@ -165,7 +165,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-14 | measurement | speeds from the corpus (`bench/corpus_bench.py`): each manifest's workload from power-on on the free media, a window between each two of its state points; `--cold`: from each saved state | `lazy`, undrawn, G host instructions an emulated second: Lemmings 0.491 (its menu 0.32 to 0.38), Jetpack 0.719, One Must Fall 0.972 (its intro 1.5, its menu 0.62 to 0.75). From a loaded state the same code costs 2.2 times as much for the next 40 M instructions: a JIT core takes hundreds of millions to warm | kept | 878a211 |
 | 2026-11-14 | measurement | why a cold JIT is slow: counts of what the trace core does (`System::trace_counts`, the harness's `PLAY_TRACES`) and the engine's own times (`MACHINE_JIT_STATS`), on One Must Fall's menu from a loaded state | not a fault of loading: a compile is 16 ms (8,900 IR instructions and 35 KB of code for a run of 16 guest instructions), code not yet compiled costs 484 host instructions a guest instruction against 81 compiled, so a run pays for its compile after some 9,000 entries, which is what `HOT` waits for | kept (counts only) | 7444600 |
 | 2026-11-14 | JIT | a run recorded again over itself keeps its count of entries; and whether `HOT` is where it should be | no effect: the same 303 compiles, the corpus's figures the same to 0.1%. The runs recorded again are cold (a timer handler 18 times a second, pairs sharing a slot a few times a second). `HOT` at 4,096 / 8,192 / 16,384 / 32,768: One Must Fall 1.112 / 1.024 / 0.973 / 1.002 G, Jetpack 0.854 / 0.761 / 0.719 / 0.729, Lemmings 0.560 / 0.527 / 0.491 / 0.478 | not kept | experiments/2026-11-14-keep-entry-count.patch |
-| 2026-11-14 | measurement | what a compiled step is made of: `MACHINE_JIT_STEPS` logs each step's IR instructions, split at its gate, its fetch, its semantics and its retiring | One Must Fall (5,499 steps compiled): 572 IR instructions a step: gate and checks 126, fetch 4, semantics 351, retiring 91. A memory operand is 430 to 550; `INC r16` is 382 and `Jcc` 246, a flag read inlining the lazy record's whole materialisation for each width; a run's first step carries interrupt recognition (up to 1,000). Building twice is 10% of a compile | kept (the log only) | COMMIT |
+| 2026-11-14 | measurement | what a compiled step is made of: `MACHINE_JIT_STEPS` logs each step's IR instructions, split at its gate, its fetch, its semantics and its retiring | One Must Fall (5,499 steps compiled): 572 IR instructions a step: gate and checks 126, fetch 4, semantics 351, retiring 91. A memory operand is 430 to 550; `INC r16` is 382 and `Jcc` 246, a flag read inlining the lazy record's whole materialisation for each width; a run's first step carries interrupt recognition (up to 1,000). Building twice is 10% of a compile | kept (the log only) | f84fa3c |
 
 ## Entries
 
@@ -1377,7 +1377,7 @@ bus cycles, the devices caught up to it) and the hops between runs.
     a step built against 0.3: a tenth of all compile time. As designed
     (the second build is what lets the loop keep what it knows).
 - Exactness: unchanged.
-- Outcome: the log kept (COMMIT). The open leads say what it points at.
+- Outcome: the log kept (f84fa3c). The open leads say what it points at.
 
 ## Open leads
 

@@ -166,6 +166,8 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-14 | measurement | why a cold JIT is slow: counts of what the trace core does (`System::trace_counts`, the harness's `PLAY_TRACES`) and the engine's own times (`MACHINE_JIT_STATS`), on One Must Fall's menu from a loaded state | not a fault of loading: a compile is 16 ms (8,900 IR instructions and 35 KB of code for a run of 16 guest instructions), code not yet compiled costs 484 host instructions a guest instruction against 81 compiled, so a run pays for its compile after some 9,000 entries, which is what `HOT` waits for | kept (counts only) | 7444600 |
 | 2026-11-14 | JIT | a run recorded again over itself keeps its count of entries; and whether `HOT` is where it should be | no effect: the same 303 compiles, the corpus's figures the same to 0.1%. The runs recorded again are cold (a timer handler 18 times a second, pairs sharing a slot a few times a second). `HOT` at 4,096 / 8,192 / 16,384 / 32,768: One Must Fall 1.112 / 1.024 / 0.973 / 1.002 G, Jetpack 0.854 / 0.761 / 0.719 / 0.729, Lemmings 0.560 / 0.527 / 0.491 / 0.478 | not kept | experiments/2026-11-14-keep-entry-count.patch |
 | 2026-11-14 | measurement | what a compiled step is made of: `MACHINE_JIT_STEPS` logs each step's IR instructions, split at its gate, its fetch, its semantics and its retiring | One Must Fall (5,499 steps compiled): 572 IR instructions a step: gate and checks 126, fetch 4, semantics 351, retiring 91. A memory operand is 430 to 550; `INC r16` is 382 and `Jcc` 246, a flag read inlining the lazy record's whole materialisation for each width; a run's first step carries interrupt recognition (up to 1,000). Building twice is 10% of a compile | kept (the log only) | f84fa3c |
+| 2026-11-15 | JIT | dead trials pruned: a trial of inlining that came out too big was left in the function behind a branch on a constant, and compiled; `sink::prune` turns such branches into jumps and takes out what nothing reaches | 19% of the IR gone, 12% of the code bytes; `lazy`, undrawn, G host instructions an emulated second: Jetpack 0.719 to 0.699, Lemmings 0.491 to 0.480, One Must Fall 0.972 to 0.944 | kept | COMMIT |
+| 2026-11-15 | JIT | a lazy flag read as a call: each field of the lazy view read through a synthesized fn, inlined under its own budget where the record is known, called where not | One Must Fall to 400 M instructions: 107.35 G host instructions without, 106.95 G with (budget 60): 0.4%, 1% of the IR. The flag reads were not where the IR is | not kept | experiments/2026-11-15-lazy-readers.patch |
 
 ## Entries
 
@@ -1379,15 +1381,53 @@ bus cycles, the devices caught up to it) and the hops between runs.
 - Exactness: unchanged.
 - Outcome: the log kept (f84fa3c). The open leads say what it points at.
 
+### 2026-11-15: dead trials pruned; flag reads as calls
+
+- Idea, the second first: a flag read with the lazy record's tag
+  unknown emits every unit that may have written the flags (what a
+  compiled step is made of): make the read a fn, which the JIT inlines
+  where what it knows folds it and calls where not (`try_inline`).
+- Found on the way: `try_inline` emits the fn in line up to its budget
+  (400 IR instructions) behind `brif 1`, and when it comes out too big
+  sets the constant to 0 and emits the call: the trial stays in the
+  function. With its optimiser off Cranelift does not fold the branch,
+  and compiles the trial.
+- Change kept: `sink::prune`, before the other passes: a `brif` on a
+  constant becomes a jump, and the blocks nothing reaches leave the
+  layout (`MACHINE_JIT_NO_PRUNE` leaves them, to compare; the engine's
+  stats count what is in the layout, and what was pruned).
+- Measured. One Must Fall to 400 M instructions from power-on, `lazy`,
+  230 compiles: 1,387 K IR instructions and 7.29 MB of code without,
+  1,185 K and 6.38 MB with (275 K pruned); the run's host instructions
+  110.63 G and 107.35 G (3.0%); the same memory and time at the end.
+  The corpus (`corpus_bench.py --profiles lazy`): Jetpack 0.719 to
+  0.699 G an emulated second, Lemmings 0.491 to 0.480, One Must Fall
+  0.972 to 0.944.
+- Change not kept: `lazy.rs` makes each field of a lazy view a fn
+  (`EFLAGS_lazy_CF()`...) and a read its call; the generator outlines
+  them whatever their size and gives their trials a budget of their own
+  (`JIT_TRIAL_READER`). Same run: at a budget of 400 nothing changes
+  (a read inlined is under 400: none was ever called); at 200, 100 and
+  60: 107.12, 107.02 and 106.95 G (0.4% at best), 1,172 K IR
+  instructions (1%); at 30 the folded reads are called too: 110.22 G,
+  and another run (5 more compiles, another memory at the end: under
+  `lazy`, what is inlined moves where devices are caught up).
+  So flag reads are not where the IR is: `INC`'s 382 and `Jcc`'s 246
+  were read off single steps, not measured.
+- Exactness: the pruned code never ran.
+- Outcome: the pruning kept (COMMIT); the readers not
+  (`experiments/2026-11-15-lazy-readers.patch`). Next, IR attributed to
+  the fns that emit it rather than guessed from instructions' totals.
+
 ## Open leads
 
 - **What a compile costs** (2026-11-14: why a cold JIT is slow; what a
   compiled step is made of): 16 ms a run, 570 IR instructions a guest
   instruction, which is why `HOT` is 16,384 and a cold machine is slow
   for long. In the order the figures suggest:
-  a flag read with the lazy record's tag unknown as a call (or one
-  width's unit, by a test of the tag that leaves the run), not the
-  three units inlined (`Jcc` 246, `INC` 382);
+  (not the flag reads: 2026-11-15, flag reads as calls; a failed
+  trial's own emitting, 40% of a compile being the building, is still
+  paid: remember which fns fail their trials where little is known);
   the memory operand (430 to 550: what of the segment check, the
   regions and the time is emitted for each access, and what a run
   already knows);

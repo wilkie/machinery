@@ -32,6 +32,49 @@ fn pure(func: &Function, inst: Inst) -> bool {
 
 /// The blocks only rare paths reach: marked cold, or reached only from cold
 /// ones.
+/// What cannot run, taken out: a branch on a constant becomes a jump (a
+/// trial of inlining that came out too big is left behind such a branch:
+/// `Em::try_inline`), and the blocks nothing then reaches leave the
+/// function. Cranelift folds neither with its optimiser off, and would
+/// compile them. How many instructions left.
+pub fn prune(func: &mut Function) -> usize {
+    let Some(entry) = func.layout.entry_block() else { return 0 };
+    let blocks: Vec<Block> = func.layout.blocks().collect();
+    for &b in &blocks {
+        let Some(inst) = func.layout.last_inst(b) else { continue };
+        let InstructionData::Brif { arg, blocks: dests, .. } = func.dfg.insts[inst] else { continue };
+        let ValueDef::Result(def, _) = func.dfg.value_def(func.dfg.resolve_aliases(arg)) else { continue };
+        let InstructionData::UnaryImm { opcode: Opcode::Iconst, imm } = func.dfg.insts[def] else { continue };
+        let destination = dests[usize::from(imm.bits() == 0)];
+        func.dfg.insts[inst] = InstructionData::Jump { opcode: Opcode::Jump, destination };
+    }
+    let mut reached: EntitySet<Block> = EntitySet::new();
+    let mut work = vec![entry];
+    reached.insert(entry);
+    while let Some(b) = work.pop() {
+        let Some(inst) = func.layout.last_inst(b) else { continue };
+        for dest in func.dfg.insts[inst].branch_destination(&func.dfg.jump_tables, &func.dfg.exception_tables) {
+            let t = dest.block(&func.dfg.value_lists);
+            if !reached.contains(t) {
+                reached.insert(t);
+                work.push(t);
+            }
+        }
+    }
+    let mut gone = 0;
+    for b in blocks {
+        if reached.contains(b) {
+            continue;
+        }
+        while let Some(inst) = func.layout.first_inst(b) {
+            func.layout.remove_inst(inst);
+            gone += 1;
+        }
+        func.layout.remove_block(b);
+    }
+    gone
+}
+
 fn cold_blocks(func: &Function) -> EntitySet<Block> {
     let mut cold: EntitySet<Block> = EntitySet::new();
     let Some(entry) = func.layout.entry_block() else { return cold };

@@ -1,0 +1,158 @@
+# Applies to e9fd26a with the prune pass (machine-jit sink.rs/lib.rs) of the next commit, which this diff leaves out.
+# A lazy view's field read as a call of a synthesized reader fn, with its own inlining budget.
+# Not kept: 0.4% (see CHRONICLE.md, 2026-11-15: dead trials pruned; flag reads as calls).
+diff --git a/hdl/crates/machine-model/src/gen/jit.rs b/hdl/crates/machine-model/src/gen/jit.rs
+index 1995f0a..6db2642 100644
+--- a/hdl/crates/machine-model/src/gen/jit.rs
++++ b/hdl/crates/machine-model/src/gen/jit.rs
+@@ -46,6 +46,11 @@ const JIT_TRIAL: usize = 400;
+ /// latched blit (`movsb` in a `loop`) 1000 saves 6%; for every fn it costs
+ /// One Must Fall 13% in compiling.
+ const JIT_TRIAL_ONCE: usize = 1000;
++/// The same for a lazy view's reader (`hir::IsaInfo::lazy_readers`): one
++/// field of the record, inlined where the record is known (the unit that
++/// wrote it, often its operation: a bit), called where it is not (every
++/// unit that may have, under a test of the tag).
++const JIT_TRIAL_READER: usize = 400;
+ 
+ impl Gen<'_> {
+     pub(crate) fn jit_fields(&self) -> &'static str {
+@@ -1595,7 +1600,7 @@ impl Gen<'_> {
+             }
+         }
+         let _ = write!(self.out, "    /// Registers and latches narrower than their native type.\n    #[allow(unused_variables)]\n    fn jit_declare_bits(e: &mut machine_jit::Em) {{\n{narrow}    }}\n");
+-        let _ = write!(self.out, "    /// The host instructions an outlined fn may take inlined (`JIT_TRIAL`\n    /// in the generator; `MACHINE_JIT_TRIAL` overrides it, for tuning).\n    #[allow(dead_code)]\n    fn jit_trial_budget() -> usize {{\n        static B: std::sync::OnceLock<usize> = std::sync::OnceLock::new();\n        *B.get_or_init(|| std::env::var(\"MACHINE_JIT_TRIAL\").ok().and_then(|v| v.parse().ok()).unwrap_or({JIT_TRIAL}))\n    }}\n    /// The same for a string instruction's element when it is not\n    /// repeating (`JIT_TRIAL_ONCE`; `MACHINE_JIT_TRIAL_ONCE`).\n    #[allow(dead_code)]\n    fn jit_trial_budget_once() -> usize {{\n        static B: std::sync::OnceLock<usize> = std::sync::OnceLock::new();\n        *B.get_or_init(|| std::env::var(\"MACHINE_JIT_TRIAL_ONCE\").ok().and_then(|v| v.parse().ok()).unwrap_or({JIT_TRIAL_ONCE}))\n    }}\n");
++        let _ = write!(self.out, "    /// The host instructions an outlined fn may take inlined (`JIT_TRIAL`\n    /// in the generator; `MACHINE_JIT_TRIAL` overrides it, for tuning).\n    #[allow(dead_code)]\n    fn jit_trial_budget() -> usize {{\n        static B: std::sync::OnceLock<usize> = std::sync::OnceLock::new();\n        *B.get_or_init(|| std::env::var(\"MACHINE_JIT_TRIAL\").ok().and_then(|v| v.parse().ok()).unwrap_or({JIT_TRIAL}))\n    }}\n    /// The same for a lazy view's reader (`JIT_TRIAL_READER`;\n    /// `MACHINE_JIT_TRIAL_READER`).\n    #[allow(dead_code)]\n    fn jit_trial_budget_reader() -> usize {{\n        static B: std::sync::OnceLock<usize> = std::sync::OnceLock::new();\n        *B.get_or_init(|| std::env::var(\"MACHINE_JIT_TRIAL_READER\").ok().and_then(|v| v.parse().ok()).unwrap_or({JIT_TRIAL_READER}))\n    }}\n    /// The same for a string instruction's element when it is not\n    /// repeating (`JIT_TRIAL_ONCE`; `MACHINE_JIT_TRIAL_ONCE`).\n    #[allow(dead_code)]\n    fn jit_trial_budget_once() -> usize {{\n        static B: std::sync::OnceLock<usize> = std::sync::OnceLock::new();\n        *B.get_or_init(|| std::env::var(\"MACHINE_JIT_TRIAL_ONCE\").ok().and_then(|v| v.parse().ok()).unwrap_or({JIT_TRIAL_ONCE}))\n    }}\n");
+         self.out.push_str(&out);
+         Ok(())
+     }
+diff --git a/hdl/crates/machine-model/src/gen/lower.rs b/hdl/crates/machine-model/src/gen/lower.rs
+index 3ef0f9b..4ec81ae 100644
+--- a/hdl/crates/machine-model/src/gen/lower.rs
++++ b/hdl/crates/machine-model/src/gen/lower.rs
+@@ -384,7 +384,8 @@ impl Gen<'_> {
+                 };
+                 let call = format!("{flat}let r = {invoke}; {pending}r");
+                 if self.jit_fns.borrow().contains(d) {
+-                    let _ = write!(s, "e.try_inline(Self::jit_trial_budget(), |e| Self::jf_{}(e{}), |e| {{ {call} }}) }}", ident(&f.name), inline_args.concat());
++                    let budget = if self.isa.lazy_readers.contains(d) { "jit_trial_budget_reader" } else { "jit_trial_budget" };
++                    let _ = write!(s, "e.try_inline(Self::{budget}(), |e| Self::jf_{}(e{}), |e| {{ {call} }}) }}", ident(&f.name), inline_args.concat());
+                 } else {
+                     let _ = write!(s, "{call} }}");
+                 }
+@@ -1266,7 +1267,9 @@ impl Gen<'_> {
+                     !matches!(t, Ty::Operand(_) | Ty::OperandTail(_)) && self.jleaves(t).is_ok()
+                 });
+                 let ok_ret = !Self::jagg_ty(&f.ret) && self.jleaves(&f.ret).is_ok() || matches!(f.ret, Ty::Unit | Ty::Never);
+-                if c > JIT_INLINE && ok_params && ok_ret && !f.external {
++                // (A lazy view's reader: every unit that may have written
++                // the view, where the record is not known.)
++                if (c > JIT_INLINE || self.isa.lazy_readers.contains(d)) && ok_params && ok_ret && !f.external {
+                     out.insert(*d);
+                 }
+             }
+diff --git a/hdl/crates/machine-sema/src/check/isa.rs b/hdl/crates/machine-sema/src/check/isa.rs
+index 29033a6..a730e05 100644
+--- a/hdl/crates/machine-sema/src/check/isa.rs
++++ b/hdl/crates/machine-sema/src/check/isa.rs
+@@ -168,6 +168,7 @@ impl Checker<'_> {
+             split_cycles: None,
+             serial_fetch: false,
+             lazy_records: Vec::new(),
++            lazy_readers: Vec::new(),
+             interrupt_schedule: None,
+             fault_schedule: None,
+         });
+diff --git a/hdl/crates/machine-sema/src/hir.rs b/hdl/crates/machine-sema/src/hir.rs
+index 3facf55..778a268 100644
+--- a/hdl/crates/machine-sema/src/hir.rs
++++ b/hdl/crates/machine-sema/src/hir.rs
+@@ -610,6 +610,9 @@ pub struct IsaInfo {
+     /// The hidden registers of lazy views' records (`crate::lazy`):
+     /// written by every write of their views.
+     pub lazy_records: Vec<DefId>,
++    /// The fns that read a lazy view's fields (`crate::lazy`): big where
++    /// the record is not known, a field's bit where it is.
++    pub lazy_readers: Vec<DefId>,
+     /// `interrupt =>` and `fault =>` (with `vector`) in a `schedules` table.
+     pub interrupt_schedule: Option<TimingExpr>,
+     pub fault_schedule: Option<TimingExpr>,
+diff --git a/hdl/crates/machine-sema/src/lazy.rs b/hdl/crates/machine-sema/src/lazy.rs
+index 088f80d..d501e0e 100644
+--- a/hdl/crates/machine-sema/src/lazy.rs
++++ b/hdl/crates/machine-sema/src/lazy.rs
+@@ -47,6 +47,11 @@ struct Lazy {
+     mask: DefId,
+     /// The view's bits of `R`.
+     vbits: u128,
++    /// Per field of the view, the fn that reads it (`view_field_body`): a
++    /// read is a call, so that a backend may fold it where the record is
++    /// known and call it where it is not, rather than work every unit out
++    /// in line at every read.
++    readers: Vec<DefId>,
+ }
+ 
+ fn bits(off: u32, width: u32) -> u128 {
+@@ -158,6 +163,16 @@ fn apply_one(hir: &mut Hir, isa: usize, reg: DefId, view: u32, next: &mut u32) -
+     }
+     let tag = fresh(format!("{}_lazy_tag", r.name), Ty::UInt(8), &mut hidden);
+     let mask = fresh(format!("{}_lazy_mask", r.name), Ty::UInt(w), &mut hidden);
++    let readers: Vec<DefId> = v
++        .mapping
++        .iter()
++        .map(|_| {
++            let def = DefId(*next);
++            *next += 1;
++            def
++        })
++        .collect();
++    hir.isas[isa].lazy_readers.extend(readers.iter().copied());
+     hir.isas[isa].lazy_records.extend(hidden.iter().map(|r| r.def));
+     hir.isas[isa].registers.extend(hidden);
+     let lz = Lazy {
+@@ -173,6 +188,7 @@ fn apply_one(hir: &mut Hir, isa: usize, reg: DefId, view: u32, next: &mut u32) -
+         tag,
+         mask,
+         vbits,
++        readers,
+     };
+     let views: Vec<Vec<u32>> = r.views.iter().map(|v| v.mapping.clone()).collect();
+     let mut rw = Rw { lz: &lz, views: &views, view, err: None };
+@@ -243,6 +259,21 @@ fn apply_one(hir: &mut Hir, isa: usize, reg: DefId, view: u32, next: &mut u32) -
+     for t in hir.tests.iter_mut().filter(|t| t.isa == Some(isa_def)) {
+         rw.block(&mut t.body, &mut t.locals);
+     }
++    // The readers (after the rewrite: their bodies are the reads themselves).
++    for (j, &f) in lz.mapping.iter().enumerate() {
++        let span = Span::DUMMY;
++        let x = rw.view_field_body(j, span);
++        let ret = x.ty.clone();
++        hir.isas[isa].fns.push(FnBody {
++            def: lz.readers[j],
++            name: format!("{}_lazy_{}", r.name, r.fields[f as usize].name),
++            locals: Vec::new(),
++            params: Vec::new(),
++            ret,
++            body: Block { stmts: vec![stmt(StmtKind::Return(Some(x)), span)], span },
++            external: false,
++        });
++    }
+     match rw.err {
+         Some(e) => Err(e),
+         None => Ok(()),
+@@ -323,8 +354,14 @@ impl Rw<'_> {
+         ex(ExprKind::RegField(self.lz.reg, f), self.lz.fields[f as usize].2.clone(), span)
+     }
+ 
+-    /// The lazy view's field `j`, read.
++    /// The lazy view's field `j`, read: its reader, called.
+     fn view_field(&self, j: usize, span: Span) -> Expr {
++        let f = self.lz.mapping[j];
++        ex(ExprKind::FnCall(self.lz.readers[j], Vec::new()), self.lz.fields[f as usize].2.clone(), span)
++    }
++
++    /// What field `j`'s reader works out.
++    fn view_field_body(&self, j: usize, span: Span) -> Expr {
+         let f = self.lz.mapping[j];
+         let (off, width, fty) = self.lz.fields[f as usize].clone();
+         let mut arms: Vec<Arm> = (0..self.lz.units.len())

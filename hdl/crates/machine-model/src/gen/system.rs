@@ -158,7 +158,7 @@ impl<'a> Gen<'a> {
             let model = comp.model.as_ref().ok_or_else(|| GenError::new(format!("observable `{}`: its component has no model", o.name)))?;
             let (values, bytes) = self.observe_values(model, &o.what, "@R@", &o.name)?;
             let (key, code) = match (&o.at, &o.what) {
-                (hir::ObservedAt::State(_, s), _) => ((comp.def, false, *s), format!("@R@.observed.snap({k}, {values}, {bytes}, {});\n", o.by)),
+                (hir::ObservedAt::State(_, s), _) => ((comp.def, false, *s), format!("@R@.observed.snap({k}, {values}, {bytes}, {}, {});\n", o.by, o.cell)),
                 (hir::ObservedAt::Write, hir::Observed::Mem(_, m)) => ((comp.def, true, *m), format!("@R@.observed.wrote({k}, (@V@) as u128, {bytes});\n")),
                 _ => continue,
             };
@@ -2379,7 +2379,7 @@ impl<'a> Gen<'a> {
                             self.observe_values(i.model, &o.what, &format!("b.{}", ident(&i.name)), name)?
                         }
                     };
-                    format!("vec![rt::observe::snapshot({values}, {bytes}, {})]", o.by)
+                    format!("vec![rt::observe::snapshot({values}, {bytes}, {}, {})]", o.by, o.cell)
                 }
                 (_, hir::Observed::State(ii, _) | hir::Observed::Mem(ii, _)) => format!("b.{}.observed.of({k})", ident(&insts[*ii as usize].name)),
             };
@@ -2389,6 +2389,7 @@ impl<'a> Gen<'a> {
         // marks, the board's own, and each component's states and memories.
         let mut save_devs = String::new();
         let mut load_devs = String::new();
+        let mut observe_on = String::new();
         for i in insts.iter() {
             let n = ident(&i.name);
             let _ = writeln!(save_devs, "            w.section(\"dev.{n}\", |o| b.{n}.save(o));");
@@ -2397,7 +2398,8 @@ impl<'a> Gen<'a> {
                 let _ = writeln!(load_devs, "            b.{n}.memo_clear();");
             }
             if self.observe_hooks.borrow().iter().any(|(k, code)| k.0 == i.comp.def && code.contains("observed")) {
-                let _ = writeln!(load_devs, "            b.{n}.observed = rt::observe::Log::default();");
+                let _ = writeln!(load_devs, "            b.{n}.observed = rt::observe::Log::new(b.{n}.observed.on);");
+                let _ = writeln!(observe_on, "            b.{n}.observed = rt::observe::Log::new(on);");
             }
         }
         // Host entry points: a model's fns with a live context.
@@ -2615,6 +2617,13 @@ impl<'a> Gen<'a> {
             self.code_changed();
             Ok(())
         }}
+        /// Whether the system's observables are recorded as it runs (SPEC
+        /// 12.1; off from reset: a run that is not compared records none).
+        /// Turning it on or off forgets what was recorded.
+        pub fn observe(&mut self, on: bool) {{
+            let b = &mut self.{cpu_name}.bus;
+            let _ = (&b, on);
+{observe_on}        }}
         /// The run's observations (SPEC 12.1), at its end: every device
         /// caught up, then each observable's entries: what its trigger
         /// recorded as the machine ran, or a snapshot now.

@@ -160,6 +160,8 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-14 | conformance | what the concession profiles keep, measured: `observe` (pictures a frame, sample streams), `keeps of` contracts and `machine conform` (SPEC 12.1) | `jit` = `emulate` on every frame, sample and byte in three games; `blocks` against `jit`: Lemmings the same pictures a frame apart (13 lines at most), One Must Fall and Jetpack play another game; `lazy` against `blocks`: the same run, 0 to 3.5% of frames over 24 lines apart | kept | c669b51 |
 | 2026-11-14 | conformance | a concession in itself: saved states (any profile's build loads one), every profile run from each for a stretch, contracts with a `local` part (SPEC 12.2); and whether the long-run divergence is the profile's or the program's | from 37 states of three games, 2 M steps each: `jit` = `emulate`; `blocks` draws and plays as `jit` but for 3 Lemmings frames a line off; `lazy` at most 46 lines of a frame off. One Must Fall under exact `jit` with its key a frame later diverges further than `blocks` does | kept | 1626436 |
 | 2026-11-14 | conformance | a corpus any clone can make: saved states without media (`mem ... { media }`: only the blocks written, a hash of the rest), the free media fetched and built by `media/` at the repository's root, manifests (`hdl/corpus/*.corpus`) from which `machine conform --corpus` derives the states under `reference` from power-on and checks their fingerprints (SPEC 12.3) | a state 6 MB where it was 41; 36 states of three games derived in under 2 minutes a case, the same fingerprints derived again; `jit` = `emulate`, `blocks` draws and plays as `jit`, `lazy` up to 105 lines of a frame off (its local claim widened from 64 to 128) | kept | 68829a0 |
+| 2026-11-14 | conformance | how much of a picture differs: an observable taken `by N in C` is hashed in cells of C values too, and a relation may be `within N cells` (SPEC 12.1) | `lazy` against `blocks` over the corpus: all but 8 of 1,280 frames within 64 of 43,200 cells (0.15%); five within 0.65%; three frames of one Jetpack screen change 3 to 10%. The claim by rows (128 of 480) said none of this | kept | COMMIT |
+| 2026-11-14 | observation | recording observables is off unless asked for (`System::observe(true)`): since c669b51 every build hashed the whole frame at every frame, compared or not | `lazy`, undrawn, host instructions an emulated second: Lemmings 1.524 G to 0.348 G, Jetpack 1.840 G to 0.662 G, One Must Fall 1.755 G to 0.578 G (what they were before observables) | kept | COMMIT |
 
 ## Entries
 
@@ -1174,6 +1176,53 @@ bus cycles, the devices caught up to it) and the hops between runs.
   a profile ends its runs where its compiled code does); the test claims
   it of exact profiles only.
 - Outcome: kept (68829a0).
+
+### 2026-11-14: how much of a picture differs
+
+- Why: the corpus made `lazy`'s local claim go from 64 rows to 128
+  (105 of a Jetpack frame's lines differ from `blocks`'), and a count of
+  lines does not say whether that is a dot a line or the lines whole.
+- Change: `observe { picture = vga.frame by 720 in 8 at vga.frames; }`
+  hashes each row's cells of 8 values too (16 bits a cell; 43,200 a
+  frame, 86 KB an entry in the observation file, `MOBS3`), and a
+  relation may be `within N cells`; `machine conform` counts the cells
+  that differ and says them as a share.
+- Measured, `lazy` against `blocks`, 2 M steps from each of the corpus's
+  36 states (1,280 frames): Lemmings equal; of Jetpack's 48 frames that
+  differ, 45 are within 64 cells (0.15% of the picture; 14 within 16)
+  and three, in the one stretch where it changes screens, differ in
+  1,227, 1,962 and 4,466 cells (3%, 5%, 10%: a band of the screen a
+  frame early or late); of One Must Fall's 11, six are within 16 cells
+  and five between 120 and 278 (0.65%).
+- Outcome: kept (COMMIT). `lazy` now claims `local { picture: within 64
+  cells shifted 1 but 3; }`: what it draws from a shared state is the
+  same picture to 0.15%, but for up to three frames of a stretch while
+  a screen is redrawn. That last is the concession's visible cost, and
+  is now said rather than hidden in a row count.
+
+### 2026-11-14: observation off unless asked for
+
+- Why: a regression, found while adding cells. Since observables
+  (c669b51) a trigger's hook ran in every build: the VGA hashed its
+  whole frame (345,600 words) each time `frames` was assigned, whether
+  or not anyone would compare the run. The speeds below were not
+  measured again after that commit, so it went unseen for five commits.
+- Change: a component's log has `on` (off from reset); `snap` and
+  `wrote` return at once when it is off; `System::observe(on)` turns
+  every observed component's log on or off (forgetting what it held),
+  and a loaded state keeps the setting. The harness turns it on when
+  `CONFORM_OUT` is set.
+- Measured (`win.sh`: perf's host instructions an emulated second over
+  each game's window, `lazy`, undrawn), with the hooks always recording
+  (cells included) and with recording off: Lemmings 1.524 G and 0.348 G,
+  Jetpack 1.840 G and 0.662 G, One Must Fall 1.755 G and 0.578 G. The
+  second figures are those recorded before observables (0.348, 0.661,
+  0.579).
+- Exactness: nothing a run computes changes; the corpus's 36 states
+  have the fingerprints recorded and every claim is kept.
+- Outcome: kept (COMMIT). A speed is now measured again after any
+  change to what generated code does on a device's path, whatever the
+  change is for.
 
 ## Open leads
 

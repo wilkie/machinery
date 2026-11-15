@@ -1145,6 +1145,8 @@ pub struct Observable {
     pub what: Observed,
     /// A snapshot's rows (`by N`; 0: not by rows).
     pub by: u64,
+    /// A row's cells (`in C`: so many values each; 0: none).
+    pub cell: u64,
     pub at: ObservedAt,
 }
 
@@ -1168,7 +1170,8 @@ pub enum KeepRel {
     /// Each entry within `rows` rows (0: equal) of one of the other's at
     /// most `shift` entries before or after it, but for `but` entries
     /// (`percent`: that percentage of them).
-    Within { rows: u64, shift: u64, but: u64, percent: bool },
+    /// (`cells`: `rows` counts cells, of an observable taken `in` cells.)
+    Within { rows: u64, cells: bool, shift: u64, but: u64, percent: bool },
 }
 
 /// What an observable is: the time, or a component instance's state or

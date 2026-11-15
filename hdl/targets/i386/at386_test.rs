@@ -511,6 +511,8 @@ fn play_disk() {
     // any profile's), not from power-on. `STATE_SAVE` with `STATE_EVERY`
     // (steps; with `PLAY_STEPS`): the machine's state saved there every
     // so many steps, as `state-<step>.bin`.
+    // (`machine conform`: the observables recorded as it runs.)
+    sys.observe(std::env::var_os("CONFORM_OUT").is_some());
     if let Some(path) = std::env::var_os("STATE_LOAD") {
         sys.load_state(&std::fs::read(path).expect("STATE_LOAD")).expect("the saved state loads");
         // (The host's own setting, which the model holds as state: this

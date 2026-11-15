@@ -353,7 +353,7 @@ impl Checker<'_> {
                     }
                 };
                 match at {
-                    Some(at) => observes.push(hir::Observable { name: name.name.clone(), what: found, by: entry.by.unwrap_or(0), at }),
+                    Some(at) => observes.push(hir::Observable { name: name.name.clone(), what: found, by: entry.by.unwrap_or(0), cell: entry.cell.unwrap_or(0), at }),
                     None => ok = false,
                 }
             }
@@ -537,12 +537,15 @@ impl Checker<'_> {
                                     if !observes.iter().any(|o| o.name == n.name) {
                                         self.error(module, "E1049", n.span, format!("`{}` is not an observable of this system", n.name));
                                         ok = false;
+                                    } else if matches!(r, ast::KeepRel::Within { cells: true, .. }) && !observes.iter().any(|o| o.name == n.name && o.cell != 0) {
+                                        self.error(module, "E1049", n.span, format!("`within N cells`: `{}` is not observed in cells (`by N in C`)", n.name));
+                                        ok = false;
                                     }
                                     (
                                         n.name.clone(),
                                         match r {
                                             ast::KeepRel::Free => hir::KeepRel::Free,
-                                            ast::KeepRel::Within { rows, shift, but, percent } => hir::KeepRel::Within { rows: *rows, shift: *shift, but: *but, percent: *percent },
+                                            ast::KeepRel::Within { rows, cells, shift, but, percent } => hir::KeepRel::Within { rows: *rows, cells: *cells, shift: *shift, but: *but, percent: *percent },
                                         },
                                     )
                                 })

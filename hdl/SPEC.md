@@ -2185,7 +2185,7 @@ measured against the profile above it.
 
 ```
 observe {
-    picture = vga.frame by 720 at vga.frames;   // each completed frame, by its lines
+    picture = vga.frame by 720 in 8 at vga.frames;   // each completed frame, by its lines, in cells of 8 dots
     sound   = sb.pcm at write;                  // the samples played, in order
     ram     = ram.cells;                        // at the end of the run
     time    = now;
@@ -2208,7 +2208,11 @@ are made:
   4,096 of them and one for the rest.
 
 A snapshot `by N` is also hashed in rows of N values, so that two can be
-said to differ in so many rows. Entries are numbered by the observable's
+said to differ in so many rows; `by N in C` hashes each row's cells of C
+values too, so that they can be said to differ in so many cells (a row
+says where two pictures differ; a cell, how much: a cell that differs
+has from one to C values that do, so the share of cells differing bounds
+the share of values). Entries are numbered by the observable's
 own events, not by the processor's steps: frame 57 is frame 57 under
 every profile, whatever instruction was running, which is what lets
 profiles that see events at different instructions be compared at all.
@@ -2217,11 +2221,14 @@ The compiler records them: after an assignment to a trigger's state, or a
 write to an observed memory, the component's code notes the entry in the
 component's log (`observed`), and `System::observe_run()` gathers every
 observable's entries at the end of a run (the devices caught up first).
+Recording is off until the host asks for it (`System::observe(true)`): a
+run nobody compares pays a test at each trigger, not a hash of the frame.
 
 A profile says what it keeps of another's observables with `keeps of
 <profile> { name: relation; ... }`. A relation is `free` (nothing
-claimed, said rather than left unsaid), or `equal` or `within N rows`
-(an entry may differ in N of its rows), then optionally `shifted S`
+claimed, said rather than left unsaid), or `equal`, `within N rows` (an
+entry may differ in N of its rows) or `within N cells` (in N of its
+cells; of an observable taken `in` cells), then optionally `shifted S`
 (compared with the other's nearest entry up to S before or after it: a
 concession that moves when events are seen moves what a program draws
 by a frame, so "the same pictures, at most a frame apart" is what it
@@ -2398,8 +2405,14 @@ state state-000025000000 cecd46d2171eb9b9
 On the 386 AT's three cases (Lemmings, Jetpack, One Must Fall; 12
 states each), 2 M steps from each state: `jit` equals `emulate`;
 `blocks` draws and plays as `jit`; `lazy` differs from `blocks` only in
-pictures, in at most 105 rows of a frame (11% of Jetpack's frames, 2% of
-One Must Fall's, none of Lemmings').
+pictures (11% of Jetpack's frames, 2% of One Must Fall's, none of
+Lemmings'). By rows that is up to 105 of a frame's lines; by cells of 8
+dots, which says how much of the picture, all but 8 of some 1,280 frames
+are within 64 of a frame's 43,200 cells (0.15%: a sprite's edge a line
+early). Five of One Must Fall's are within 278 (0.65%), and three of
+Jetpack's, in one stretch where it changes screens, differ in 3%, 5% and
+10%: a band of the new screen a frame early or late. `lazy` claims that:
+`local { picture: within 64 cells shifted 1 but 3; }`.
 
 ## 13. Verification
 

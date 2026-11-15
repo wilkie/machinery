@@ -1616,10 +1616,16 @@ fn a_system_names_what_is_observed() {
     // `local`: what holds from a state both start in.
     let c = check_src(&system(&format!("{base} profile loose {{ default: model; keeps of reference {{ count: free; local {{ count: equal; }} }} }} observe {{ count = d.n at d.n; }}")));
     assert_clean(&c);
-    assert_eq!(c.hir.systems[0].profiles[1].keeps.as_ref().unwrap().2, vec![("count".to_string(), machine_sema::hir::KeepRel::Within { rows: 0, shift: 0, but: 0, percent: false })]);
+    assert_eq!(c.hir.systems[0].profiles[1].keeps.as_ref().unwrap().2, vec![("count".to_string(), machine_sema::hir::KeepRel::Within { rows: 0, cells: false, shift: 0, but: 0, percent: false })]);
     let c = check_src(&system(&format!("{base} profile loose {{ default: model; keeps of reference {{ count: within 3 rows shifted 1 but 2; }} }} observe {{ count = d.n at d.n; }}")));
     assert_clean(&c);
-    assert_eq!(c.hir.systems[0].profiles[1].keeps.as_ref().unwrap().1[0].1, machine_sema::hir::KeepRel::Within { rows: 3, shift: 1, but: 2, percent: false });
+    assert_eq!(c.hir.systems[0].profiles[1].keeps.as_ref().unwrap().1[0].1, machine_sema::hir::KeepRel::Within { rows: 3, cells: false, shift: 1, but: 2, percent: false });
+    // In cells: `by N in C`, and `within N cells` of such an observable only.
+    let c = check_src(&system(&format!("{base} profile loose {{ default: model; keeps of reference {{ count: within 5 cells but 1%; }} }} observe {{ count = d.n by 4 in 2 at d.n; }}")));
+    assert_clean(&c);
+    assert_eq!((c.hir.systems[0].observes[0].by, c.hir.systems[0].observes[0].cell), (4, 2));
+    assert_eq!(c.hir.systems[0].profiles[1].keeps.as_ref().unwrap().1[0].1, machine_sema::hir::KeepRel::Within { rows: 5, cells: true, shift: 0, but: 1, percent: true });
+    assert_codes(&system(&format!("{base} profile loose {{ default: model; keeps of reference {{ count: within 5 cells; }} }} observe {{ count = d.n by 4 at d.n; }}")), &["E1049"]);
     assert_codes(&system(&format!("{base} profile loose {{ default: model; keeps of nothing {{ }} }}")), &["E1049"]);
     assert_codes(&system(&format!("{base} observe {{ t = now at d.n; }}")), &["E1049"]);
     // Not a component's state, or named twice.

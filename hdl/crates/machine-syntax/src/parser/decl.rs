@@ -1318,6 +1318,7 @@ impl Parser {
                     p.expect_punct(Punct::Eq)?;
                     let what = p.parse_path_dotted()?;
                     let by = if p.eat_word("by") { Some(p.expect_int()?) } else { None };
+                    let cell = if by.is_some() && p.eat_kw(Keyword::In) { Some(p.expect_int()?) } else { None };
                     let at = if p.eat_word("at") {
                         if p.eat_word("halt") {
                             ObserveAt::Halt
@@ -1329,7 +1330,7 @@ impl Parser {
                     } else {
                         ObserveAt::Halt
                     };
-                    Ok(ObserveEntry { name, what, by, at })
+                    Ok(ObserveEntry { name, what, by, cell, at })
                 })?;
                 Ok(SystemItem::Observe { entries, span: start.to(self.prev_span()) })
             }
@@ -1399,17 +1400,21 @@ impl Parser {
         }
     }
 
-    /// `free`, or `equal` / `within N rows`, then `shifted S` and `but E[%]`.
+    /// `free`, or `equal` / `within N rows` / `within N cells`, then
+    /// `shifted S` and `but E[%]`.
     fn parse_keep_rel(q: &mut Parser) -> PResult<KeepRel> {
         if q.eat_word("free") {
             return Ok(KeepRel::Free);
         }
+        let mut cells = false;
         let rows = if q.eat_word("equal") {
             0
         } else if q.eat_word("within") {
             let k = q.expect_int()?;
-            if !q.eat_word("rows") {
-                return Err(q.error_expected("`rows`"));
+            if q.eat_word("cells") {
+                cells = true;
+            } else if !q.eat_word("rows") {
+                return Err(q.error_expected("`rows` or `cells`"));
             }
             k
         } else {
@@ -1418,7 +1423,7 @@ impl Parser {
         let shift = if q.eat_word("shifted") { q.expect_int()? } else { 0 };
         let but = if q.eat_word("but") { q.expect_int()? } else { 0 };
         let percent = but != 0 && q.eat_punct(Punct::Percent);
-        Ok(KeepRel::Within { rows, shift, but, percent })
+        Ok(KeepRel::Within { rows, cells, shift, but, percent })
     }
 
     fn parse_bus_binding(&mut self) -> PResult<BusBinding> {

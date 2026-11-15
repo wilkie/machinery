@@ -1233,16 +1233,19 @@ pub enum KeepRel {
     /// or `but E%`: each entry differs in at most `rows` rows from one of
     /// the other's entries at most `shift` before or after it, but for
     /// `but` entries (or that percentage of them).
-    Within { rows: u64, shift: u64, but: u64, percent: bool },
+    /// (`cells`: `within N cells`, of an observable taken `in` cells.)
+    Within { rows: u64, cells: bool, shift: u64, but: u64, percent: bool },
 }
 
-/// One observable: `name = what [by N] [at halt | at inst.state | at write];`
+/// One observable: `name = what [by N [in C]] [at halt | at inst.state | at write];`
 #[derive(Clone, Debug, PartialEq)]
 pub struct ObserveEntry {
     pub name: Ident,
     pub what: Path,
     /// `by N`: a snapshot's rows.
     pub by: Option<u64>,
+    /// `in C`: a row's cells (so many values each).
+    pub cell: Option<u64>,
     pub at: ObserveAt,
 }
 

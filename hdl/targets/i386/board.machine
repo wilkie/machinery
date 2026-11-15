@@ -619,16 +619,18 @@ system At386Vga {
         // (The same run as `blocks`: its sound and its memory are equal.
         // A write to video memory shows on lines the beam had not yet
         // drawn: a few lines of a frame, in a few frames in a hundred more.)
-        // From a state both start in (the corpus, SPEC 12.3): no frame more
-        // than 105 lines off (a wipe's edges, a step early below the beam).
+        // From a state both start in (the corpus, SPEC 12.3), in cells of 8
+        // dots: a frame is within 64 of its 43,200 (0.15%), but for at most
+        // three frames of a stretch (a screen being redrawn: a band of it
+        // a frame early or late, 10% of the picture at worst).
         keeps of blocks { picture: within 24 rows shifted 1 but 4%; sound: equal; fm: equal; ram: equal; time: equal;
-            local { picture: within 128 rows shifted 1; } } }
+            local { picture: within 64 cells shifted 1 but 3; } } }
 
     /// What an observer sees of the machine (`machine conform` compares
     /// profiles by these): its memory, the time, the picture, the sound.
     observe {
         /// Each completed frame, by its lines.
-        picture = vga.frame by 720 at vga.frames;
+        picture = vga.frame by 720 in 8 at vga.frames;
         /// The samples the Sound Blaster and the FM chip play, in order.
         sound = sb.pcm at write;
         fm = opl.pcm at write;

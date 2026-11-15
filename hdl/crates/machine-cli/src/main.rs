@@ -622,7 +622,8 @@ fn conform(args: &[String]) -> ExitCode {
                 }
             for (name, ea) in &a.observables {
                 let Some((_, eb)) = b.observables.iter().find(|o| &o.0 == name) else { continue };
-                let rel = rels.iter().find(|r| &r.0 == name).map(|r| r.1.clone()).unwrap_or(KeepRel::Within { rows: 0, shift: 0, but: 0, percent: false });
+                let rel = rels.iter().find(|r| &r.0 == name).map(|r| r.1.clone()).unwrap_or(KeepRel::Within { rows: 0, cells: false, shift: 0, but: 0, percent: false });
+                let by_cells = matches!(rel, KeepRel::Within { cells: true, .. });
                 // (A stream's unfinished end is where each run stopped: compared
                 // only when both stopped in it alike.)
                 let mut n = ea.len().min(eb.len());
@@ -632,21 +633,31 @@ fn conform(args: &[String]) -> ExitCode {
                     end_note = " (their unfinished ends apart)";
                 }
                 let lens = if ea.len() == eb.len() { format!("{n} entries") } else { format!("the first {n} entries of {} and {}", eb.len(), ea.len()) };
-                // Two entries: equal, or how many rows differ (all of it, when
-                // not by rows).
+                // Two entries: equal, or how many rows differ (cells, for a
+                // claim in cells; all of it, when not taken so).
                 let diff = |x: &machine_runtime::observe::Entry, y: &machine_runtime::observe::Entry| -> u64 {
                     if x.hash == y.hash {
                         0
+                    } else if by_cells {
+                        if x.cells.is_empty() || x.cells.len() != y.cells.len() {
+                            u64::MAX
+                        } else {
+                            // (A cell's hash is 16 bits: at least one, the whole differing.)
+                            (x.cells.iter().zip(&y.cells).filter(|(r, s)| r != s).count() as u64).max(1)
+                        }
                     } else if x.rows.is_empty() || x.rows.len() != y.rows.len() {
                         u64::MAX
                     } else {
                         x.rows.iter().zip(&y.rows).filter(|(r, s)| r != s).count() as u64
                     }
                 };
+                let unit = if by_cells { "cells" } else { "rows" };
+                // (How many cells an entry has, to say a count as a share.)
+                let whole = if by_cells { ea.first().map(|e| e.cells.len() as u64).unwrap_or(0) } else { 0 };
                 let (rows, shift, but, claim) = match &rel {
                     KeepRel::Free => (0, 0, 0, "free".to_string()),
-                    KeepRel::Within { rows, shift, but, percent } => {
-                        let mut c = if *rows == 0 { "equal".to_string() } else { format!("within {rows} rows") };
+                    KeepRel::Within { rows, shift, but, percent, .. } => {
+                        let mut c = if *rows == 0 { "equal".to_string() } else { format!("within {rows} {unit}") };
                         if *shift != 0 {
                             c.push_str(&format!(" shifted {shift}"));
                         }
@@ -664,7 +675,15 @@ fn conform(args: &[String]) -> ExitCode {
                 let over = best.iter().filter(|d| **d > rows).count() as u64;
                 let worst = best.iter().copied().max().unwrap_or(0);
                 let first = best.iter().position(|d| *d != 0);
-                let amount = |d: u64| if d == u64::MAX { "wholly".to_string() } else { format!("in {d} rows") };
+                let amount = |d: u64| {
+                    if d == u64::MAX {
+                        "wholly".to_string()
+                    } else if whole != 0 {
+                        format!("in {d} {unit} of {whole} ({:.2}%)", d as f64 * 100.0 / whole as f64)
+                    } else {
+                        format!("in {d} {unit}")
+                    }
+                };
                 let ok = matches!(rel, KeepRel::Free) || over <= but;
                 let found = match first {
                     None => "all equal".to_string(),
@@ -809,7 +828,7 @@ fn conform(args: &[String]) -> ExitCode {
                 let w = match *worst {
                     0 => "all equal".to_string(),
                     u64::MAX => "the worst wholly different".to_string(),
-                    w => format!("the worst in {w} rows"),
+                    w => format!("the worst in {w} {}", if obs.contains(" cells") { "cells" } else { "rows" }),
                 };
                 let which = if bad.is_empty() { String::new() } else { format!(" (not from {})", bad.iter().take(4).cloned().collect::<Vec<_>>().join(", ")) };
                 println!("  {obs}: {} in {ok} of {n} stretches; {differing} of {entries} entries differ; {w}{which}", if ok == n { "kept" } else { "NOT KEPT" });

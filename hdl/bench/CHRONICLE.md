@@ -168,8 +168,8 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-14 | measurement | what a compiled step is made of: `MACHINE_JIT_STEPS` logs each step's IR instructions, split at its gate, its fetch, its semantics and its retiring | One Must Fall (5,499 steps compiled): 572 IR instructions a step: gate and checks 126, fetch 4, semantics 351, retiring 91. A memory operand is 430 to 550; `INC r16` is 382 and `Jcc` 246, a flag read inlining the lazy record's whole materialisation for each width; a run's first step carries interrupt recognition (up to 1,000). Building twice is 10% of a compile | kept (the log only) | f84fa3c |
 | 2026-11-15 | JIT | dead trials pruned: a trial of inlining that came out too big was left in the function behind a branch on a constant, and compiled; `sink::prune` turns such branches into jumps and takes out what nothing reaches | 19% of the IR gone, 12% of the code bytes; `lazy`, undrawn, G host instructions an emulated second: Jetpack 0.719 to 0.699, Lemmings 0.491 to 0.480, One Must Fall 0.972 to 0.944 | kept | defc118 |
 | 2026-11-15 | JIT | a lazy flag read as a call: each field of the lazy view read through a synthesized fn, inlined under its own budget where the record is known, called where not | One Must Fall to 400 M instructions: 107.35 G host instructions without, 106.95 G with (budget 60): 0.4%, 1% of the IR. The flag reads were not where the IR is | not kept | experiments/2026-11-15-lazy-readers.patch |
-| 2026-11-15 | measurement | the IR by the fn that emits it: `MACHINE_JIT_ATTR` counts each lowered fn's and unit's IR instructions (not those of the fns within it), a step's phases, a cold path's stores, and failed trials by their fn | One Must Fall, 2.18 M emitted: `translate` (the segment check) 18%, a cold path's stores of constants 11.5% and of values 4%, failed trials of `interrupt` and `real_interrupt` 12.6%, retiring 7%; Lemmings: failed trials of `real_interrupt` 20%, `translate` 12%, constants 11% | kept (the log only) | COMMIT |
-| 2026-11-15 | JIT | a fault found in a step that has stored nothing and called nothing leaves the run as it stood at the step's start, through one block a step, for the interpreter to make the step and find it (`Em::raise_or`); and a fn whose trials of inlining never fit is not tried (`Em::try_inline_of`) | One Must Fall to 400 M: 21% less IR, 24% less code, 107.35 G host instructions to 103.06 G. The corpus, `lazy`: Jetpack 0.699 to 0.693 G, Lemmings 0.480 to 0.468, One Must Fall 0.944 to 0.902 | kept | COMMIT |
+| 2026-11-15 | measurement | the IR by the fn that emits it: `MACHINE_JIT_ATTR` counts each lowered fn's and unit's IR instructions (not those of the fns within it), a step's phases, a cold path's stores, and failed trials by their fn | One Must Fall, 2.18 M emitted: `translate` (the segment check) 18%, a cold path's stores of constants 11.5% and of values 4%, failed trials of `interrupt` and `real_interrupt` 12.6%, retiring 7%; Lemmings: failed trials of `real_interrupt` 20%, `translate` 12%, constants 11% | kept (the log only) | 02b6b82 |
+| 2026-11-15 | JIT | a fault found in a step that has stored nothing and called nothing leaves the run as it stood at the step's start, through one block a step, for the interpreter to make the step and find it (`Em::raise_or`); and a fn whose trials of inlining never fit is not tried (`Em::try_inline_of`) | One Must Fall to 400 M: 21% less IR, 24% less code, 107.35 G host instructions to 103.06 G. The corpus, `lazy`: Jetpack 0.699 to 0.693 G, Lemmings 0.480 to 0.468, One Must Fall 0.944 to 0.902 | kept | 02b6b82 |
 
 ## Entries
 
@@ -1448,7 +1448,7 @@ bus cycles, the devices caught up to it) and the hops between runs.
   `real_interrupt` 20%; `translate` 12%; constants 11%; retiring 7%.
   In one run looked at whole (6 instructions, 1,640 IR instructions
   as compiled): 877 in cold blocks.
-- Outcome: the log kept (COMMIT).
+- Outcome: the log kept (02b6b82).
 
 ### 2026-11-15: a fault leaves the run; hopeless trials not tried
 
@@ -1483,7 +1483,7 @@ bus cycles, the devices caught up to it) and the hops between runs.
   time and steps as stepping, under `reference`, `emulate`, `trace` and
   `jit`. The corpus: `jit` equals `emulate` from all 36 states; every
   claim kept. The full round passes.
-- Outcome: kept (COMMIT).
+- Outcome: kept (02b6b82).
 
 ## Open leads
 

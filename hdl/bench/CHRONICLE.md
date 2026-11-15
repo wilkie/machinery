@@ -162,7 +162,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-14 | conformance | a corpus any clone can make: saved states without media (`mem ... { media }`: only the blocks written, a hash of the rest), the free media fetched and built by `media/` at the repository's root, manifests (`hdl/corpus/*.corpus`) from which `machine conform --corpus` derives the states under `reference` from power-on and checks their fingerprints (SPEC 12.3) | a state 6 MB where it was 41; 36 states of three games derived in under 2 minutes a case, the same fingerprints derived again; `jit` = `emulate`, `blocks` draws and plays as `jit`, `lazy` up to 105 lines of a frame off (its local claim widened from 64 to 128) | kept | 68829a0 |
 | 2026-11-14 | conformance | how much of a picture differs: an observable taken `by N in C` is hashed in cells of C values too, and a relation may be `within N cells` (SPEC 12.1) | `lazy` against `blocks` over the corpus: all but 8 of 1,280 frames within 64 of 43,200 cells (0.15%); five within 0.65%; three frames of one Jetpack screen change 3 to 10%. The claim by rows (128 of 480) said none of this | kept | 219a130 |
 | 2026-11-14 | observation | recording observables is off unless asked for (`System::observe(true)`): since c669b51 every build hashed the whole frame at every frame, compared or not | `lazy`, undrawn, host instructions an emulated second: Lemmings 1.524 G to 0.348 G, Jetpack 1.840 G to 0.662 G, One Must Fall 1.755 G to 0.578 G (what they were before observables) | kept | 219a130 |
-| 2026-11-14 | measurement | speeds from the corpus (`bench/corpus_bench.py`): each manifest's workload from power-on on the free media, a window between each two of its state points; `--cold`: from each saved state | `lazy`, undrawn, G host instructions an emulated second: Lemmings 0.491 (its menu 0.32 to 0.38), Jetpack 0.719, One Must Fall 0.972 (its intro 1.5, its menu 0.62 to 0.75). From a loaded state the same code costs 2.2 times as much for the next 40 M instructions: a JIT core takes hundreds of millions to warm | kept | COMMIT |
+| 2026-11-14 | measurement | speeds from the corpus (`bench/corpus_bench.py`): each manifest's workload from power-on on the free media, a window between each two of its state points; `--cold`: from each saved state | `lazy`, undrawn, G host instructions an emulated second: Lemmings 0.491 (its menu 0.32 to 0.38), Jetpack 0.719, One Must Fall 0.972 (its intro 1.5, its menu 0.62 to 0.75). From a loaded state the same code costs 2.2 times as much for the next 40 M instructions: a JIT core takes hundreds of millions to warm | kept | 878a211 |
 
 ## Entries
 
@@ -1255,7 +1255,7 @@ bus cycles, the devices caught up to it) and the hops between runs.
   with `MACHINE_JIT_HOT=64 MACHINE_JIT_HOT2=1000` the same stretch
   costs 600 a guest instruction and stays there (932 runs compiled in
   60 M instructions). Neither is understood yet (open leads).
-- Outcome: kept (COMMIT). The corpus figure, not the menu windows, is
+- Outcome: kept (878a211). The corpus figure, not the menu windows, is
   what a change is measured against from here.
 
 ## Open leads

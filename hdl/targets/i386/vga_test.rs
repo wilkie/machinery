@@ -662,6 +662,68 @@ fn random_programs_agree_with_stepping() {
     eprintln!("{} ({}): {compiled} of 200 programs compiled, {made} steps, {bytes} bytes of code", machine_board386_vga::system::PROFILE, machine_board386_vga::system::CORE);
 }
 
+/// A fault found in a compiled loop: `mov ax, [FFFFh]` (a word across the
+/// segment's limit: #GP, vector 13 in real mode) 300 times in a loop, its
+/// handler stepping the return address past it. Made by `run` (on the JIT
+/// build the loop is compiled, and the fault leaves the run for the
+/// interpreter to find) and by `step`: the same registers, memory and time,
+/// and the handler entered each time.
+#[test]
+fn a_fault_in_a_compiled_loop_is_delivered_as_stepping_delivers_it() {
+    let mut a = boot(rom(TO_RAM));
+    let b = a.board();
+    for v in 0..256 {
+        b.ram.cells[4 * v..4 * v + 4].copy_from_slice(&[0x65, 0xF0, 0x00, 0xF0]);
+    }
+    // Vector 13: 1000:0100.
+    b.ram.cells[4 * 13..4 * 13 + 4].copy_from_slice(&[0x00, 0x01, 0x00, 0x10]);
+    let program: &[u8] = &[
+        0xB8, 0x00, 0x20, // mov ax, 2000h
+        0x8E, 0xD8, // mov ds, ax
+        0x31, 0xDB, // xor bx, bx
+        0x31, 0xF6, // xor si, si
+        0xB9, 0x2C, 0x01, // mov cx, 300
+        0x43, // l: inc bx
+        0xA1, 0xFF, 0xFF, // mov ax, [FFFFh]
+        0x01, 0xC2, // add dx, ax
+        0x49, // dec cx
+        0x75, 0xF7, // jnz l
+        0xF4, // hlt
+    ];
+    let handler: &[u8] = &[
+        0x55, // push bp
+        0x89, 0xE5, // mov bp, sp
+        0x83, 0x46, 0x02, 0x03, // add word [bp+2], 3
+        0x46, // inc si
+        0x5D, // pop bp
+        0xCF, // iret
+    ];
+    b.ram.cells[0x10000..0x10000 + program.len()].copy_from_slice(program);
+    b.ram.cells[0x10100..0x10100 + handler.len()].copy_from_slice(handler);
+    a.code_changed();
+    a.step().unwrap();
+    a.step().unwrap();
+    assert_eq!((a.cpu.r.CS.selector, a.cpu.r.EIP), (0x1000, 0));
+    a.cpu.r.ESP = 0x8000;
+    let mut b = a.clone();
+    let steps = 100_000;
+    let mut na = 0;
+    while na < steps && !a.cpu.halted && !a.cpu.shutdown {
+        a.step().unwrap();
+        na += 1;
+    }
+    let nb = b.run_until(steps, |s| s.cpu.halted || s.cpu.shutdown).unwrap();
+    assert!(a.cpu.halted && !a.cpu.shutdown, "the loop ends");
+    assert_eq!((a.cpu.r.EBX as u16, a.cpu.r.ESI as u16, a.cpu.r.ECX as u16), (300, 300, 0), "the handler entered at every pass");
+    assert_eq!(a.cpu.r, b.cpu.r, "registers after {na} / {nb} steps");
+    assert_eq!(na, nb, "steps made");
+    assert_eq!(a.now(), b.now(), "time");
+    assert!(a.board().ram.cells == b.board().ram.cells, "memory");
+    if machine_board386_vga::system::CORE == "jit" {
+        assert!(b.cpu.compiled_runs() > 0, "the loop was compiled");
+    }
+}
+
 /// Speed in steady state: a real-mode checksum loop over 32 KB of RAM
 /// (`xor ax,ax; xor bx,bx; mov si,0; mov cx,4000h; l: mov dx,[si]; add
 /// ax,dx; xor bx,ax; rol bx,1; add si,2; dec cx; jnz l; jmp 0`), timed while

@@ -14,6 +14,7 @@
 //! code replaces what happens between them (dispatch, finding the next
 //! instruction of the run and what decoding it left behind).
 
+mod attr;
 mod emit;
 mod sink;
 
@@ -67,6 +68,15 @@ pub struct Engine {
     fbc: FunctionBuilderContext,
     count: usize,
     next: u32,
+}
+
+impl Drop for Engine {
+    /// `MACHINE_JIT_ATTR`: where the IR came from, as the engine goes.
+    fn drop(&mut self) {
+        if attr::on() {
+            attr::report();
+        }
+    }
 }
 
 impl Default for Engine {
@@ -163,12 +173,21 @@ impl Engine {
         // time says what it knows going round, and the second passes that
         // to its first step instead of storing it.
         // So are loops within steps (`Em::repeat_head`).
+        if attr::on() {
+            attr::build_begin(0);
+        }
         let (seen, repeats) = build(&mut ctx.func, &mut self.fbc, ptr, cc, steps, entries, self.clock, &mut emit, None, Vec::new());
         let plan = seen.filter(|p| !p.is_empty());
         let plan_built = plan.is_some() || repeats.iter().flatten().any(|p| !p.is_empty());
         if plan_built {
             ctx.func = cranelift_codegen::ir::Function::with_name_signature(Default::default(), sig);
+            if attr::on() {
+                attr::build_begin(0);
+            }
             let _ = build(&mut ctx.func, &mut self.fbc, ptr, cc, steps, entries, self.clock, &mut emit, plan, repeats);
+        }
+        if attr::on() {
+            attr::build_keep(ctx.func.dfg.num_insts());
         }
         let built_twice = plan_built;
         let t1 = std::time::Instant::now();

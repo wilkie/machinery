@@ -215,7 +215,9 @@ impl Gen<'_> {
                     let follows = k >= 1 && lowered[k - 1];
                     let before = e.ir_len();
                     JIT_PHASE.with(|p| p.set([0; 3]));
+                    e.scope_enter("(step: gate and checks)");
                     lowered[k] = Self::jit_emit_step(e, &steps[k], k, checked, follows, fetch[k], units[k], &spec, &key);
+                    e.scope_reset();
                     // `MACHINE_JIT_STEPS`: what each step adds to the IR.
                     if log_steps {{
                         let name = format!("{{:?}}", steps[k].step.instr);
@@ -1060,6 +1062,11 @@ impl Gen<'_> {
         e.assume(std::mem::offset_of!(Self, halted), machine_jit::N::Bool, 0);
         }}
         JIT_PHASE.with(|p| p.set([e.ir_len(), 0, 0]));
+        // A fault the step finds before it has stored or called anything
+        // leaves the run here, the step not made (`Em::raise_or`).
+        e.step_body_begin(&[(std::mem::offset_of!(Self, tr_on), machine_jit::N::Bool, 0), (std::mem::offset_of!(Self, tr_prev), machine_jit::N::U32, j.slot as u128)]);
+        e.scope_reset();
+        e.scope_enter("(step: decode state and fetch)");
         // Past the gate, the step is the instruction's: what an interrupt's
         // path (which left the run) forgot holds again.
         assume(e);
@@ -1173,6 +1180,8 @@ impl Gen<'_> {
             }}
         }};
         JIT_PHASE.with(|p| {{ let mut v = p.get(); v[1] = e.ir_len(); p.set(v); }});
+        e.scope_reset();
+        e.scope_enter("(step: timing entry and the instruction's own)");
         // The instruction: its timing entry on the state before it, then
         // its semantics.
         // `last`, as `run_<name>` sets it before the instruction runs (a
@@ -1207,6 +1216,8 @@ impl Gen<'_> {
             return true;
         }};
         JIT_PHASE.with(|p| {{ let mut v = p.get(); v[2] = e.ir_len(); p.set(v); }});
+        e.scope_reset();
+        e.scope_enter("(step: retiring)");
         // Retired in host code: the time (serial: the fetch for a step that
         // reached no bus space, then the cycles, the code unit and time
         // starting over; overlapped: what execution adds beyond the

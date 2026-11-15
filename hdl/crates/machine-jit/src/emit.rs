@@ -287,6 +287,22 @@ struct State {
     pieces: HashMap<(usize, N), Vec<Piece>>,
 }
 
+/// A step past its gate (`Em::step_body_begin`): what was known and owed
+/// there, the clock's variables there, where the IR stood, and the block
+/// that leaves the run as it stood there (`Em::raise_or`), once one is
+/// wanted.
+struct Body {
+    regs: HashMap<(usize, N), Known>,
+    dirty: Vec<(usize, N)>,
+    pieces: HashMap<(usize, N), Vec<Piece>>,
+    clock: Option<(Value, Value)>,
+    block: Block,
+    insts: usize,
+    blocks: usize,
+    stores: Vec<(usize, N, u128)>,
+    bail: Option<Block>,
+}
+
 /// What a run knows of the machine where it goes round (`Em::loop_back`):
 /// the fields it has as host values (not known constants), the bits
 /// written into each (`Piece`s' shifts and widths), and those it owes.
@@ -412,6 +428,8 @@ pub struct Em<'a, 'f> {
     /// Instructions of trials that failed (dead code): not counted against
     /// a trial that contains them.
     wasted: usize,
+    /// Whether the last trial of inlining to end came out too big.
+    trial_failed: bool,
     /// Fields written but not yet stored.
     dirty: Vec<(usize, N)>,
     /// Constants made (`konst`): not counted as work (`emitted`).
@@ -463,11 +481,13 @@ pub struct Em<'a, 'f> {
     combos: HashMap<Value, (Op, V, V)>,
     /// The run's clock (`Clock`), when the machine keeps one.
     pub(crate) clock: Option<ClockVars>,
+    /// The step past its gate, from where that began (`step_body_begin`).
+    body: Option<Body>,
 }
 
 impl<'a, 'f> Em<'a, 'f> {
     pub(crate) fn new(b: &'a mut FunctionBuilder<'f>, ptr: Type, cc: CallConv, m: Value, out: Block, made_base: Variable) -> Self {
-        Em { b, ptr, cc, m, out, k: 0, live: false, leaving: false, slots: Vec::new(), regs: HashMap::new(), sigs: HashMap::new(), regions: Vec::new(), epochs: None, volatile: Vec::new(), bumped: false, code_calls: 0, trial_limit: None, trial_over: false, wasted: 0, dirty: Vec::new(), consts: 0, ret_exits: Vec::new(), next_ret_exit: None, pieces: HashMap::new(), made_base, first: None, steps: 0, plan: None, seen: None, loop_params: Vec::new(), entry_pads: HashMap::new(), repeat_plans: Vec::new(), repeat_seen: Vec::new(), repeat_n: 0, repeat_in_first: false, repeat_stack: Vec::new(), sels: HashMap::new(), facts: HashMap::new(), bits: HashMap::new(), combos: HashMap::new(), clock: None }
+        Em { b, ptr, cc, m, out, k: 0, live: false, leaving: false, slots: Vec::new(), regs: HashMap::new(), sigs: HashMap::new(), regions: Vec::new(), epochs: None, volatile: Vec::new(), bumped: false, code_calls: 0, trial_limit: None, trial_over: false, wasted: 0, trial_failed: false, dirty: Vec::new(), consts: 0, ret_exits: Vec::new(), next_ret_exit: None, pieces: HashMap::new(), made_base, first: None, steps: 0, plan: None, seen: None, loop_params: Vec::new(), entry_pads: HashMap::new(), repeat_plans: Vec::new(), repeat_seen: Vec::new(), repeat_n: 0, repeat_in_first: false, repeat_stack: Vec::new(), sels: HashMap::new(), facts: HashMap::new(), bits: HashMap::new(), combos: HashMap::new(), clock: None, body: None }
     }
 
     /// Code is being emitted (not after an exit or a return).
@@ -476,6 +496,7 @@ impl<'a, 'f> Em<'a, 'f> {
     }
 
     pub(crate) fn begin_step(&mut self, k: usize, block: Block, entry: bool) {
+        self.body_end();
         // An entry past the first, which the switch enters through a pad:
         // the step before passes what it knows as host values, the pad
         // loads them.
@@ -563,6 +584,7 @@ impl<'a, 'f> Em<'a, 'f> {
     }
 
     pub(crate) fn finish(&mut self, n: usize) {
+        self.body_end();
         if self.live {
             self.flush();
             let c = self.b.ins().iconst(types::I32, n as i64);
@@ -763,7 +785,13 @@ impl<'a, 'f> Em<'a, 'f> {
             self.dirty.clear();
             return;
         }
+        // (`MACHINE_JIT_ATTR`: what an exit stores, constants apart.)
+        let attr_cold = crate::attr::on() && self.b.current_block().is_some_and(|b| self.b.func.layout.is_cold(b));
         for (off, n) in std::mem::take(&mut self.dirty) {
+            if attr_cold {
+                let konst = matches!(self.regs.get(&(off, n)), Some(Known::K(_))) && !self.pieces.contains_key(&(off, n));
+                crate::attr::enter(if konst { "(a cold path's stores: constants)" } else { "(a cold path's stores: values)" }, self.b.func.dfg.num_insts());
+            }
             // A field written in bits keeps them, stored (what it is known
             // to be is still so): a branch that stored it and one that owes
             // it meet with the same bits, nothing passed.
@@ -775,12 +803,20 @@ impl<'a, 'f> Em<'a, 'f> {
                     self.konst(n, c)
                 }
                 Some(Known::D(v)) => *v,
-                None => continue,
+                None => {
+                    if attr_cold {
+                        crate::attr::exit(self.b.func.dfg.num_insts());
+                    }
+                    continue;
+                }
             };
             { let m = self.base(); self.b.ins().store(MemFlags::trusted(), x, m, off as i32); }
             if let Some((ps, base)) = kept {
                 self.pieces.insert((off, n), ps);
                 self.regs.insert((off, n), base);
+            }
+            if attr_cold {
+                crate::attr::exit(self.b.func.dfg.num_insts());
             }
         }
     }
@@ -1125,6 +1161,50 @@ impl<'a, 'f> Em<'a, 'f> {
     /// trial is a branch on a constant, set to the fallback when the trial
     /// is too big (it is then never run; a trial stops emitting past its
     /// budget).
+    /// `try_inline` for the fn `key` names (any number its own): one whose
+    /// trials have always come out too big is not tried (but once in 64
+    /// times: what is known may yet fold it). The code is the same either
+    /// way; the trial's emitting is what is saved.
+    pub fn try_inline_of<T>(&mut self, key: usize, budget: usize, inline: impl FnOnce(&mut Self) -> T, fallback: impl FnOnce(&mut Self) -> T) -> T {
+        thread_local! {
+            /// Per fn: trials too big, trials kept, trials skipped since the last made.
+            static TRIALS: std::cell::RefCell<HashMap<usize, (u32, u32, u32)>> = std::cell::RefCell::new(HashMap::new());
+        }
+        if !self.live {
+            return fallback(self);
+        }
+        let skip = TRIALS.with(|t| {
+            let mut t = t.borrow_mut();
+            let e = t.entry(key).or_default();
+            if e.0 >= 16 && e.1 == 0 && e.2 < 63 {
+                e.2 += 1;
+                true
+            } else {
+                e.2 = 0;
+                false
+            }
+        });
+        if skip {
+            return fallback(self);
+        }
+        // (The trial's own outcome: `fallback` runs after it is noted.)
+        let mut over = false;
+        let r = self.try_inline(budget, inline, |e| {
+            over = e.trial_failed;
+            fallback(e)
+        });
+        TRIALS.with(|t| {
+            let mut t = t.borrow_mut();
+            let e = t.entry(key).or_default();
+            if over {
+                e.0 += 1;
+            } else {
+                e.1 += 1;
+            }
+        });
+        r
+    }
+
     pub fn try_inline<T>(&mut self, budget: usize, inline: impl FnOnce(&mut Self) -> T, fallback: impl FnOnce(&mut Self) -> T) -> T {
         if !self.live {
             return fallback(self);
@@ -1148,13 +1228,20 @@ impl<'a, 'f> Em<'a, 'f> {
         };
         self.trial_limit = Some(limit);
         self.trial_over = false;
+        if crate::attr::on() {
+            crate::attr::trial_begin(self.b.func.dfg.num_insts());
+        }
         let r = inline(self);
         let over = self.trial_over || self.emitted() > limit;
+        if crate::attr::on() {
+            crate::attr::trial_end(over, self.b.func.dfg.num_insts());
+        }
         if std::env::var_os("MACHINE_JIT_TRIALS").is_some() {
             eprintln!("machine-jit: trial of {} instructions (budget {budget}){}", self.emitted() - n0, if over { ", over" } else { "" });
         }
         self.trial_limit = outer_limit;
         self.trial_over = outer_over;
+        self.trial_failed = over;
         if !over {
             // Kept: on to a block of its own; the other branch never runs.
             let cont = if self.live {
@@ -1984,6 +2071,143 @@ impl<'a, 'f> Em<'a, 'f> {
     /// first build stores what is owed and knows nothing past it but the
     /// locals; a second (`repeat_plans`) passes the fields the loop holds as
     /// host values to the head and keeps the constants it keeps.
+    /// The step's gate is passed: from here it is the instruction's own.
+    /// Until something on the way stores to the machine or calls out, the
+    /// machine is as it was here but for what the code holds in host
+    /// values, so a fault found before then need not be delivered by the
+    /// code: the run is left as it stood here, the step not made, and the
+    /// interpreter makes the step and finds the fault itself (`raise_or`).
+    /// `stores`: what such a leaving stores besides what is owed (the run
+    /// is over).
+    pub fn step_body_begin(&mut self, stores: &[(usize, N, u128)]) {
+        self.body_end();
+        if !self.live {
+            return;
+        }
+        let Some(block) = self.b.current_block() else { return };
+        let clock = self.clock.map(|cv| (self.b.use_var(cv.acc), self.b.use_var(cv.bud)));
+        self.body = Some(Body {
+            regs: self.regs.clone(),
+            dirty: self.dirty.clone(),
+            pieces: self.pieces.clone(),
+            clock,
+            block,
+            insts: self.b.func.dfg.num_insts(),
+            blocks: self.b.func.dfg.num_blocks(),
+            stores: stores.to_vec(),
+            bail: None,
+        });
+    }
+
+    /// The step's own part ends: its leaving block has every way in.
+    fn body_end(&mut self) {
+        if let Some(bail) = self.body.take().and_then(|b| b.bail) {
+            self.b.seal_block(bail);
+        }
+    }
+
+    /// Whether nothing on any way from where the step's own part began to
+    /// here stored to memory or called out.
+    fn body_clean(&self) -> bool {
+        let Some(body) = &self.body else { return false };
+        let Some(cur) = self.b.current_block() else { return false };
+        let func = &*self.b.func;
+        let mine = |b: Block| b == body.block || b.as_u32() as usize >= body.blocks;
+        // Who jumps where, among the blocks of the step's own part.
+        let mut preds: HashMap<Block, Vec<Block>> = HashMap::new();
+        for b in func.layout.blocks().filter(|b| mine(*b)) {
+            let Some(last) = func.layout.last_inst(b) else { continue };
+            for d in func.dfg.insts[last].branch_destination(&func.dfg.jump_tables, &func.dfg.exception_tables) {
+                preds.entry(d.block(&func.dfg.value_lists)).or_default().push(b);
+            }
+        }
+        let mut seen = vec![cur];
+        let mut work = vec![cur];
+        while let Some(b) = work.pop() {
+            if !mine(b) {
+                return false;
+            }
+            for inst in func.layout.block_insts(b) {
+                if b == body.block && (inst.as_u32() as usize) < body.insts {
+                    continue;
+                }
+                let op = func.dfg.insts[inst].opcode();
+                if op.can_store() || op.is_call() {
+                    return false;
+                }
+            }
+            if b == body.block {
+                continue;
+            }
+            for p in preds.get(&b).into_iter().flatten() {
+                if !seen.contains(p) {
+                    seen.push(*p);
+                    work.push(*p);
+                }
+            }
+        }
+        true
+    }
+
+    /// A fault is found: `raise` delivers it and leaves (as the code would
+    /// anywhere), unless the step has done nothing yet that the machine
+    /// holds (`step_body_begin`): then the run is left as it stood when
+    /// the step's own part began, through one block a step.
+    pub fn raise_or(&mut self, raise: impl FnOnce(&mut Self)) {
+        if !self.live {
+            return;
+        }
+        if std::env::var_os("MACHINE_JIT_NO_BAIL").is_some() || !self.body_clean() {
+            return raise(self);
+        }
+        if let Some(bail) = self.body.as_ref().and_then(|b| b.bail) {
+            self.b.ins().jump(bail, &[]);
+            self.live = false;
+            return;
+        }
+        let bail = self.b.create_block();
+        self.b.ins().jump(bail, &[]);
+        let body = self.body.as_mut().expect("clean: there is one");
+        body.bail = Some(bail);
+        // The leaving block, as the code stood where the step's own part
+        // began; then back to what is known here (the way here ends).
+        let here = (std::mem::replace(&mut self.regs, body.regs.clone()), std::mem::replace(&mut self.dirty, body.dirty.clone()), std::mem::replace(&mut self.pieces, body.pieces.clone()));
+        let (clock, stores) = (body.clock, body.stores.clone());
+        self.b.switch_to_block(bail);
+        self.b.set_cold_block(bail);
+        if let (Some(cv), Some((acc, bud))) = (self.clock, clock) {
+            self.b.def_var(cv.acc, acc);
+            self.b.def_var(cv.bud, bud);
+        }
+        for (off, n, v) in stores {
+            self.store(off, n, V::K(v));
+        }
+        self.exit(false);
+        (self.regs, self.dirty, self.pieces) = here;
+        self.live = false;
+    }
+
+    /// `MACHINE_JIT_ATTR`: what is emitted from here is `name`'s (a lowered
+    /// fn or unit, a step's phase), until `scope_exit`.
+    pub fn scope_enter(&mut self, name: &'static str) {
+        if crate::attr::on() {
+            crate::attr::enter(name, self.b.func.dfg.num_insts());
+        }
+    }
+
+    pub fn scope_exit(&mut self) {
+        if crate::attr::on() {
+            crate::attr::exit(self.b.func.dfg.num_insts());
+        }
+    }
+
+    /// Every scope left open is closed (a step ended).
+    pub fn scope_reset(&mut self) {
+        if crate::attr::on() {
+            crate::attr::reset(self.b.func.dfg.num_insts());
+        }
+    }
+
     /// How many IR instructions the function has so far (for
     /// `MACHINE_JIT_STEPS`: what each step of a run adds).
     pub fn ir_len(&self) -> usize {

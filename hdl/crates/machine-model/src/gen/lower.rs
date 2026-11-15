@@ -384,7 +384,7 @@ impl Gen<'_> {
                 };
                 let call = format!("{flat}let r = {invoke}; {pending}r");
                 if self.jit_fns.borrow().contains(d) {
-                    let _ = write!(s, "e.try_inline(Self::jit_trial_budget(), |e| Self::jf_{}(e{}), |e| {{ {call} }}) }}", ident(&f.name), inline_args.concat());
+                    let _ = write!(s, "e.try_inline_of(Self::jf_{0} as *const () as usize, Self::jit_trial_budget(), |e| Self::jf_{0}(e{1}), |e| {{ {call} }}) }}", ident(&f.name), inline_args.concat());
                 } else {
                     let _ = write!(s, "{call} }}");
                 }
@@ -1075,7 +1075,7 @@ impl Gen<'_> {
                     let _ = write!(s, "let x{i} = {}; let x{i} = e.cast(x{i}, {}, machine_jit::N::U64); ", self.jexpr(cx, a)?, self.jn(t)?);
                     list.push(format!("(x{i}, machine_jit::N::U64)"));
                 }
-                let _ = writeln!(s, "let _ = e.call_leaving(Self::jit_raise_{} as *const () as usize, &[{}], machine_jit::N::U64); e.exit(true); }}", ident(&f.name), list.join(", "));
+                let _ = writeln!(s, "e.raise_or(|e| {{ let _ = e.call_leaving(Self::jit_raise_{} as *const () as usize, &[{}], machine_jit::N::U64); e.exit(true); }}); }}", ident(&f.name), list.join(", "));
                 s
             }
             S::OperandWrite(i, v) => {
@@ -1187,7 +1187,7 @@ impl Gen<'_> {
         let attrs = "    #[allow(unused_variables, unused_mut, clippy::all)]\n";
         Ok(if Self::jagg_ty(ret) {
             format!(
-                "    /// Lowered `{what}`.\n{attrs}    fn {name}(e: &mut machine_jit::Em{ps}) -> Vec<machine_jit::V> {{\n        let ret: Vec<machine_jit::Slot> = {}.iter().map(|n| e.local(*n, machine_jit::V::K(0))).collect();\n        e.region_begin();\n        {bind}{body}        e.region_end();\n        ret.iter().map(|s| e.get(*s)).collect()\n    }}\n",
+                "    /// Lowered `{what}`.\n{attrs}    fn {name}(e: &mut machine_jit::Em{ps}) -> Vec<machine_jit::V> {{\n        e.scope_enter({what:?});\n        let ret: Vec<machine_jit::Slot> = {}.iter().map(|n| e.local(*n, machine_jit::V::K(0))).collect();\n        e.region_begin();\n        {bind}{body}        e.region_end();\n        let r = ret.iter().map(|s| e.get(*s)).collect();\n        e.scope_exit();\n        r\n    }}\n",
                 self.jleaf_ns(ret)?
             )
         } else {
@@ -1196,7 +1196,7 @@ impl Gen<'_> {
                 t => self.jn(t)?,
             };
             format!(
-                "    /// Lowered `{what}`.\n{attrs}    fn {name}(e: &mut machine_jit::Em{ps}) -> machine_jit::V {{\n        let ret = e.local({rn}, machine_jit::V::K(0));\n        e.region_begin_ret(ret);\n        {bind}{body}        e.region_end();\n        e.get(ret)\n    }}\n"
+                "    /// Lowered `{what}`.\n{attrs}    fn {name}(e: &mut machine_jit::Em{ps}) -> machine_jit::V {{\n        e.scope_enter({what:?});\n        let ret = e.local({rn}, machine_jit::V::K(0));\n        e.region_begin_ret(ret);\n        {bind}{body}        e.region_end();\n        let r = e.get(ret);\n        e.scope_exit();\n        r\n    }}\n"
             )
         })
     }

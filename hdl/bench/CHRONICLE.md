@@ -168,6 +168,8 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-14 | measurement | what a compiled step is made of: `MACHINE_JIT_STEPS` logs each step's IR instructions, split at its gate, its fetch, its semantics and its retiring | One Must Fall (5,499 steps compiled): 572 IR instructions a step: gate and checks 126, fetch 4, semantics 351, retiring 91. A memory operand is 430 to 550; `INC r16` is 382 and `Jcc` 246, a flag read inlining the lazy record's whole materialisation for each width; a run's first step carries interrupt recognition (up to 1,000). Building twice is 10% of a compile | kept (the log only) | f84fa3c |
 | 2026-11-15 | JIT | dead trials pruned: a trial of inlining that came out too big was left in the function behind a branch on a constant, and compiled; `sink::prune` turns such branches into jumps and takes out what nothing reaches | 19% of the IR gone, 12% of the code bytes; `lazy`, undrawn, G host instructions an emulated second: Jetpack 0.719 to 0.699, Lemmings 0.491 to 0.480, One Must Fall 0.972 to 0.944 | kept | defc118 |
 | 2026-11-15 | JIT | a lazy flag read as a call: each field of the lazy view read through a synthesized fn, inlined under its own budget where the record is known, called where not | One Must Fall to 400 M instructions: 107.35 G host instructions without, 106.95 G with (budget 60): 0.4%, 1% of the IR. The flag reads were not where the IR is | not kept | experiments/2026-11-15-lazy-readers.patch |
+| 2026-11-15 | measurement | the IR by the fn that emits it: `MACHINE_JIT_ATTR` counts each lowered fn's and unit's IR instructions (not those of the fns within it), a step's phases, a cold path's stores, and failed trials by their fn | One Must Fall, 2.18 M emitted: `translate` (the segment check) 18%, a cold path's stores of constants 11.5% and of values 4%, failed trials of `interrupt` and `real_interrupt` 12.6%, retiring 7%; Lemmings: failed trials of `real_interrupt` 20%, `translate` 12%, constants 11% | kept (the log only) | COMMIT |
+| 2026-11-15 | JIT | a fault found in a step that has stored nothing and called nothing leaves the run as it stood at the step's start, through one block a step, for the interpreter to make the step and find it (`Em::raise_or`); and a fn whose trials of inlining never fit is not tried (`Em::try_inline_of`) | One Must Fall to 400 M: 21% less IR, 24% less code, 107.35 G host instructions to 103.06 G. The corpus, `lazy`: Jetpack 0.699 to 0.693 G, Lemmings 0.480 to 0.468, One Must Fall 0.944 to 0.902 | kept | COMMIT |
 
 ## Entries
 
@@ -1419,25 +1421,83 @@ bus cycles, the devices caught up to it) and the hops between runs.
   (`experiments/2026-11-15-lazy-readers.patch`). Next, IR attributed to
   the fns that emit it rather than guessed from instructions' totals.
 
+### 2026-11-15: the IR by the fn that emits it
+
+- Why: two guesses at where a step's IR comes from were wrong (the
+  flag reads; building twice). Counted instead.
+- Change: a log, no behaviour. With `MACHINE_JIT_ATTR` set the emitter
+  charges each IR instruction to the innermost scope open
+  (`Em::scope_enter`: every lowered fn and unit names itself; a step's
+  gate, fetch, own part and retiring; a cold path's stores, constants
+  apart from values); a trial of inlining that fails is charged to
+  `(failed trial) <fn>` and taken back from the scopes it passed
+  through; only a run's last build counts. The engine prints the
+  totals as it is dropped (`machine-jit/src/attr.rs`).
+- Measured, `lazy`, each corpus run from power-on.
+  One Must Fall (720 M instructions, 3,737 steps compiled, 2.18 M IR
+  instructions emitted): `fn translate` 18% (1,931 times, 201 each: the
+  segment check before a memory access, its two faults each a way out);
+  a cold path's stores: constants 11.5% (121,526 stores: an exit puts
+  back some 35 to 45 fields the step set to constants, and a run of 6
+  instructions has 21 exits), values 4%; failed trials of `interrupt`
+  7.5% and `real_interrupt` 5.1% (698 and 660 emitted each time, at
+  every run's first step, and thrown away); a step's retiring 7%;
+  `effective_address` 4%; `in_segment` 3%; the three `AluFlags` units
+  5% together.
+  Lemmings (300 M, 581 steps, 386 K): failed trials of
+  `real_interrupt` 20%; `translate` 12%; constants 11%; retiring 7%.
+  In one run looked at whole (6 instructions, 1,640 IR instructions
+  as compiled): 877 in cold blocks.
+- Outcome: the log kept (COMMIT).
+
+### 2026-11-15: a fault leaves the run; hopeless trials not tried
+
+- Idea: a fault is rare, and until a step has stored something or
+  called out, the machine is as it was when the step began but for
+  what the code holds in host values. So the code need not deliver the
+  fault: it can leave the run as it stood at the step's start, the
+  step not made, and the interpreter makes the step and finds the
+  fault. Every such fault of a step goes to one block, where each had
+  a way out of its own (a call, and the stores of all that is owed).
+- Change: `Em::step_body_begin` (past a step's gate: what is known and
+  owed, the clock's variables, where the IR stands) and `Em::raise_or`:
+  a lowered `raise` asks whether any block on a way from there to here
+  has a store or a call; if none, it jumps to the step's leaving block
+  (made at the first such raise: the state as it stood, `tr_on`
+  cleared, the step not made); else it raises as before.
+  `MACHINE_JIT_NO_BAIL` raises always, to compare.
+  And `Em::try_inline_of`: a fn whose trials have come out too big 16
+  times and never fit is not tried again but once in 64 calls.
+- Measured. One Must Fall to 400 M instructions, `lazy`, 230 compiles,
+  the same memory and time at the end each time: 107.35 G host
+  instructions before; 106.84 G with the trials skipped (the code the
+  same; 176 K IR instructions pruned where 275 K were); 103.06 G with
+  faults leaving too: 934 K IR instructions where 1,187 K, 4.91 MB of
+  code where 6.46 MB.
+  The corpus (`corpus_bench.py --profiles lazy`, G host instructions an
+  emulated second): Jetpack 0.699 to 0.693, Lemmings 0.480 to 0.468,
+  One Must Fall 0.944 to 0.902. Since yesterday's 0.719, 0.491, 0.972:
+  3.6%, 4.7%, 7.2%.
+- Exactness: kept. A new test takes the path: `mov ax, [FFFFh]` 300
+  times in a compiled loop (`vga_test.rs`), the same registers, memory,
+  time and steps as stepping, under `reference`, `emulate`, `trace` and
+  `jit`. The corpus: `jit` equals `emulate` from all 36 states; every
+  claim kept. The full round passes.
+- Outcome: kept (COMMIT).
+
 ## Open leads
 
-- **What a compile costs** (2026-11-14: why a cold JIT is slow; what a
-  compiled step is made of): 16 ms a run, 570 IR instructions a guest
-  instruction, which is why `HOT` is 16,384 and a cold machine is slow
-  for long. In the order the figures suggest:
-  (not the flag reads: 2026-11-15, flag reads as calls; a failed
-  trial's own emitting, 40% of a compile being the building, is still
-  paid: remember which fns fail their trials where little is known);
-  the memory operand (430 to 550: what of the segment check, the
-  regions and the time is emitted for each access, and what a run
-  already knows);
-  the first step's interrupt recognition out of line (it leaves the
-  run when it finds one);
-  the exits (244 blocks for a run of one instruction: each stores what
-  it must; shared tails).
-  Each is less code as well as a quicker compile, so warm speed may
-  gain too. Keeping a run's count and two runs a slot do nothing while
-  a compile costs this (2026-11-14, a run's count kept).
+- **What a compile costs** (2026-11-14: why a cold JIT is slow;
+  2026-11-15: the IR by the fn that emits it): some 12 ms a run and 450
+  IR instructions a guest instruction after the pruning and the faults
+  that leave, which is why `HOT` is 16,384 and a cold machine is slow
+  for long. `MACHINE_JIT_ATTR` says where; what it showed left:
+  a cold path's stores of constants (11%: every exit puts back the
+  fields the step's prologue set; an exit at a step's boundary could
+  leave those the interpreter's prologue sets again);
+  the other exits of a step (the gate's, the retiring's: each its own
+  block and stores);
+  `HOT` again once a compile is cheaper (it was measured at 16 ms).
 - **One Must Fall's intro** (1.5 G an emulated second, 400 host
   instructions a guest instruction: twice its menu).
 

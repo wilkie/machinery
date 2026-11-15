@@ -163,7 +163,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-14 | conformance | how much of a picture differs: an observable taken `by N in C` is hashed in cells of C values too, and a relation may be `within N cells` (SPEC 12.1) | `lazy` against `blocks` over the corpus: all but 8 of 1,280 frames within 64 of 43,200 cells (0.15%); five within 0.65%; three frames of one Jetpack screen change 3 to 10%. The claim by rows (128 of 480) said none of this | kept | 219a130 |
 | 2026-11-14 | observation | recording observables is off unless asked for (`System::observe(true)`): since c669b51 every build hashed the whole frame at every frame, compared or not | `lazy`, undrawn, host instructions an emulated second: Lemmings 1.524 G to 0.348 G, Jetpack 1.840 G to 0.662 G, One Must Fall 1.755 G to 0.578 G (what they were before observables) | kept | 219a130 |
 | 2026-11-14 | measurement | speeds from the corpus (`bench/corpus_bench.py`): each manifest's workload from power-on on the free media, a window between each two of its state points; `--cold`: from each saved state | `lazy`, undrawn, G host instructions an emulated second: Lemmings 0.491 (its menu 0.32 to 0.38), Jetpack 0.719, One Must Fall 0.972 (its intro 1.5, its menu 0.62 to 0.75). From a loaded state the same code costs 2.2 times as much for the next 40 M instructions: a JIT core takes hundreds of millions to warm | kept | 878a211 |
-| 2026-11-14 | measurement | why a cold JIT is slow: counts of what the trace core does (`System::trace_counts`, the harness's `PLAY_TRACES`) and the engine's own times (`MACHINE_JIT_STATS`), on One Must Fall's menu from a loaded state | not a fault of loading: a compile is 16 ms (8,900 IR instructions and 35 KB of code for a run of 16 guest instructions), code not yet compiled costs 484 host instructions a guest instruction against 81 compiled, so a run pays for its compile after some 9,000 entries, which is what `HOT` waits for | kept (counts only) | COMMIT |
+| 2026-11-14 | measurement | why a cold JIT is slow: counts of what the trace core does (`System::trace_counts`, the harness's `PLAY_TRACES`) and the engine's own times (`MACHINE_JIT_STATS`), on One Must Fall's menu from a loaded state | not a fault of loading: a compile is 16 ms (8,900 IR instructions and 35 KB of code for a run of 16 guest instructions), code not yet compiled costs 484 host instructions a guest instruction against 81 compiled, so a run pays for its compile after some 9,000 entries, which is what `HOT` waits for | kept (counts only) | 7444600 |
 
 ## Entries
 
@@ -1303,7 +1303,7 @@ bus cycles, the devices caught up to it) and the hops between runs.
     newcomer's count of entries at nothing, so a run recorded again
     and again (its page written beside it) never reaches `HOT`.
 - Exactness: none changed (four counters added on cold paths).
-- Outcome: the counts kept (COMMIT); the cause is what a compile costs.
+- Outcome: the counts kept (7444600); the cause is what a compile costs.
   What follows from it is in the open leads.
 
 ## Open leads

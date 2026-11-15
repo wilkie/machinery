@@ -669,6 +669,8 @@ fn i386_at_boots_dos() {
             // the tests' short loops run compiled, at both tiers.
             .env("MACHINE_JIT_HOT", "64")
             .env("MACHINE_JIT_HOT2", "1000")
+            // The repository's free media (fetched and built there).
+            .env("MACHINE_MEDIA", root.join("..").join("media"))
             .output()
             .expect("run cargo");
         let stdout = String::from_utf8_lossy(&output.stdout);

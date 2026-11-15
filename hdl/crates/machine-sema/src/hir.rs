@@ -836,6 +836,10 @@ pub struct ModelMem {
     /// profile (`memory: direct`) reaches without the handlers.
     pub direct: Option<MemDirect>,
     pub derived: Option<DerivedMem>,
+    /// `{ media }`: filled by the host (a ROM, a disk's image). A saved
+    /// state holds only the blocks the machine has written since (SPEC
+    /// 12.2), and is loaded over the same media.
+    pub media: bool,
 }
 
 /// A memory a slave port reads and writes plainly: the byte at `addr` is

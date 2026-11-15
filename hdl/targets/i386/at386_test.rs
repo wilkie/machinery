@@ -18,6 +18,13 @@ fn read(name: &str) -> Option<Vec<u8>> {
     std::fs::read(roms()?.join(name)).ok()
 }
 
+/// A file of the repository's `media/` (what its `fetch.sh` fetched, in
+/// `cache/`, or its `build.sh` built, in `built/`: free, and not in the
+/// repository), which `MACHINE_MEDIA` names.
+fn media(name: &str) -> Option<Vec<u8>> {
+    std::fs::read(std::path::PathBuf::from(std::env::var_os("MACHINE_MEDIA")?).join(name)).ok()
+}
+
 /// AMI's BIOS from its two chips (U27 even bytes, U47 odd).
 fn ami_bios() -> Option<Vec<u8>> {
     let even = read("BIOS_5170_30APR89_U27_AMI_27256.BIN")?;
@@ -202,20 +209,17 @@ fn ami_bios_boots_ms_dos_on_the_386() {
     until_screen(&mut sys, "MS-DOS Version 3.30", 20_000_000);
 }
 
-/// The free ROMs (`bench/i386/build_bios.sh`: the Bochs project's legacy
-/// BIOS, patched for an AT, and the LGPL VGABIOS, in `free/`) on the 386
-/// with the 20 MB fixed disk: the BIOS finds the drive by IDE's
-/// identification, which the WD1003 answers, and FreeDOS's boot floppy
-/// (`fetch_games.sh`) boots from drive A. Nothing that is not free.
+/// The free ROMs (`media/build_bios.sh`: the Bochs project's legacy
+/// BIOS, patched for an AT, and the LGPL VGABIOS) on the 386 with the
+/// 20 MB fixed disk: the BIOS finds the drive by IDE's identification,
+/// which the WD1003 answers, and FreeDOS's boot floppy (`media/fetch.sh`)
+/// boots from drive A. Nothing that is not free.
 #[test]
 fn free_roms_boot_freedos() {
-    let Some(r) = roms() else { return skip() };
-    let (Ok(bios), Ok(vga), Some(d)) = (
-        std::fs::read(r.join("free").join("BIOS-bochs-legacy-at")),
-        std::fs::read(r.join("free").join("VGABIOS-lgpl-latest")),
-        read("freedos/120m/x86BOOT.img"),
-    ) else {
-        return skip();
+    let (Some(bios), Some(vga), Some(d)) =
+        (media("built/BIOS-bochs-legacy-at"), media("built/VGABIOS-lgpl-latest"), media("cache/freedos/120m/x86BOOT.img"))
+    else {
+        return eprintln!("the free ROMs or FreeDOS are not in MACHINE_MEDIA (media/fetch.sh, media/build.sh); skipping");
     };
     let mut sys = at_with(bios, &vga, 2, true);
     insert(&mut sys, &d);
@@ -267,6 +271,31 @@ fn ms_dos_installs_on_the_386s_fixed_disk() {
     answer(&mut sys, "Enter new time", &[ENTER], 20_000_000);
     answer(&mut sys, "C>", &[0x2F, 0x12, 0x13, ENTER], 20_000_000);
     until_screen(&mut sys, "MS-DOS Version 3.30", 20_000_000);
+    // A saved state holds what the machine wrote to its disks, not the
+    // disks (`media`): loaded into a machine with the same diskette and a
+    // blank fixed disk, the installed DOS is on it, and it goes on alike.
+    let state = sys.save_state();
+    assert!(state.len() < 12 << 20, "the state without its disks' images: {} bytes", state.len());
+    let (Some(mut again), Some(d)) = (at(2), read("msdos330/DISK01.IMG")) else { return skip() };
+    insert(&mut again, &d);
+    again.load_state(&state).expect("the state loads over the same media");
+    assert!(again.board().hdc.image == sys.board().hdc.image, "the fixed disk as installed");
+    assert!(again.board().fdc.image == sys.board().fdc.image);
+    // (Alike where the profile is exact: an approximate one ends its runs
+    // where its compiled code does, and the loaded machine has compiled
+    // none yet.)
+    for m in [&mut sys, &mut again] {
+        m.run_until(2_000_000, |_| false).unwrap();
+    }
+    if machine_at386_vga::system::CORE_EXACT {
+        assert_eq!(again.now(), sys.now());
+        assert!(again.board().ram.cells == sys.board().ram.cells);
+    }
+    // Over another diskette it is refused.
+    let (Some(mut other), Some(mut d2)) = (at(2), read("msdos330/DISK01.IMG")) else { return skip() };
+    d2[0x3000] ^= 0xFF;
+    insert(&mut other, &d2);
+    assert!(other.load_state(&state).is_err(), "other media");
 }
 
 /// `A20.asm` from reset: memory at FFFF:0010 with the A20 gate open (it

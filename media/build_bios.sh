@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds the free ROMs the 386 AT can boot instead of AMI's and IBM's, into
-# ~/roms/free (or $PC_ROMS/free), from the Bochs project's 2.7 release
-# (fetched and checked; not in the repository):
+# media/built (or MEDIA_OUT), from the Bochs project's 2.7 release
+# (fetch.sh fetches it; not in the repository):
 # - BIOS-bochs-legacy-at: its "legacy" system BIOS (LGPL; for ISA
 #   machines, without PCI), patched (patches/rombios-2.7-at.patch) for a
 #   real AT where it relied on Bochs's hardware: it seeks before reading,
@@ -16,16 +16,10 @@
 # (Ubuntu: bcc, bin86), gcc and perl.
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
-ROMS=${PC_ROMS:-$HOME/roms}
-OUT="$ROMS/free"
+. "$HERE/env.sh"
 mkdir -p "$OUT"
-TAR="$OUT/bochs-2.7.tar.gz"
-SUM=a010ab1bfdc72ac5a08d2e2412cd471c0febd66af1d9349bc0d796879de5b17a
-if ! { [ -f "$TAR" ] && echo "$SUM  $TAR" | sha256sum -c --status -; }; then
-  curl -sSL --fail -o "$TAR.part" "https://sourceforge.net/projects/bochs/files/bochs/2.7/bochs-2.7.tar.gz/download"
-  echo "$SUM  $TAR.part" | sha256sum -c --quiet -
-  mv "$TAR.part" "$TAR"
-fi
+TAR="$ROMS/bochs/bochs-2.7.tar.gz"
+[ -f "$TAR" ] || { echo "no $TAR: run fetch.sh" >&2; exit 1; }
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 tar -xzf "$TAR" -C "$TMP" bochs-2.7/bios

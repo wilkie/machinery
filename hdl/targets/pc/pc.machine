@@ -914,7 +914,7 @@ component Ega {
     }
     model {
         mem planes: [u8; 0x40000];
-        mem bios: [u8; 0x4000];
+        mem bios: [u8; 0x4000] { media };
         mem frame: [u8; 252000];
         state frame_width: u32 = 0;
         state frame_height: u32 = 0;
@@ -1928,7 +1928,7 @@ component Fdc765 {
         bus irq: IrqLines::Device;
     }
     model {
-        mem image: [u8; 1474560];
+        mem image: [u8; 1474560] { media };
         state present: bool = false;
         state cylinders: u32 = 80;
         state heads: u32 = 2;
@@ -2319,7 +2319,7 @@ component Wd1003 {
         bus irq: IrqLines::Device;
     }
     model {
-        mem image: [u8; 33554432];
+        mem image: [u8; 33554432] { media };
         state present: bool = false;
         state cylinders: u32 = 615;
         state heads: u32 = 4;

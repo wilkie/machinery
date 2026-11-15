@@ -86,7 +86,7 @@ component Vga {
         /// character clock rather than four bytes and eight gatherings of
         /// four bits.
         derived mem chunky: [u32; 0x10000] [o] = spread[planes[o] & 0xFF] | (spread[(planes[o] >> 8) & 0xFF] << 1) | (spread[(planes[o] >> 16) & 0xFF] << 2) | (spread[planes[o] >> 24] << 3);
-        mem bios: [u8; 0x10000];
+        mem bios: [u8; 0x10000] { media };
         mem frame: [u32; 345600];
         mem dac: [u8; 768];
         /// The DAC's colours as `frame`'s words: a dot's colour one load.

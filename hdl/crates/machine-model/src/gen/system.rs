@@ -123,6 +123,27 @@ impl<'a> Gen<'a> {
         })
     }
 
+    /// `media` memories (SPEC 12.2): after a write to one, its block is
+    /// marked written.
+    pub(super) fn plan_media(&self, sys: &SystemInfo) -> R<()> {
+        let mut hooks = self.observe_hooks.borrow_mut();
+        let mut seen: Vec<DefId> = Vec::new();
+        for c in &sys.components {
+            if seen.contains(&c.component) {
+                continue;
+            }
+            seen.push(c.component);
+            let comp = comp_info(self.hir, c.component)?;
+            let Some(model) = &comp.model else { continue };
+            for (m, mem) in model.mems.iter().enumerate() {
+                if mem.media {
+                    hooks.entry((comp.def, true, m as u32)).or_default().push_str(&format!("{{ let i = @I@; rt::state::media_wrote(&mut @R@.{}_written, i); }}\n", ident(&mem.name)));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The system's `observe` triggers (SPEC 12.1): after an assignment to
     /// a trigger's state, the observable's snapshot into its component's
     /// log; after a write to an observed memory, the value.
@@ -319,13 +340,19 @@ impl<'a> Gen<'a> {
                 let _ = writeln!(st, "    /// The trace core's code pages of `{}`: per 4 KB page, which 128-byte\n    /// blocks hold recorded code, and writes to them; and those writes in\n    /// all. Per block, the page's write count its last write made (a run\n    /// recorded at a later count holds while none of its blocks is written).\n    /// Per byte, whether it is recorded code: a write into a block of code\n    /// to a byte that is not (a variable beside the code) is no code write.\n    pub {}_code: Vec<u32>,\n    pub {}_cbits: Vec<u64>,\n    pub {}_stamps: Vec<u32>,\n    pub {}_writes: u64,\n    pub {}_hits: Vec<u32>,", m.name, ident(&m.name), ident(&m.name), ident(&m.name), ident(&m.name), ident(&m.name));
             }
         }
-        let observed = self.observe_hooks.borrow().keys().any(|k| k.0 == comp.def);
+        for m in model.mems.iter().filter(|m| m.media) {
+            let _ = writeln!(st, "    /// The blocks of `{0}` (media: the host's) written since it was filled.\n    pub {1}_written: Vec<u64>,", m.name, ident(&m.name));
+        }
+        let observed = self.observe_hooks.borrow().iter().any(|(k, code)| k.0 == comp.def && code.contains("observed"));
         if observed {
             st.push_str("    /// What the system's `observe` triggers recorded here.\n    pub observed: rt::observe::Log,\n");
         }
         let mut memo_init = String::new();
         if observed {
             memo_init.push_str("            observed: rt::observe::Log::default(),\n");
+        }
+        for m in model.mems.iter().filter(|m| m.media) {
+            let _ = writeln!(memo_init, "            {}_written: rt::state::media_bitmap({}),", ident(&m.name), m.len);
         }
         if let Some(mi) = memo {
             let _ = writeln!(st, "    /// `memo fn`s: the version counter, the versions of the state and\n    /// memory blocks they read, what the running call reads, and each\n    /// fn's calls by arguments.\n    pub memo_epoch: u64,\n    pub memo_ver: [u64; {}],\n    pub memo_blocks: Vec<Vec<u64>>,\n    pub memo_all: Vec<u64>,\n    pub memo_rec: rt::memo::Rec,", mi.states.len());
@@ -571,8 +598,26 @@ impl<'a> Gen<'a> {
         st.push_str("}\n");
         // A saved state holds its states and memories (SPEC 12.2): not what
         // a build keeps beside them (memos, logs, code marks).
-        let fields: Vec<String> = model.states.iter().map(|s| ident(&s.name)).chain(model.mems.iter().map(|m| ident(&m.name))).collect();
-        st.push_str(&Self::save_impl(&name, &fields));
+        // (Of a `media` memory, the blocks written since the host filled
+        // it: loaded over the same media.)
+        let mut save = String::new();
+        let mut load: Vec<String> = Vec::new();
+        for s in &model.states {
+            let _ = write!(save, " self.{}.save(out);", ident(&s.name));
+            load.push(format!("self.{}.load(inp)", ident(&s.name)));
+        }
+        for m in &model.mems {
+            let n = ident(&m.name);
+            if m.media {
+                let _ = write!(save, " rt::state::save_media(&self.{n}, &self.{n}_written, out);");
+                load.push(format!("rt::state::load_media(&mut self.{n}, &mut self.{n}_written, inp)"));
+            } else {
+                let _ = write!(save, " self.{n}.save(out);");
+                load.push(format!("self.{n}.load(inp)"));
+            }
+        }
+        let load = if load.is_empty() { "true".to_string() } else { load.join(" && ") };
+        let _ = writeln!(st, "impl rt::state::Save for {name} {{\n    fn save(&self, out: &mut Vec<u8>) {{{save} let _ = out; }}\n    fn load(&mut self, inp: &mut &[u8]) -> bool {{ let _ = &inp; {load} }}\n}}");
         self.out.push_str(&st);
         *self.memo_cur.borrow_mut() = None;
         Ok(())
@@ -2351,7 +2396,7 @@ impl<'a> Gen<'a> {
             if i.model.memo.is_some() {
                 let _ = writeln!(load_devs, "            b.{n}.memo_clear();");
             }
-            if self.observe_hooks.borrow().keys().any(|k| k.0 == i.comp.def) {
+            if self.observe_hooks.borrow().iter().any(|(k, code)| k.0 == i.comp.def && code.contains("observed")) {
                 let _ = writeln!(load_devs, "            b.{n}.observed = rt::observe::Log::default();");
             }
         }

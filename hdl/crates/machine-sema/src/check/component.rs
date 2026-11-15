@@ -132,6 +132,7 @@ impl Checker<'_> {
         let mut states: Vec<(String, Ty)> = Vec::new();
         let mut mems: Vec<(String, Ty, u64, Option<hir::MemDirect>)> = Vec::new();
         let mut derived_mems: Vec<(u32, &ast::Ident, &ast::Expr)> = Vec::new();
+        let mut media_mems: Vec<u32> = Vec::new();
         let mut state_decls: Vec<(&ast::Stmt, Ty)> = Vec::new();
         let mut fns: Vec<ModelFnSig> = Vec::new();
         let mut fn_names: HashMap<String, u32> = HashMap::new();
@@ -186,6 +187,7 @@ impl Checker<'_> {
                         let mut direct: Option<hir::MemDirect> = None;
                         let mut wait: Option<u128> = None;
                         let mut read_only = false;
+                        let mut media = false;
                         for o in options {
                             let ast::MemOption::Other(k, v) = o else { continue };
                             match (k.name.as_str(), v) {
@@ -200,6 +202,7 @@ impl Checker<'_> {
                                     wait = Some(*value)
                                 }
                                 ("read_only", None) => read_only = true,
+                                ("media", None) => media = true,
                                 _ => {
                                     self.error(
                                         module,
@@ -237,6 +240,15 @@ impl Checker<'_> {
                                 format!("`{}` is already a port or state of `{name}`", n.name),
                             );
                             ok = false;
+                        }
+                        if media {
+                            // (Its writes are followed where the model makes
+                            // them: not the board's own.)
+                            if direct.as_ref().is_some_and(|d| !d.read_only) || derived.is_some() {
+                                self.error(module, "E1043", n.span, "`media` is a memory the model alone writes (not `direct` unless `read_only`, not `derived`)");
+                                ok = false;
+                            }
+                            media_mems.push(mems.len() as u32);
                         }
                         mems.push((n.name.clone(), elem, len, direct));
                     }
@@ -313,8 +325,12 @@ impl Checker<'_> {
                     len: *l,
                     direct: d.clone(),
                     derived: None,
+                    media: false,
                 })
                 .collect();
+            for m in &media_mems {
+                hmems[*m as usize].media = true;
+            }
             // A `derived mem`'s element: its index a `u32` local.
             for (m, i, e) in &derived_mems {
                 init_cx.push_scope();

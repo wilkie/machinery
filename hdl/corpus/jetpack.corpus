@@ -1,0 +1,32 @@
+# Adept Software's Jetpack 1.5 from a FreeDOS floppy: the boot, the title, its attract mode (Sound Blaster samples, FM music).
+# (media/fetch.sh and media/build.sh make the media; see corpus/README.md.)
+system At386Vga
+source ../targets/pc/isabus.machine ../targets/pc/crtc.machine ../targets/pc/pc.machine
+source ../targets/pc/vga.machine ../targets/pc/sb.machine ../targets/pc/opl.machine
+source ../targets/i286/alu.machine ../targets/i386/i386.machine ../targets/i386/timing.machine
+source ../targets/i386/board.machine
+harness ../targets/i386/at386_test.rs
+test play_disk
+from reference
+profiles jit,blocks,lazy
+
+media PC_BIOS ../../media/built/BIOS-bochs-legacy-at 12e4e7c4e92392f59bf299952e65df8312ea015878acb0bca83f014ddec80724
+media PC_VGABIOS ../../media/built/VGABIOS-lgpl-latest de5663dccb7309409d31419948158c561bdc52f90095f42c094a793c634938aa
+media PLAY_DISK ../../media/built/jetpack.img a470afe4ee2457fab72f2f1563499965a755e7ae261fd5277181e952669ec78f
+
+# 396 M instructions from power-on (87 s), a state every 33 M.
+derive PLAY_STEPS 396000000
+derive STATE_EVERY 33000000
+stretch PLAY_STEPS 2000000
+state state-000033000000 450de7eb3c58a84f
+state state-000066000000 21ae6d00adc7a842
+state state-000099000000 c64d33369c88c3c5
+state state-000132000000 12e52730d190d57e
+state state-000165000000 7a686c5765e9ff45
+state state-000198000000 ed296f8a6ebdd487
+state state-000231000000 7853c2399e1cc709
+state state-000264000000 3e491b94d0eaf182
+state state-000297000000 e3e1e745823ee653
+state state-000330000000 b04fe60a91493221
+state state-000363000000 f4fdf70b037b7a32
+state state-000396000000 995cf79e326a9943

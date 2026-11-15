@@ -1,0 +1,32 @@
+# Psygnosis' Xmas Lemmings 1992 demo from a FreeDOS floppy: the boot, the titles, the menu (its banner scrolling).
+# (media/fetch.sh and media/build.sh make the media; see corpus/README.md.)
+system At386Vga
+source ../targets/pc/isabus.machine ../targets/pc/crtc.machine ../targets/pc/pc.machine
+source ../targets/pc/vga.machine ../targets/pc/sb.machine ../targets/pc/opl.machine
+source ../targets/i286/alu.machine ../targets/i386/i386.machine ../targets/i386/timing.machine
+source ../targets/i386/board.machine
+harness ../targets/i386/at386_test.rs
+test play_disk
+from reference
+profiles jit,blocks,lazy
+
+media PC_BIOS ../../media/built/BIOS-bochs-legacy-at 12e4e7c4e92392f59bf299952e65df8312ea015878acb0bca83f014ddec80724
+media PC_VGABIOS ../../media/built/VGABIOS-lgpl-latest de5663dccb7309409d31419948158c561bdc52f90095f42c094a793c634938aa
+media PLAY_DISK ../../media/built/lemm.img 716a55e3174419d830a6223896989e8f7971ef068caf642a6217c6a0e6bd2551
+
+# 300 M instructions from power-on (88 s), a state every 25 M.
+derive PLAY_STEPS 300000000
+derive STATE_EVERY 25000000
+stretch PLAY_STEPS 2000000
+state state-000025000000 cecd46d2171eb9b9
+state state-000050000000 8d1290660a9f3bd3
+state state-000075000000 d8cdd1bfc7ce8f30
+state state-000100000000 6c5202fa6c3144a8
+state state-000125000000 fb715be795d5f47d
+state state-000150000000 16cd2de2d5592116
+state state-000175000000 bcaf1c91129cca27
+state state-000200000000 f1c91106b527b2e3
+state state-000225000000 811548fa74233563
+state state-000250000000 b4e135c69b6797fe
+state state-000275000000 dbf083e3dd55a6a6
+state state-000300000000 cfab77d376f69dff

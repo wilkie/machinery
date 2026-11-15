@@ -1039,6 +1039,10 @@ fn derived_state_follows_what_it_reads() {
     assert_codes(&dev("mem m: [u8; 16]; derived mem w: [u8; 16] [i] = m[15 - i]; on reset { }"), &["E1044"]);
     // Declared before what it reads.
     assert_codes(&dev("derived x: u8 = r; state r: u8 = 0; on reset { }"), &["E1044"]);
+    // `media`: a memory the host fills, and the model alone writes.
+    let c = check_src(&dev("mem disk: [u8; 4096] { media }; on reset { disk[0] = 1; }"));
+    assert_clean(&c);
+    assert!(c.hir.components.iter().find(|k| k.name == "D").unwrap().model.as_ref().unwrap().mems[0].media);
 }
 
 /// A bundle's `derived` fields: made with every value, taken from the

@@ -1,16 +1,15 @@
 #!/bin/sh
 # Builds a 1.2 MB boot floppy running Adept Software's Jetpack 1.5
 # (freeware since 1998; https://archive.org/details/Jetpack) into
-# hdl/target/bench386/jetpack.img, from ~/roms (or PC_ROMS): FreeDOS 1.4's
-# boot disk and jetpak15.zip, both fetched by fetch_games.sh. Neither is
+# media/built/jetpack.img, from media/cache: FreeDOS 1.4's
+# boot disk and jetpak15.zip, both fetched by fetch.sh. Neither is
 # in the repository. Needs mtools and unzip.
 #
 # The game runs with its Sound Blaster samples (/S3) on the board's card
 # (BLASTER: 220h, IRQ 5, DMA 1).
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
-OUT="$HERE/../../target/bench386"
-ROMS=${PC_ROMS:-$HOME/roms}
+. "$HERE/env.sh"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 . "$HERE/freedos.sh"

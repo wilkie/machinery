@@ -2286,7 +2286,9 @@ reads it:
   from the one before (halted, held in reset, shut down, where the last
   step started);
 - every component's states and memories (`derived` ones with them: they
-  are state);
+  are state); of a memory marked `media` (`mem image: [u8; N] { media
+  }`: filled by the host, a ROM or a disk's image), only the 512-cell
+  blocks the model has written since, with a hash of the rest;
 - the signals' levels and the time, and the marks (when each device's
   clock was last caught up, and when it is next due).
 
@@ -2302,9 +2304,20 @@ the marks, the board, each component), a section its fields in the order
 declared; one from another system, or from a description that has since
 changed its state, is refused.
 
+A state is loaded into a machine whose host has put the same media in:
+the blocks the saved machine wrote are put over them, and the hash says
+whether the rest is what it was saved over (another disk is refused).
+The 386 AT's state is 6 MB (its memory, the VGA's planes and frame)
+where its disks' images made it 41; MS-DOS installed on the fixed disk
+comes back, from the state, on a blank one.
+
 A restored machine goes on exactly as the one saved would have: on the
 386 AT, Lemmings restored at 40 M and at 80 M steps reaches the same
 memory and time at 120 M as the run that never stopped.
+(Under an exact profile. An approximate one ends its runs where its
+compiled code does, and a machine just loaded has compiled none: it goes
+on as that profile would from there, repeatably, but not step for step as
+the machine that was saved.)
 
 Saved states are how a concession is measured **in itself**. `machine
 conform --record-states <dir>` has the first profile run save its state
@@ -2320,7 +2333,8 @@ Measured on the 386 AT from 37 states of three games (2 M steps from
 each): `jit` equals `emulate` throughout; `blocks` draws and plays as
 `jit` does but for 3 of Lemmings' 623 frames, a line each; `lazy`
 differs from `blocks` in up to 46 lines of a frame (10% of Jetpack's
-frames, 3% of One Must Fall's, none of Lemmings').
+frames, 3% of One Must Fall's, none of Lemmings'). (Those states were
+made under `jit` on AMI's BIOS; what is measured now is 12.3's corpus.)
 
 A contract says both: `keeps of <profile> { ...; local { name: relation;
 ... } }`. The relations outside `local` are claimed of a whole run; those
@@ -2339,6 +2353,53 @@ program takes something from the timing there. So `blocks` over a long
 run shows the program's variation, not a fault of its own; within one
 profile a run is still repeatable, but an input recording made under
 one profile will not replay under another past such a point.
+
+### 12.3 The corpus
+
+What the contracts are judged over is a **corpus**: workloads any clone
+of the repository can make again, none of whose bytes are in it. A case
+is a manifest (`hdl/corpus/*.corpus`), lines of words:
+
+```
+system At386Vga
+source ../targets/pc/pc.machine ... ../targets/i386/board.machine
+harness ../targets/i386/at386_test.rs
+test play_disk
+from reference                 # the profile that derives the states
+profiles jit,blocks,lazy       # those compared from them
+media PLAY_DISK ../../media/built/lemm.img <SHA-256>
+derive PLAY_STEPS 300000000    # the deriving run's environment
+derive STATE_EVERY 25000000
+stretch PLAY_STEPS 2000000     # each compared stretch's
+state state-000025000000 cecd46d2171eb9b9
+```
+
+- `media` names a file the harness is given (by the variable it reads)
+  and its SHA-256. The media are free software fetched from its archives
+  and built by the scripts in the repository's `media/` (FreeDOS, the
+  Bochs project's BIOS and the LGPL VGABIOS, freeware games), byte for
+  byte the same on every build.
+- `from` is the profile that makes the states: the reference, run from
+  power-on under the `derive` environment, saving its state as it goes
+  (12.2). The machine is deterministic, so the states need no seed and
+  are not kept anywhere but where they were derived.
+- `state` records a fingerprint (64-bit FNV-1a of the saved state) of
+  each state so derived. A state that no longer has its fingerprint
+  means the reference does something else than it did, or holds other
+  state: `machine conform --corpus` stops there, and `--record` writes
+  the fingerprints of what is derived now, when the change is meant. So
+  the manifests are also a regression test of the accurate machine: 36
+  points along three boots and games.
+- Then every profile is run from each state for the `stretch` and
+  compared by its contract's `local` relations (12.2).
+
+`machine conform --corpus <manifest> [--profiles ...] [--record]`.
+
+On the 386 AT's three cases (Lemmings, Jetpack, One Must Fall; 12
+states each), 2 M steps from each state: `jit` equals `emulate`;
+`blocks` draws and plays as `jit`; `lazy` differs from `blocks` only in
+pictures, in at most 105 rows of a frame (11% of Jetpack's frames, 2% of
+One Must Fall's, none of Lemmings').
 
 ## 13. Verification
 

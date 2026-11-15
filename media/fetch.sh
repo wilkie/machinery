@@ -1,16 +1,21 @@
 #!/bin/sh
-# Fetches what the benchmarks' disks are made of (build.sh, build_lemm.sh,
-# build_jetpack.sh, build_omf.sh) into ~/roms (or PC_ROMS), where those
-# scripts read them, checking each file's SHA-256: FreeDOS 1.4 (GPL) from
-# ibiblio, FreeDOS's own mirror, its XMS driver HimemX from its release on
-# GitHub, and the freeware games from archive.org.
-# Files already there and correct are kept. Not in the repository.
+# Fetches what the machines' test and benchmark media are made of into
+# media/cache (or MEDIA_CACHE), checking each file's SHA-256; the build
+# scripts here read them from there. Files already there and correct are
+# kept; nothing fetched is in the repository. All of it is free to
+# redistribute:
+# - FreeDOS 1.4 (GPL) from ibiblio, FreeDOS's own mirror, and its XMS
+#   driver HimemX from its release on GitHub;
+# - the Bochs project's 2.7 release (LGPL), for its BIOS's source and the
+#   LGPL VGABIOS (build_bios.sh);
+# - the freeware games from archive.org.
 #
-# The board's ROMs: AMI's AT BIOS (BIOS_5170_30APR89_U27/U47_AMI_27256.BIN)
-# and IBM's VGA BIOS (ibm_vga.bin) are not free and are not fetched;
-# build_bios.sh makes free ones (`compare_games.py --free-roms`).
+# AMI's AT BIOS, IBM's VGA BIOS and MS-DOS are not free and are not
+# fetched: the tests that want them read them from ~/roms (or PC_ROMS) and
+# skip without them.
 set -e
-ROMS=${PC_ROMS:-$HOME/roms}
+HERE=$(cd "$(dirname "$0")" && pwd)
+. "$HERE/env.sh"
 
 get() { # url, file, directory under ROMS, sha256
   dest="$ROMS/$3/$2"
@@ -40,6 +45,9 @@ if ! { [ -f "$BOOT" ] && echo "$SUM  $BOOT" | sha256sum -c --status -; }; then
   mv "$BOOT.part" "$BOOT"
   echo "extracted $BOOT"
 fi
+# The Bochs project's 2.7 release: its BIOS's source and the LGPL VGABIOS.
+get https://sourceforge.net/projects/bochs/files/bochs/2.7/bochs-2.7.tar.gz/download \
+  bochs-2.7.tar.gz bochs a010ab1bfdc72ac5a08d2e2412cd471c0febd66af1d9349bc0d796879de5b17a
 # HimemX 3.39, FreeDOS 1.4's XMS driver (its HimemX.exe is the one FreeDOS
 # 1.4 ships), from its author's release.
 get https://github.com/Baron-von-Riedesel/HimemX/releases/download/v3.39/HimemX339.zip \

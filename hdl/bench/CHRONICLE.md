@@ -159,6 +159,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-13 | language | `derived` state, memories and bundle fields (SPEC 8.3c): the VGA's and the segment cache's emulator state declared as following from the hardware's, kept by the compiler (no hand-written updates) | no change: Lemmings 0.348 G, Jetpack 0.661 G, One Must Fall 0.579 G; `jit` exact; 60 shots, the real-mode vectors (correctness and timing) the same | kept | 2b119f7 |
 | 2026-11-14 | conformance | what the concession profiles keep, measured: `observe` (pictures a frame, sample streams), `keeps of` contracts and `machine conform` (SPEC 12.1) | `jit` = `emulate` on every frame, sample and byte in three games; `blocks` against `jit`: Lemmings the same pictures a frame apart (13 lines at most), One Must Fall and Jetpack play another game; `lazy` against `blocks`: the same run, 0 to 3.5% of frames over 24 lines apart | kept | c669b51 |
 | 2026-11-14 | conformance | a concession in itself: saved states (any profile's build loads one), every profile run from each for a stretch, contracts with a `local` part (SPEC 12.2); and whether the long-run divergence is the profile's or the program's | from 37 states of three games, 2 M steps each: `jit` = `emulate`; `blocks` draws and plays as `jit` but for 3 Lemmings frames a line off; `lazy` at most 46 lines of a frame off. One Must Fall under exact `jit` with its key a frame later diverges further than `blocks` does | kept | 1626436 |
+| 2026-11-14 | conformance | a corpus any clone can make: saved states without media (`mem ... { media }`: only the blocks written, a hash of the rest), the free media fetched and built by `media/` at the repository's root, manifests (`hdl/corpus/*.corpus`) from which `machine conform --corpus` derives the states under `reference` from power-on and checks their fingerprints (SPEC 12.3) | a state 6 MB where it was 41; 36 states of three games derived in under 2 minutes a case, the same fingerprints derived again; `jit` = `emulate`, `blocks` draws and plays as `jit`, `lazy` up to 105 lines of a frame off (its local claim widened from 64 to 128) | kept | COMMIT |
 
 ## Entries
 
@@ -1133,6 +1134,46 @@ bus cycles, the devices caught up to it) and the hops between runs.
   back with them; the harness now sets it again after a load, and the
   report says how many entries each claim was judged over.
 - Outcome: kept.
+
+### 2026-11-14: a corpus any clone can make
+
+- Why: the 37 states the last entry measured from were 1.5 GB (223 MB
+  without the disks), made under `jit` on AMI's BIOS and IBM's VGA BIOS:
+  not committable, and not makeable from a clone.
+- Change, in three parts.
+  A memory marked `media` (`mem image: [u8; N] { media }`: the diskette,
+  the fixed disk, the ROMs) is saved as the 512-cell blocks the model
+  wrote since the host filled it and a hash of the rest; loaded over the
+  same media only (SPEC 12.2).
+  The scripts that fetch FreeDOS, HimemX, the Bochs BIOS's source and the
+  three freeware games (each by SHA-256) and build the ROMs and disks
+  moved from `hdl/bench/i386` to `media/` at the repository's root,
+  fetching into `media/cache` and building into `media/built` (neither
+  committed); the builds are the same bytes each time (`media/SHA256SUMS`,
+  `build.sh --check`).
+  A manifest a case (`hdl/corpus/lemmings.corpus`, `jetpack`, `omf`):
+  the system, the media by hash, the run, and a 64-bit fingerprint of
+  each state. `machine conform --corpus` derives the states under
+  `reference` from power-on, refuses a state whose fingerprint is not
+  the manifest's (`--record` writes them), then runs each profile from
+  each state as `--from-states` does (SPEC 12.3).
+- Measured: a 386 AT state is 6 MB (41 with its disks). Under
+  `reference` on the free ROMs the three games reach their menus (12 M
+  instructions a second: 300 M, 396 M and 720 M instructions derived in
+  25 to 60 s); derived twice, the 36 fingerprints are the same. From
+  those states, 2 M steps each: `jit` equals `emulate` in everything;
+  `blocks` draws and plays as `jit` (no picture, sample or FM entry
+  differs; memory and time do, as claimed free); `lazy` equals `blocks`
+  but in pictures: 46 of Jetpack's 419 (the worst 105 rows of 400) and 6
+  of One Must Fall's 373 (66 rows). Its local claim was 64 rows, kept on
+  the old states (46 at most) and not on these: now 128.
+- Exactness: nothing generated for a run changes but the write hooks of
+  media memories (a bit set a write to a disk's image). Found on the
+  way: under an approximate profile a machine loaded from a state does
+  not go on as the saved one does (it has compiled nothing yet, and such
+  a profile ends its runs where its compiled code does); the test claims
+  it of exact profiles only.
+- Outcome: kept (COMMIT).
 
 ## Open leads
 

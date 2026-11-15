@@ -15,3 +15,7 @@ simulators/src/*/machine.wasm
 
 # External test data (SingleStepTests repo clones)
 simulators/test/*/SingleStepTests/
+
+# Fetched and built media (media/fetch.sh, media/build.sh)
+media/cache/
+media/built/

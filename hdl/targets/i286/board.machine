@@ -742,7 +742,7 @@ component Ram {
 component Rom {
     ports { bus port: LocalBus::Slave; }
     model {
-        mem cells: [u8; 0x10000];
+        mem cells: [u8; 0x10000] { media };
         on port.read(space: Space, addr: u24, size: BusSize) -> (data: u16, wait: u8) {
             let a = addr[15:0];
             if size == BusSize::Word {

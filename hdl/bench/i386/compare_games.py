@@ -6,9 +6,9 @@ an emulated second over a window of each game, and prints a table per game
     compare_games.py [--games lemm,jetpack,omf] [--profiles jit,blocks]
                      [--reps 3] [--no-dosbox] [--shots DIR] [--free-roms]
 
-Before: fetch_games.sh (FreeDOS and the games), the build_*.sh scripts
+Before: media/fetch.sh (FreeDOS and the games), media/build.sh
 (the disks), build_dosbox.sh (the patched DOSBox), and the board's ROMs in
-~/roms (see fetch_games.sh).
+~/roms (see media/fetch.sh).
 
 Each window is a stretch where the game does the same thing on both, as
 screenshots of both show (a menu, an attract mode), well after loading, so
@@ -33,7 +33,7 @@ import perfbin
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HDL = os.path.abspath(os.path.join(HERE, "..", ".."))
-DISKS = os.path.join(HDL, "target", "bench386")
+DISKS = os.environ.get("MEDIA_OUT", os.path.abspath(os.path.join(HDL, "..", "media", "built")))
 WORK = os.path.join(HDL, "target", "compare")
 
 # Windows, in emulated seconds, chosen by screenshots of both (see README).
@@ -52,21 +52,21 @@ p.add_argument("--profiles", default="jit,blocks")
 p.add_argument("--reps", type=int, default=3)
 p.add_argument("--no-dosbox", action="store_true")
 p.add_argument("--free-roms", action="store_true",
-               help="ours on the free ROMs (build_bios.sh) rather than AMI's and IBM's")
+               help="ours on the free ROMs (media/build_bios.sh) rather than AMI's and IBM's")
 p.add_argument("--shots", help="a directory: first, an unmeasured run of each game on ours (the first "
                "profile) and DOSBox, with screenshots every 10 s to the window's end, to check the windows")
 p.add_argument("--dosbox", default=os.path.join(HDL, "target", "dosbox-bench", "dosbox"))
 a = p.parse_args()
 PERF = perfbin.find()
 # The board's ROMs: AMI's BIOS and IBM's VGA BIOS from ~/roms, or the free
-# ones build_bios.sh makes there (`--free-roms`).
+# ones media/build_bios.sh makes in media/built (`--free-roms`).
 ROMS = {}
 if a.free_roms:
-    free = os.path.join(os.environ.get("PC_ROMS", os.path.expanduser("~/roms")), "free")
+    free = DISKS
     ROMS = {"PC_BIOS": os.path.join(free, "BIOS-bochs-legacy-at"), "PC_VGABIOS": os.path.join(free, "VGABIOS-lgpl-latest")}
     for f in ROMS.values():
         if not os.path.exists(f):
-            sys.exit(f"no {f}: run build_bios.sh")
+            sys.exit(f"no {f}: run media/build_bios.sh")
 games = a.games.split(",")
 profiles = a.profiles.split(",")
 for g in games:

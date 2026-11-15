@@ -1,13 +1,12 @@
 #!/bin/sh
 # Builds a boot floppy running Psygnosis' Xmas Lemmings 1992 demo (a free
 # promotional release; https://archive.org/details/msdos_xmaslm92) into
-# hdl/target/bench386/lemm.img, from ~/roms (or PC_ROMS): FreeDOS 1.4's
-# boot disk and the demo's xmaslm92.zip, both fetched by fetch_games.sh.
+# media/built/lemm.img, from media/cache: FreeDOS 1.4's
+# boot disk and the demo's xmaslm92.zip, both fetched by fetch.sh.
 # Neither is in the repository. Needs mtools and unzip.
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
-OUT="$HERE/../../target/bench386"
-ROMS=${PC_ROMS:-$HOME/roms}
+. "$HERE/env.sh"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 . "$HERE/freedos.sh"

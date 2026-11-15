@@ -1,0 +1,35 @@
+# One Must Fall: 2097 from a fixed disk, FreeDOS booted from a floppy: the boot, the intro (Sound Blaster music), Enter pressed, the main menu.
+# (media/fetch.sh and media/build.sh make the media; see corpus/README.md.)
+system At386Vga
+source ../targets/pc/isabus.machine ../targets/pc/crtc.machine ../targets/pc/pc.machine
+source ../targets/pc/vga.machine ../targets/pc/sb.machine ../targets/pc/opl.machine
+source ../targets/i286/alu.machine ../targets/i386/i386.machine ../targets/i386/timing.machine
+source ../targets/i386/board.machine
+harness ../targets/i386/at386_test.rs
+test play_disk
+from reference
+profiles jit,blocks,lazy
+
+media PC_BIOS ../../media/built/BIOS-bochs-legacy-at 12e4e7c4e92392f59bf299952e65df8312ea015878acb0bca83f014ddec80724
+media PC_VGABIOS ../../media/built/VGABIOS-lgpl-latest de5663dccb7309409d31419948158c561bdc52f90095f42c094a793c634938aa
+media PLAY_DISK ../../media/built/omf.img 20e03fb210511ded1ef5bc3ebc186594871e94570f2418c382ab5d1bb10e7cb2
+media PLAY_HD ../../media/built/omf_hd.img 5d6e36c2477432153a34edac1242396d8133c400803013b309f5650c6967e581
+
+# 720 M instructions from power-on, a state every 60 M; Enter (1Ch) at
+# instruction 191,764,140 (45 s), in the intro.
+derive PLAY_STEPS 720000000
+derive STATE_EVERY 60000000
+derive PLAY_KEYS 191764140:1c
+stretch PLAY_STEPS 2000000
+state state-000060000000 38b4e62683f36fd4
+state state-000120000000 23e1b832b0eaf1ed
+state state-000180000000 f83d9f9c0a45877c
+state state-000240000000 f7b6fbafeadae8e8
+state state-000300000000 6d5f541419eb3c24
+state state-000360000000 d2360035fa3440eb
+state state-000420000000 0e9a3e70790bfb59
+state state-000480000000 ae136b791375e1e0
+state state-000540000000 0af18170be017690
+state state-000600000000 b3d506d9624e410c
+state state-000660000000 1644db8caff20559
+state state-000720000000 a50e6276334b5641

@@ -1,12 +1,13 @@
 #!/bin/sh
 # Builds the 386 comparison's programs and boot disks into
-# hdl/target/bench386 (FreeDOS 1.4's boot disk, from ~/roms or PC_ROMS, as
-# fetch_games.sh fetches it: not in the repository). Needs nasm and mtools.
+# hdl/target/bench386 (FreeDOS 1.4's boot disk, as media/fetch.sh fetches
+# it into media/cache: not in the repository). Needs nasm and mtools.
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
+MEDIA="$HERE/../../../media"
+ROMS=${MEDIA_CACHE:-$MEDIA/cache}
 OUT="$HERE/../../target/bench386"
-ROMS=${PC_ROMS:-$HOME/roms}
-. "$HERE/freedos.sh"
+. "$MEDIA/freedos.sh"
 mkdir -p "$OUT"
 cp "$HERE"/bochsrc.tmpl "$HERE"/dosbox_*.conf "$HERE"/bochs.cmds "$OUT"/
 for k in chk mix snd; do

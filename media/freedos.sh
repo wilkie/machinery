@@ -1,5 +1,5 @@
 # Sourced by the build scripts: boot floppies of FreeDOS 1.4 (GPL; its
-# Floppy Edition's 1.2 MB boot disk, which fetch_games.sh fetches into
+# Floppy Edition's 1.2 MB boot disk, which fetch.sh fetches into
 # $ROMS/freedos/120m/x86BOOT.img, and HimemX 3.39, FreeDOS 1.4's XMS
 # driver, from its release, in $ROMS/freedos/HimemX339.zip).
 #
@@ -26,7 +26,7 @@ export SOURCE_DATE_EPOCH TZ
 freedos_floppy() {
   for f in "$FD_BOOT" "$FD_HIMEMX"; do
     if [ ! -f "$f" ]; then
-      echo "no $f: run fetch_games.sh" >&2
+      echo "no $f: run fetch.sh" >&2
       exit 1
     fi
   done

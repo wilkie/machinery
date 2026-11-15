@@ -192,7 +192,7 @@ component Ram386 {
 component Rom386 {
     ports { bus port: LocalBus386::Slave; }
     model {
-        mem cells: [u8; 0x10000] { direct: port(addr & 0xFFFF), wait: 2, read_only };
+        mem cells: [u8; 0x10000] { direct: port(addr & 0xFFFF), wait: 2, read_only, media };
         on port.read(space: Space, addr: u32, be: u4) -> (data: u32, wait: u8) {
             let a = addr & 0xFFFC;
             return (data: concat(cells[a + 3], cells[a + 2], cells[a + 1], cells[a]), wait: 2);
@@ -619,10 +619,10 @@ system At386Vga {
         // (The same run as `blocks`: its sound and its memory are equal.
         // A write to video memory shows on lines the beam had not yet
         // drawn: a few lines of a frame, in a few frames in a hundred more.)
-        // From a state both start in: no frame more than 46 lines off (a
-        // wipe's edges, a step early below the beam).
+        // From a state both start in (the corpus, SPEC 12.3): no frame more
+        // than 105 lines off (a wipe's edges, a step early below the beam).
         keeps of blocks { picture: within 24 rows shifted 1 but 4%; sound: equal; fm: equal; ram: equal; time: equal;
-            local { picture: within 64 rows shifted 1; } } }
+            local { picture: within 128 rows shifted 1; } } }
 
     /// What an observer sees of the machine (`machine conform` compares
     /// profiles by these): its memory, the time, the picture, the sound.

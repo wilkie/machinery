@@ -8,6 +8,7 @@ Per guest instruction, as compare_games.py counts them."""
 import os, re, subprocess, sys, collections
 HERE = os.path.dirname(os.path.abspath(__file__))
 H = os.path.abspath(os.path.join(HERE, "..", ".."))
+M = os.environ.get("MEDIA_OUT", os.path.abspath(os.path.join(H, "..", "media", "built")))
 sys.path.insert(0, HERE)
 import perfbin
 PERF = perfbin.find()
@@ -41,9 +42,9 @@ def cat(dso, sym):
         return "libc (memcpy...)"
     return "other: " + (sym[:40] if sym else dso)
 def run(t):
-    env = dict(os.environ, PLAY_DISK=f"{H}/target/bench386/{G[0]}", PLAY_SECONDS=str(t), PLAY_EVERY="1000000",
+    env = dict(os.environ, PLAY_DISK=f"{M}/{G[0]}", PLAY_SECONDS=str(t), PLAY_EVERY="1000000",
                PLAY_DRAW="0", PLAY_KEYS=G[4])
-    if G[1]: env["PLAY_HD"] = f"{H}/target/bench386/{G[1]}"
+    if G[1]: env["PLAY_HD"] = f"{M}/{G[1]}"
     data = f"{S}/prof-{prof}-{game}-{t}.data"
     r = subprocess.run([PERF, "record", "-q", "-e", "instructions:u", "-c", str(PERIOD), "-o", data, exe,
                         "--ignored", "--nocapture", "--exact", "play_disk"], env=env, capture_output=True, text=True)

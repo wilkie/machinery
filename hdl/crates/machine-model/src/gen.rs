@@ -251,6 +251,7 @@ pub fn generate_system(
     }
     g.emit_all()?;
     g.plan_observe(sys)?;
+    g.plan_media(sys)?;
     g.emit_system(sys, proc_idx, profile)?;
     Ok(g.out)
 }
@@ -1389,7 +1390,20 @@ impl<'a> Gen<'a> {
         };
         let Some(code) = hooks.get(&key) else { return Ok(s) };
         let read = if code.contains("@V@") { self.expr(cx, place)? } else { String::new() };
-        Ok(format!("{s}{}", code.replace("@R@", cx.recv).replace("@V@", &read)))
+        // (`@I@`: the memory's cell written, its index worked out again.)
+        let index = if code.contains("@I@") {
+            let mut e = place;
+            loop {
+                match &e.kind {
+                    H::Index(b, i) if matches!(b.kind, H::ModelMem(..)) => break format!("(({}) as usize)", self.expr(cx, i)?),
+                    H::Index(b, _) | H::Field(b, _) | H::TupleField(b, _) => e = b,
+                    _ => return Err(GenError::new("a media memory is written a cell at a time")),
+                }
+            }
+        } else {
+            String::new()
+        };
+        Ok(format!("{s}{}", code.replace("@R@", cx.recv).replace("@V@", &read).replace("@I@", &index)))
     }
 
     fn assign_bumped(&self, cx: &Cx, place: &Expr, rhs: &str) -> R<String> {

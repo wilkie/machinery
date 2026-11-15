@@ -7,6 +7,8 @@
 
 use std::process::ExitCode;
 
+mod corpus;
+
 use machine_sema::check_files;
 use machine_syntax::{parse, Severity, SourceFile};
 
@@ -18,6 +20,7 @@ Usage:
   machine test --isa <Name> <file.machine>...
   machine vectors --isa <Name> [--filter 00,80.] [--max-failures N] [--quiet] [--timing | --fit] <file.machine>...
   machine conform --system <Name> --profiles a[,b,...] --harness <test.rs> --test <name> [--out <dir>] [--reuse] [--record-states <dir> | --from-states <dir>] <file.machine>...
+  machine conform --corpus <manifest> [--profiles a[,b,...]] [--out <dir>] [--reuse] [--record]
   machine dump-ast <file.machine>
 
 Commands:
@@ -45,6 +48,12 @@ Commands:
              as it goes (the harness's STATE_SAVE); `--from-states` runs
              every profile from each saved state (STATE_LOAD) and says in
              how many of those stretches each claim was kept.
+             `--corpus` takes all of that from a manifest: the system, its
+             files, the harness, the media (each by its SHA-256) and the
+             workload; the profile it names derives the states from
+             power-on, they are checked against the fingerprints it
+             records (`--record` writes them), and every profile is run
+             from each.
   dump-ast   Parse one file and print its syntax tree (debug form).
 
 Options:
@@ -404,11 +413,24 @@ fn conform(args: &[String]) -> ExitCode {
     let mut test = None;
     let mut out_dir = None;
     let mut paths = Vec::new();
+    let mut corpus_path: Option<String> = None;
+    let mut record_corpus = false;
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
         let v = args.get(i + 1).cloned();
         match a {
+            // `--corpus <manifest>`: the system, its files, the harness,
+            // the media and the workload from a manifest (`corpus`); the
+            // states derived from power-on by the profile it names, checked
+            // against its fingerprints (`--record`: written to it), then
+            // every profile run from each.
+            "--corpus" => corpus_path = v,
+            "--record" => {
+                record_corpus = true;
+                i += 1;
+                continue;
+            }
             "--system" => system = v,
             "--profiles" => profiles = v.unwrap_or_default().split(',').filter(|p| !p.is_empty()).map(str::to_string).collect(),
             "--harness" => harness = v,
@@ -438,6 +460,33 @@ fn conform(args: &[String]) -> ExitCode {
             }
         }
         i += 2;
+    }
+    let corpus = match &corpus_path {
+        Some(p) => match corpus::Manifest::read(std::path::Path::new(p)) {
+            Ok(m) => Some(m),
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
+        None => None,
+    };
+    if let Some(m) = &corpus {
+        if reuse || from.is_some() || record.is_some() || !paths.is_empty() || system.is_some() || harness.is_some() || test.is_some() {
+            eprintln!("error: `--corpus` names the system, its files, the harness and the states itself (and runs them)");
+            return ExitCode::from(2);
+        }
+        if let Err(e) = m.check_media() {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+        system = Some(m.system.clone());
+        harness = Some(m.harness.to_string_lossy().to_string());
+        test = Some(m.test.clone());
+        paths = m.sources.iter().map(|p| p.to_string_lossy().to_string()).collect();
+        if profiles.is_empty() {
+            profiles = m.profiles.clone();
+        }
     }
     let (Some(system), Some(harness), Some(test)) = (system, harness, test) else {
         eprintln!("error: `--system`, `--harness` and `--test` are required");
@@ -484,7 +533,7 @@ fn conform(args: &[String]) -> ExitCode {
             // (From saved states: what it keeps locally, where it says.)
             Some((of, rels, local)) => {
                 let mut r = rels.clone();
-                if from.is_some() {
+                if from.is_some() || corpus.is_some() {
                     for (n, rel) in local {
                         r.retain(|x| &x.0 != n);
                         r.push((n.clone(), rel.clone()));
@@ -512,11 +561,14 @@ fn conform(args: &[String]) -> ExitCode {
     let runtime = runtime.canonicalize().unwrap_or(runtime);
     let name = machine_model::crate_name(&system);
     let root = out_dir.map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from("target").join("machine").join("conform"));
+    // (A corpus's media, by the harness's variables, in every run.)
+    let media: Vec<(String, std::path::PathBuf)> =
+        corpus.iter().flat_map(|m| &m.media).map(|(var, file, _)| (var.clone(), std::fs::canonicalize(file).unwrap_or(file.clone()))).collect();
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     // One profile built (once) and its harness run, with `extra` in its
     // environment: the observations it wrote.
     let mut built: Vec<String> = Vec::new();
-    let mut run_profile = |profile: &str, extra: &[(&str, std::path::PathBuf)], save_states: bool| -> Result<Run, String> {
+    let mut run_profile = |profile: &str, extra: &[(&str, std::ffi::OsString)], save_states: bool| -> Result<Run, String> {
         let dir = root.join(format!("{name}-{profile}"));
         if reuse {
             return Run::read(dir.join("observe.bin")).map_err(|e| format!("{profile}: no observations to reuse in `{}` ({e})", dir.display()));
@@ -547,6 +599,9 @@ fn conform(args: &[String]) -> ExitCode {
             cmd.env_remove("STATE_SAVE");
         }
         cmd.env_remove("STATE_LOAD");
+        for (k, v) in &media {
+            cmd.env(k, v);
+        }
         for (k, v) in extra {
             cmd.env(k, v);
         }
@@ -625,16 +680,65 @@ fn conform(args: &[String]) -> ExitCode {
         out
     };
     let mut kept = true;
+    // A corpus: its states derived (or those already derived, when they are
+    // the ones it names), then as `--from-states`.
+    let mut stretch_env: Vec<(&str, std::ffi::OsString)> = Vec::new();
+    if let Some(m) = &corpus {
+        let dir = root.join("corpus").join(m.name());
+        let mut have = corpus::Manifest::derived(&dir);
+        if have.is_empty() || have != m.states {
+            let _ = std::fs::remove_dir_all(&dir);
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                eprintln!("error: cannot make `{}`: {e}", dir.display());
+                return ExitCode::FAILURE;
+            }
+            let mut env: Vec<(&str, std::ffi::OsString)> = m.derive.iter().map(|(k, v)| (k.as_str(), v.into())).collect();
+            env.push(("STATE_SAVE", std::fs::canonicalize(&dir).unwrap_or(dir.clone()).into()));
+            eprintln!("conform: {}: deriving the states of `{}` from power-on", m.from, m.name());
+            if let Err(e) = run_profile(&m.from, &env, true) {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+            have = corpus::Manifest::derived(&dir);
+        }
+        if record_corpus {
+            if let Err(e) = m.record(&have) {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+            println!("{}: {} states recorded", m.name(), have.len());
+        } else if have != m.states {
+            // What `from` reaches is not what the manifest says it reaches:
+            // the accurate machine (or what a state holds) changed.
+            eprintln!("error: `{}` under `{}` does not derive the states the corpus names:", m.name(), m.from);
+            for (name, print) in &m.states {
+                match have.iter().find(|h| &h.0 == name) {
+                    Some(h) if h.1 == *print => {}
+                    Some(h) => eprintln!("  {name}: {:016x}, not {print:016x}", h.1),
+                    None => eprintln!("  {name}: not derived"),
+                }
+            }
+            for (name, _) in have.iter().filter(|h| !m.states.iter().any(|s| s.0 == h.0)) {
+                eprintln!("  {name}: derived, not named");
+            }
+            eprintln!("  (`--record` writes what it derives now to the manifest, if the change is meant)");
+            return ExitCode::FAILURE;
+        } else {
+            println!("{}: the {} states `{}` derives are those recorded", m.name(), have.len(), m.from);
+        }
+        stretch_env = m.stretch.iter().map(|(k, v)| (k.as_str(), v.into())).collect();
+        from = Some(dir.to_string_lossy().to_string());
+    }
     match &from {
         // The whole run, each profile from power-on.
         None => {
             let mut runs: Vec<(String, Run)> = Vec::new();
             for (k, profile) in to_run.iter().enumerate() {
                 eprintln!("conform: {profile}: running `{test}`");
-                let extra: Vec<(&str, std::path::PathBuf)> = match &record {
+                let extra: Vec<(&str, std::ffi::OsString)> = match &record {
                     Some(d) if k == 0 => {
                         let _ = std::fs::create_dir_all(d);
-                        vec![("STATE_SAVE", std::fs::canonicalize(d).unwrap_or_else(|_| d.into()))]
+                        vec![("STATE_SAVE", std::fs::canonicalize(d).unwrap_or_else(|_| d.into()).into())]
                     }
                     _ => Vec::new(),
                 };
@@ -668,7 +772,9 @@ fn conform(args: &[String]) -> ExitCode {
                 let mut runs: Vec<(String, Run)> = Vec::new();
                 for profile in &to_run {
                     let st = std::fs::canonicalize(st).unwrap_or(st.clone());
-                    match run_profile(profile, &[("STATE_LOAD", st)], false) {
+                    let mut env = stretch_env.clone();
+                    env.push(("STATE_LOAD", st.into()));
+                    match run_profile(profile, &env, false) {
                         Ok(r) => runs.push((profile.clone(), r)),
                         Err(e) => {
                             eprintln!("error: {e}");

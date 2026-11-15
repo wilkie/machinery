@@ -512,10 +512,15 @@ finds a perf that runs (Ubuntu's wrapper refuses a WSL kernel it has
 no tools for; a linux-tools perf counts instructions on any kernel).
 From a clone:
 
-    sh fetch_games.sh && sh build.sh && sh build_lemm.sh \
-      && sh build_jetpack.sh && sh build_omf.sh && sh build_dosbox.sh
+    sh ../../../media/fetch.sh && sh ../../../media/build.sh   # the games' disks, the free ROMs
+    sh build.sh && sh build_dosbox.sh
     python3 compare_games.py           # with AMI's and IBM's ROMs in ~/roms
-    sh build_bios.sh && python3 compare_games.py --free-roms   # or without
+    python3 compare_games.py --free-roms   # or without
+
+(The fetch and build scripts named below, `fetch_games.sh`, `build_lemm.sh`,
+`build_jetpack.sh`, `build_omf.sh`, `build_bios.sh` and its patch, are since
+2026-11-14 in the repository's `media/`, as `fetch.sh` and by the same
+names, fetching into `media/cache` and building into `media/built`.)
 
 The first table (screenshots of both at each window's ends checked):
 

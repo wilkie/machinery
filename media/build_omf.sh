@@ -1,16 +1,15 @@
 #!/bin/sh
 # Builds One Must Fall: 2097 (freeware since 1999;
 # https://archive.org/details/OneMustFall2097) for the AT board into
-# hdl/target/bench386: omf_hd.img, a 20 MB fixed disk (type 2: 615
+# media/built: omf_hd.img, a 20 MB fixed disk (type 2: 615
 # cylinders, 4 heads, 17 sectors) with one FAT16 partition holding the
 # game in \OMF, and omf.img, a FreeDOS 1.4 boot floppy starting it, from
-# ~/roms (or PC_ROMS): FreeDOS's boot disk and OMF21cd-playable.ZIP, both
-# fetched by fetch_games.sh. None of it is in the repository. Needs
+# media/cache: FreeDOS's boot disk and OMF21cd-playable.ZIP, both
+# fetched by fetch.sh. None of it is in the repository. Needs
 # mtools, unzip, python3.
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
-OUT="$HERE/../../target/bench386"
-ROMS=${PC_ROMS:-$HOME/roms}
+. "$HERE/env.sh"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 . "$HERE/freedos.sh"

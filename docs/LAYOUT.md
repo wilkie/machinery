@@ -18,3 +18,4 @@ We want to use jest as the testing framework.
 - disassemblers - These are disassemblers for different targets.
 - formats - These are different processors of file formats that are relevant to the preservation of systems.
 - virtual-machine - The parser of operation code and generator of backend simulators.
+- media - Scripts that fetch freely distributed software (FreeDOS, the Bochs BIOS, freeware games) from its archives and build the ROMs and disks the machines' tests and benchmarks run. What they fetch (`media/cache`) and build (`media/built`) is not committed.

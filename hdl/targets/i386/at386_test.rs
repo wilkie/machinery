@@ -626,6 +626,10 @@ fn play_disk() {
     let w = wall.elapsed().as_secs_f64();
     let t = sys.seconds();
     save(&mut sys, t);
+    // `PLAY_TRACES`: the trace core's counts at the end (`trace_counts`).
+    if std::env::var_os("PLAY_TRACES").is_some() {
+        eprintln!("TRACES {:?}", sys.trace_counts());
+    }
     // `CONFORM_OUT` (`machine conform`): what the board's `observe`
     // recorded of the run, written there.
     if let Some(path) = std::env::var_os("CONFORM_OUT") {

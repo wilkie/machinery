@@ -268,6 +268,7 @@ impl Gen<'_> {
                     t.code = machine_jit::Code::default();
                     t.hits = 0;
                     t.guard_fails = 0;
+                    self.tr_stat[7] += 1;
                 }}
             }}
         }}
@@ -315,6 +316,7 @@ impl Gen<'_> {
             _ => None,
         }};
         if cold == Some(true) {{
+            self.tr_stat[5] += 1;
             self.jit_compile(slot);
         }}
         let (code, len) = match self.traces[slot].as_ref() {{
@@ -381,6 +383,7 @@ impl Gen<'_> {
                         _ => false,
                     }};
                     if again {{
+                        self.tr_stat[6] += 1;
                         self.jit_compile(slot);
                     }}
                     if n > 0 {{

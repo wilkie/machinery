@@ -163,6 +163,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-14 | conformance | how much of a picture differs: an observable taken `by N in C` is hashed in cells of C values too, and a relation may be `within N cells` (SPEC 12.1) | `lazy` against `blocks` over the corpus: all but 8 of 1,280 frames within 64 of 43,200 cells (0.15%); five within 0.65%; three frames of one Jetpack screen change 3 to 10%. The claim by rows (128 of 480) said none of this | kept | 219a130 |
 | 2026-11-14 | observation | recording observables is off unless asked for (`System::observe(true)`): since c669b51 every build hashed the whole frame at every frame, compared or not | `lazy`, undrawn, host instructions an emulated second: Lemmings 1.524 G to 0.348 G, Jetpack 1.840 G to 0.662 G, One Must Fall 1.755 G to 0.578 G (what they were before observables) | kept | 219a130 |
 | 2026-11-14 | measurement | speeds from the corpus (`bench/corpus_bench.py`): each manifest's workload from power-on on the free media, a window between each two of its state points; `--cold`: from each saved state | `lazy`, undrawn, G host instructions an emulated second: Lemmings 0.491 (its menu 0.32 to 0.38), Jetpack 0.719, One Must Fall 0.972 (its intro 1.5, its menu 0.62 to 0.75). From a loaded state the same code costs 2.2 times as much for the next 40 M instructions: a JIT core takes hundreds of millions to warm | kept | 878a211 |
+| 2026-11-14 | measurement | why a cold JIT is slow: counts of what the trace core does (`System::trace_counts`, the harness's `PLAY_TRACES`) and the engine's own times (`MACHINE_JIT_STATS`), on One Must Fall's menu from a loaded state | not a fault of loading: a compile is 16 ms (8,900 IR instructions and 35 KB of code for a run of 16 guest instructions), code not yet compiled costs 484 host instructions a guest instruction against 81 compiled, so a run pays for its compile after some 9,000 entries, which is what `HOT` waits for | kept (counts only) | COMMIT |
 
 ## Entries
 
@@ -1258,14 +1259,63 @@ bus cycles, the devices caught up to it) and the hops between runs.
 - Outcome: kept (878a211). The corpus figure, not the menu windows, is
   what a change is measured against from here.
 
+### 2026-11-14: why a cold JIT is slow
+
+- Why: from a loaded state One Must Fall's menu cost 2.2 times what it
+  costs in a run from power-on, for hundreds of millions of
+  instructions, and compiling sooner made it worse (the last entry).
+- Change: counts, no behaviour. The trace core counts each run it
+  keeps by what was in its slot (nothing; the same run, without or with
+  compiled code; another run, without or with), each compile by its
+  cause (hot; the optimised tier) and each run whose guard it gave up
+  on: `tr_stat`, `System::trace_counts()` (zeros without a trace core),
+  printed by the harness with `PLAY_TRACES`.
+- Measured, `lazy`, One Must Fall's menu (a state saved by the same
+  build at 900 M instructions; perf's instructions, differences of
+  runs):
+  - Nothing compiled (`MACHINE_JIT_HOT` out of reach): 484 host
+    instructions a guest instruction. Warm, in the run from power-on:
+    81.
+  - A compile (`MACHINE_JIT_STATS`, 69 of them in 140 M instructions
+    from the state): 16.4 ms each, for a run of 16 guest instructions on
+    average: 8,900 IR instructions, 35 KB of host code (550 IR
+    instructions and 2.2 KB a guest instruction). 40% of it building
+    the IR (twice, for a run that goes round), 14% moving stores, 47%
+    in Cranelift. At some 60 M host instructions a compile and 400
+    saved a guest instruction, a run of 16 pays for itself after about
+    9,000 entries: `HOT` (16,384) is where it should be for what a
+    compile costs.
+  - So the run from power-on compiled 302 runs in its first 1,000 M
+    instructions (and one more in the next 40 M); the loaded machine
+    compiled 52 in its first 100 M, 67 by 140 M, 90 by 300 M, and
+    meanwhile replays the rest at six times the cost. That is the whole
+    of it: loading loses nothing but the compiled code.
+  - With `MACHINE_JIT_HOT=64 MACHINE_JIT_HOT2=1000`: 213 compiles and
+    100 optimised compiles in 40 M instructions, and 205 compiled runs
+    replaced in their slot by another run (none at the default
+    thresholds): the table is direct-mapped, and with everything
+    compiled early, runs that share a slot throw each other's code
+    away. 600 host instructions a guest instruction, for good.
+  - Beside it, at any threshold: a run is kept over the same run
+    (same address, pc and key, not yet compiled) 945 times in 40 M
+    instructions warm, 24,600 times in the run from power-on, and over
+    another uncompiled run 733 and 29,300 times. Each starts the
+    newcomer's count of entries at nothing, so a run recorded again
+    and again (its page written beside it) never reaches `HOT`.
+- Exactness: none changed (four counters added on cold paths).
+- Outcome: the counts kept (COMMIT); the cause is what a compile costs.
+  What follows from it is in the open leads.
+
 ## Open leads
 
-- **A cold JIT:** from a loaded state One Must Fall's menu costs 2.2
-  times what it costs warm, for hundreds of millions of instructions,
-  with 28% of it compiling (2026-11-14, speeds from the corpus); and
-  compiling sooner (`MACHINE_JIT_HOT=64`) makes it 7 times, for good.
-  What is compiled again and again, and what a run compiled early
-  lacks, is not known: count compiles by run and by cause.
+- **What a compile costs** (2026-11-14, why a cold JIT is slow): 16 ms
+  and 2.2 KB of host code a guest instruction's worth of run. Each of
+  these makes a cold machine warm sooner and lets `HOT` come down:
+  the IR built once where the run does not go round, and less of it a
+  step (550 IR instructions a guest instruction: which steps, which
+  checks); a run recorded again over itself keeping its count of
+  entries (and its code, when its steps are the same); two runs a slot,
+  so that sharing one does not throw compiled code away.
 - **One Must Fall's intro** (1.5 G an emulated second, 400 host
   instructions a guest instruction: twice its menu).
 

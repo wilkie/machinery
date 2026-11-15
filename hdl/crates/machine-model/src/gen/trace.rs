@@ -561,7 +561,7 @@ impl Gen<'_> {
         }
         (
             "    /// The trace core: replaying run `tr_cur` (when `tr_on`) at\n    /// instruction `tr_idx`, entered at epoch `tr_ep0`; the epoch, bumped\n    /// by writes to what runs depend on; recording this step; code memory's\n    /// write total when last checked; the run that just ended.\n    pub tr_on: bool,\n    pub tr_rec_now: bool,\n    pub tr_idx: u32,\n    pub tr_cur: u32,\n    pub tr_prev: u32,\n    pub tr_epoch: u64,\n    pub tr_ep0: u64,\n    pub tr_aepoch: u64,\n    pub tr_kepoch: u64,\n    pub tr_w: u64,\n    /// The board's address key when last looked at (`tr_bus`).\n    pub tr_bkey: u64,\n    pub tr_phys: u64,\n    /// The replay loop: the step's prologue left the step to the\n    /// instruction (`replay_prologue`).\n    pub tr_go: bool,\n",
-            "    /// The runs kept, and the one being recorded (from epoch\n    /// `tr_rec_ep`).\n    pub traces: Box<[Option<Trace>]>,\n    pub tr_rec: Option<Trace>,\n    pub tr_rec_ep: u64,\n",
+            "    /// The runs kept, and the one being recorded (from epoch\n    /// `tr_rec_ep`).\n    pub traces: Box<[Option<Trace>]>,\n    /// Counts: runs kept in an empty slot, over the same run (without and\n    /// with code), over another (without and with code); compiles when\n    /// hot, for the optimised tier; guards given up on.\n    pub tr_stat: [u64; 8],\n    pub tr_rec: Option<Trace>,\n    pub tr_rec_ep: u64,\n",
         )
     }
 
@@ -569,7 +569,7 @@ impl Gen<'_> {
         if self.trace.is_none() {
             return String::new();
         }
-        format!("            tr_on: false,\n            tr_rec_now: false,\n            tr_idx: 0,\n            tr_cur: 0,\n            tr_prev: u32::MAX,\n            tr_epoch: 0,\n            tr_ep0: 0,\n            tr_aepoch: 0,\n            tr_kepoch: 0,\n            tr_w: u64::MAX,\n            tr_bkey: 0,\n            tr_phys: 0,\n            tr_go: false,\n            traces: vec![None; {TRACES}].into_boxed_slice(),\n            tr_rec: None,\n            tr_rec_ep: 0,\n")
+        format!("            tr_on: false,\n            tr_rec_now: false,\n            tr_idx: 0,\n            tr_cur: 0,\n            tr_prev: u32::MAX,\n            tr_epoch: 0,\n            tr_ep0: 0,\n            tr_aepoch: 0,\n            tr_kepoch: 0,\n            tr_w: u64::MAX,\n            tr_bkey: 0,\n            tr_phys: 0,\n            tr_go: false,\n            traces: vec![None; {TRACES}].into_boxed_slice(),\n            tr_stat: [0; 8],\n            tr_rec: None,\n            tr_rec_ep: 0,\n")
     }
 
     /// The trace core's methods (inside the machine's impl).
@@ -588,6 +588,7 @@ impl Gen<'_> {
         // The pc as a number (the run's `pc`), and its registers saved and
         // restored.
         let pc0 = ident(&self.regs[&p.pc[0]].1.name);
+        let had_code = if self.jit { "o.code.addr().is_some()" } else { "false" };
         let mut save = String::new();
         let mut restore = String::new();
         for l in &self.latches {
@@ -913,6 +914,11 @@ impl Gen<'_> {
                     self.tr_prev = u32::MAX;
                 }}
                 t.ok_ep = u64::MAX;
+                let k = match self.traces[slot].as_ref() {{
+                    None => 0,
+                    Some(o) => 1 + 2 * usize::from(!(o.phys == t.phys && o.pc == t.pc && o.key == t.key)) + usize::from({had_code}),
+                }};
+                self.tr_stat[k] += 1;
                 self.traces[slot] = Some(t);
             }}
         }}

@@ -2521,10 +2521,10 @@ impl<'a> Gen<'a> {
         let (trace_reset, code_changed) = if self.trace.is_some() {
             (
                 format!("            self.{cpu_name}.trace_clear();\n"),
-                format!("        /// The host wrote memory or the processor's state directly: the\n        /// trace core's runs are forgotten.\n        pub fn code_changed(&mut self) {{ self.{cpu_name}.trace_clear(); }}\n"),
+                format!("        /// The host wrote memory or the processor's state directly: the\n        /// trace core's runs are forgotten.\n        pub fn code_changed(&mut self) {{ self.{cpu_name}.trace_clear(); }}\n        /// The trace core's counts (`tr_stat`): runs kept in an empty slot,\n        /// over the same run (without, with code), over another (without, with\n        /// code); compiles when hot, for the optimised tier; guards given up on.\n        pub fn trace_counts(&self) -> [u64; 8] {{ self.{cpu_name}.tr_stat }}\n"),
             )
         } else {
-            (String::new(), "        /// The host wrote memory or the processor's state directly (nothing\n        /// is kept from them with this core).\n        pub fn code_changed(&mut self) {}\n".to_string())
+            (String::new(), "        /// The host wrote memory or the processor's state directly (nothing\n        /// is kept from them with this core).\n        pub fn code_changed(&mut self) {}\n        /// The trace core's counts (none with this core).\n        pub fn trace_counts(&self) -> [u64; 8] { [0; 8] }\n".to_string())
         };
         let _ = write!(
             o,

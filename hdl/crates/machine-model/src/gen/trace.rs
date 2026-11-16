@@ -589,6 +589,13 @@ impl Gen<'_> {
         // restored.
         let pc0 = ident(&self.regs[&p.pc[0]].1.name);
         let had_code = if self.jit { "o.code.addr().is_some()" } else { "false" };
+        // (The JIT core's counts of a run, kept when it is recorded again.)
+        let keep_seen = if self.jit { "                if let Some(o) = self.traces[slot].as_ref().filter(|_| k == 1 || k == 2) { t.seen = o.seen; t.again = o.again + 1; }\n" } else { "" };
+        let report = if self.jit {
+            "        let mut rows: Vec<(u64, String)> = self.traces.iter().flatten().map(|t| { let steps = t.seen * t.steps.len() as u64; (steps, format!(\"{:>12} steps: run at {:08x} of {:2} instructions, entered {:>9}, recorded again {:>6}, {}\", steps, t.phys, t.steps.len(), t.seen, t.again, if t.code.addr().is_some() { if t.tier == 0 { \"compiled\" } else { \"compiled, optimised\" } } else { \"not compiled\" })) }).collect();\n        rows.sort_by(|a, b| b.0.cmp(&a.0));\n        let total: u64 = rows.iter().map(|r| r.0).sum();\n        let cold: u64 = self.traces.iter().flatten().filter(|t| t.code.addr().is_none()).map(|t| t.seen * t.steps.len() as u64).sum();\n        let mut out = format!(\"{} runs kept; steps by entries at their starts: {total}, {cold} of them ({:.1}%) in runs not compiled\\n\", rows.len(), cold as f64 * 100.0 / total.max(1) as f64);\n        for (_, r) in rows.iter().take(top) { out.push_str(r); out.push('\\n'); }\n        out"
+        } else {
+            "        let _ = top;\n        String::new()"
+        };
         let mut save = String::new();
         let mut restore = String::new();
         for l in &self.latches {
@@ -919,7 +926,7 @@ impl Gen<'_> {
                     Some(o) => 1 + 2 * usize::from(!(o.phys == t.phys && o.pc == t.pc && o.key == t.key)) + usize::from({had_code}),
                 }};
                 self.tr_stat[k] += 1;
-                self.traces[slot] = Some(t);
+{keep_seen}                self.traces[slot] = Some(t);
             }}
         }}
     }}
@@ -945,6 +952,12 @@ impl Gen<'_> {
         }};
         // Its bytes hold code now: writes to them count.
         self.bus.{sp}_code_mark(page, self.tr_phys, n as u32);
+    }}
+    /// The runs kept, by the steps their entries stand for (entries at a
+    /// run's start times its length: an upper bound, a run may be left
+    /// early), the `top` largest: which run where, and whether compiled.
+    pub fn trace_report(&self, top: usize) -> String {{
+{report}
     }}
     /// Forget the runs (after code memory or state was changed other than by
     /// the description).

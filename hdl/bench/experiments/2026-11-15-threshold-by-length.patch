@@ -1,0 +1,40 @@
+# Applies to the commit after 7e5f347 (which has this file's other changes: the runs' report).
+# A run is compiled after HOT + HOT_LEN / (its instructions) entries (MACHINE_JIT_HOT_LEN).
+# Not kept: slower at every setting tried (see CHRONICLE.md, 2026-11-15: where the host's instructions go).
+--- a/hdl/crates/machine-model/src/gen/jit.rs	2026-11-15 20:05:33.061952333 -0800
++++ b/hdl/crates/machine-model/src/gen/jit.rs	2026-11-15 20:05:33.062202293 -0800
+@@ -29,6 +29,10 @@
+ /// 4096, and loops that run long lose nothing.
+ const HOT: u32 = 16384;
+ 
++/// Entries more before a run is compiled, divided by its length in
++/// instructions (see `jit_hot_len`).
++const HOT_LEN: u32 = 0;
++
+ /// Steps a step of a run makes, compiled quickly (Cranelift's optimiser
+ /// off), before the run is compiled again optimised: the optimiser costs a
+ /// third more and saves a few host instructions a step.
+@@ -245,6 +249,14 @@
+         static H: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+         *H.get_or_init(|| std::env::var("MACHINE_JIT_HOT2").ok().and_then(|v| v.parse().ok()).unwrap_or({HOT2}))
+     }}
++    /// And so many more entries, divided by the run's instructions
++    /// (`HOT_LEN`; `MACHINE_JIT_HOT_LEN`): a compile costs so much and so
++    /// much an instruction, and saves so much an instruction an entry, so a
++    /// short run pays for its compile later than a long one.
++    fn jit_hot_len() -> u32 {{
++        static H: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
++        *H.get_or_init(|| std::env::var("MACHINE_JIT_HOT_LEN").ok().and_then(|v| v.parse().ok()).unwrap_or({HOT_LEN}))
++    }}
+     fn jit_hot() -> u32 {{
+         static H: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+         *H.get_or_init(|| std::env::var("MACHINE_JIT_HOT").ok().and_then(|v| v.parse().ok()).unwrap_or({HOT}))
+@@ -328,7 +340,7 @@
+             Some(t) if t.code.addr().is_none() => {{
+                 t.hits = t.hits.saturating_add(1);
+                 t.seen += 1;
+-                Some(t.hits == Self::jit_hot() && !t.steps.is_empty())
++                Some(!t.steps.is_empty() && t.hits == Self::jit_hot().saturating_add(Self::jit_hot_len() / t.steps.len() as u32))
+             }}
+             _ => None,
+         }};

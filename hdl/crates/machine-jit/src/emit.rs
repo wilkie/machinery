@@ -13,7 +13,42 @@
 //! remembered until a call or a join forgets it. Locals live in host
 //! registers (Cranelift variables), and are known values while they can be.
 
-use std::collections::HashMap;
+/// The emitter's maps: keyed by a field (its offset and type), a host
+/// value, a block. Hashed quickly (the keys are small numbers and none is
+/// an adversary's; the standard hasher was a tenth of a compile).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct QuickHash(u64);
+
+impl std::hash::Hasher for QuickHash {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.write_u64(*b as u64);
+        }
+    }
+    #[inline]
+    fn write_u8(&mut self, x: u8) {
+        self.write_u64(x as u64);
+    }
+    #[inline]
+    fn write_u32(&mut self, x: u32) {
+        self.write_u64(x as u64);
+    }
+    #[inline]
+    fn write_usize(&mut self, x: usize) {
+        self.write_u64(x as u64);
+    }
+    #[inline]
+    fn write_u64(&mut self, x: u64) {
+        self.0 = (self.0.rotate_left(5) ^ x).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type HashMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<QuickHash>>;
 
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{types, AbiParam, Block, InstBuilder, MemFlags, SigRef, Signature, Type, Value};
@@ -502,7 +537,7 @@ pub struct Em<'a, 'f> {
 
 impl<'a, 'f> Em<'a, 'f> {
     pub(crate) fn new(b: &'a mut FunctionBuilder<'f>, ptr: Type, cc: CallConv, m: Value, out: Block, made_base: Variable) -> Self {
-        Em { b, ptr, cc, m, out, k: 0, live: false, leaving: false, slots: Vec::new(), regs: HashMap::new(), sigs: HashMap::new(), regions: Vec::new(), epochs: None, volatile: Vec::new(), bumped: false, code_calls: 0, trial_limit: None, trial_over: false, wasted: 0, trial_failed: false, dirty: Vec::new(), consts: 0, ret_exits: Vec::new(), next_ret_exit: None, pieces: HashMap::new(), made_base, first: None, steps: 0, plan: None, seen: None, loop_params: Vec::new(), entry_pads: HashMap::new(), repeat_plans: Vec::new(), repeat_seen: Vec::new(), repeat_n: 0, repeat_in_first: false, repeat_stack: Vec::new(), sels: HashMap::new(), facts: HashMap::new(), bits: HashMap::new(), combos: HashMap::new(), clock: None, body: None, gate_leaves: false, dead: Vec::new(), exits: Vec::new() }
+        Em { b, ptr, cc, m, out, k: 0, live: false, leaving: false, slots: Vec::new(), regs: HashMap::default(), sigs: HashMap::default(), regions: Vec::new(), epochs: None, volatile: Vec::new(), bumped: false, code_calls: 0, trial_limit: None, trial_over: false, wasted: 0, trial_failed: false, dirty: Vec::new(), consts: 0, ret_exits: Vec::new(), next_ret_exit: None, pieces: HashMap::default(), made_base, first: None, steps: 0, plan: None, seen: None, loop_params: Vec::new(), entry_pads: HashMap::default(), repeat_plans: Vec::new(), repeat_seen: Vec::new(), repeat_n: 0, repeat_in_first: false, repeat_stack: Vec::new(), sels: HashMap::default(), facts: HashMap::default(), bits: HashMap::default(), combos: HashMap::default(), clock: None, body: None, gate_leaves: false, dead: Vec::new(), exits: Vec::new() }
     }
 
     /// Code is being emitted (not after an exit or a return).
@@ -1184,7 +1219,7 @@ impl<'a, 'f> Em<'a, 'f> {
     pub fn try_inline_of<T>(&mut self, key: usize, budget: usize, inline: impl FnOnce(&mut Self) -> T, fallback: impl FnOnce(&mut Self) -> T) -> T {
         thread_local! {
             /// Per fn: trials too big, trials kept, trials skipped since the last made.
-            static TRIALS: std::cell::RefCell<HashMap<usize, (u32, u32, u32)>> = std::cell::RefCell::new(HashMap::new());
+            static TRIALS: std::cell::RefCell<HashMap<usize, (u32, u32, u32)>> = std::cell::RefCell::new(HashMap::default());
         }
         if !self.live {
             return fallback(self);
@@ -1793,7 +1828,7 @@ impl<'a, 'f> Em<'a, 'f> {
             let first = ends[0].slots[i];
             self.slots[i].k = if ends.iter().all(|e| e.slots[i] == first) { first } else { None };
         }
-        let mut regs = HashMap::new();
+        let mut regs = HashMap::default();
         for (key, v) in &ends[0].regs {
             // A field with bits written in a branch is what that branch
             // stored (unless the bits are the same in every branch: below).
@@ -1817,7 +1852,7 @@ impl<'a, 'f> Em<'a, 'f> {
                 regs.insert(*key, *v);
             }
         }
-        let mut pieces = HashMap::new();
+        let mut pieces = HashMap::default();
         for key in &common {
             if let Some(ps) = ends[0].pieces.get(key) {
                 pieces.insert(*key, ps.clone());
@@ -2173,7 +2208,7 @@ impl<'a, 'f> Em<'a, 'f> {
         let func = &*self.b.func;
         let mine = |b: Block| b == body.block || b.as_u32() as usize >= body.blocks;
         // Who jumps where, among the blocks of the step's own part.
-        let mut preds: HashMap<Block, Vec<Block>> = HashMap::new();
+        let mut preds: HashMap<Block, Vec<Block>> = HashMap::default();
         for b in func.layout.blocks().filter(|b| mine(*b)) {
             let Some(last) = func.layout.last_inst(b) else { continue };
             for d in func.dfg.insts[last].branch_destination(&func.dfg.jump_tables, &func.dfg.exception_tables) {

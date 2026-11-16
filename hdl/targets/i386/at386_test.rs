@@ -629,6 +629,7 @@ fn play_disk() {
     // `PLAY_TRACES`: the trace core's counts at the end (`trace_counts`).
     if std::env::var_os("PLAY_TRACES").is_some() {
         eprintln!("TRACES {:?}", sys.trace_counts());
+        eprint!("{}", sys.trace_report(30));
     }
     // `CONFORM_OUT` (`machine conform`): what the board's `observe`
     // recorded of the run, written there.

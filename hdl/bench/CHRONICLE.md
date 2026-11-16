@@ -174,6 +174,10 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-15 | JIT | `HOT` measured again, now that a compile costs a quarter less | `lazy`, the corpus, G an emulated second (Jetpack, Lemmings, One Must Fall) at 4,096: 0.767, 0.504, 0.954; 8,192: 0.706, 0.483, 0.905; 11,585: 0.689, 0.463, 0.880; 16,384: 0.682, 0.460, 0.881; 23,170: 0.676, 0.451, 0.880; 32,768: 0.698, 0.455, 0.929. Flat from 11,585 to 23,170 | left at 16,384 | (no change) |
 | 2026-11-15 | JIT | ways out of the run that owe the same fields the same values share a block; the retiring's two calls (devices caught up, the run's code checked) do not store what a step's prologue sets (`Em::call_aside`) | One Must Fall to 400 M: `lazy` 782 K IR instructions to 741 K, 100.63 G host instructions to 100.12 G; `jit` 1,472 K to 1,367 K, 146.17 G to 145.41 G. The corpus: `lazy` as it was to 0.5%; `jit` 0.819, 0.662, 1.304 to 0.813, 0.651, 1.297 | kept | 23bdd46 |
 | 2026-11-15 | JIT | the retiring's calls as calls that touch only the board and the trace core's fields, the rest left owed | `jit`: 1,636 K IR instructions where 1,468 K, 170.65 G host instructions where 146.14 G: what a call stores, the ways out after it need not; `lazy`: another memory at the end | not kept | experiments/2026-11-15-retiring-calls-touching.patch |
+| 2026-11-15 | measurement | where the host's instructions go, warm (perf by symbol over the last part of each corpus run, `lazy`), and which runs they are in (`System::trace_report`, the harness's `PLAY_TRACES`) | One Must Fall's intro: compiling 25%, steps not compiled and the dispatcher 41%, compiled code 21%, devices 11%; its menu 16%, 21%, 49%, 12%. Lemmings: compiled 49%, devices 26%, the shims of VGA accesses 15%. Jetpack: compiled 43%, devices 28%. The intro has 7,125 runs, 43% of its steps in runs not compiled | kept (the report only) | COMMIT |
+| 2026-11-15 | JIT | the emitter's maps hashed quickly (`QuickHash` for the standard hasher) | building a run's IR a fifth quicker (1,032 ms to 826 over 230 compiles); One Must Fall to 400 M: 100.13 G host instructions to 97.59 G. The corpus, `lazy`: 0.680, 0.463, 0.877 to 0.672, 0.458, 0.855; `jit`: 0.813, 0.651, 1.297 to 0.800, 0.643, 1.262 | kept | COMMIT |
+| 2026-11-15 | JIT | a run compiled after `HOT + HOT_LEN / (its instructions)` entries: a long run pays for its compile sooner than a short one | the corpus, `lazy` (Jetpack, Lemmings, One Must Fall; 0.681, 0.463, 0.878 as it is): 7,000 + 45,000/n: 0.710, 0.472, 0.883; 4,000 + 60,000/n: 0.743, 0.471, 0.894; 9,000 + 30,000/n: 0.698, 0.465, 0.890; 5,000 + 30,000/n: 0.735, 0.480, 0.901 | not kept | experiments/2026-11-15-threshold-by-length.patch |
+| 2026-11-15 | JIT | Cranelift's single-pass register allocator (`MACHINE_JIT_REGALLOC=single_pass`, there already) | One Must Fall to 400 M: Cranelift's part of compiling 945 ms to 537, the code 3.99 MB to 7.05, the run 100.13 G host instructions to 109.53 G | not adopted | (a switch: no change) |
 
 ## Entries
 
@@ -1593,17 +1597,73 @@ bus cycles, the devices caught up to it) and the hops between runs.
   IR that is left costs a compile and nothing warm: 5 to 7% less of it
   was half a percent of a run. A compile is 11 ms under `lazy`.
 
+### 2026-11-15: where the host's instructions go; quick hashes
+
+- Why: the IR has been trimmed as far as it pays (ways out shared);
+  what the host runs, warm, had not been looked at by part since the
+  12th.
+- Change: a report and a hasher. `I386::trace_report(top)` /
+  `System::trace_report` (the harness prints it with `PLAY_TRACES`):
+  the runs kept, by entries at their start times their length, which
+  are compiled, how often each was recorded again (`Trace::seen`,
+  `again`, kept through a re-record). And the emitter's hash maps
+  (fields by offset and type, host values, blocks) take `QuickHash`, a
+  multiply and a rotate a word, for the standard SipHash.
+- Measured, `lazy`, perf by symbol over the last 20 to 40% of each
+  corpus run (shares of host instructions):
+  One Must Fall's menu: compiled code 49%, compiling 16%, the
+  dispatcher 12% and the interpreter's fns 8% (steps not compiled),
+  devices 12%, shims 2%. Its intro: compiling 25%, interpreter 21%,
+  dispatcher 18%, compiled code 21%, devices 11%.
+  Lemmings: compiled code 49%, devices 26% (`Vga::fn_write_byte` 10%,
+  `catch_up_vga` 7%), the shims of memory and port accesses 15%,
+  dispatcher 4%, compiling 3%. Jetpack: compiled code 43%, devices
+  28% (`catch_up_opl` 5%, `catch_up_pit` 4%, `catch_up_vga` 4%),
+  dispatcher 12%, interpreter 7%, shims 6%, compiling 3%.
+  With nothing compiled (`MACHINE_JIT_HOT` out of reach) `jit_burst`
+  is 33% of One Must Fall: it holds the replay loop, a step's prologue
+  and tail in line. So "the dispatcher" above is mostly steps not
+  compiled, not the going from one compiled run to the next.
+  The runs (One Must Fall to 360 M): 7,125 kept; 43% of the steps their
+  entries stand for are in runs not compiled, many of 40 to 64
+  instructions entered 11,000 to 15,000 times; and of those compiled
+  many were entered 16,400 to 16,900 times: compiled, then hardly
+  used. A flat profile: thousands of runs, each a little.
+- Tried on that:
+  the threshold by a run's length (a compile is so much and so much an
+  instruction; what it saves, so much an instruction an entry): not
+  kept, slower at each of four settings (the table);
+  the single-pass register allocator: Cranelift 43% quicker, the code
+  77% bigger, the run 9% slower: not adopted;
+  the quick hash: kept. The compile's own profile then: regalloc2's
+  backtracking allocator the most (13% of a run compiled at 512
+  entries), allocation and copying 10% (the emitter's states cloned at
+  every branch, and Cranelift's own), the emitter's joins (`enter_pads`)
+  3.4%, `sink::uses_of` 1.8%.
+- Measured, the quick hash: One Must Fall to 400 M, 230 compiles, the
+  same code and the same end: building 1,032 ms to 826; 100.13 G host
+  instructions to 97.59 G. The corpus (G an emulated second; Jetpack,
+  Lemmings, One Must Fall): `lazy` 0.680, 0.463, 0.877 to 0.672,
+  0.458, 0.855; `jit` 0.813, 0.651, 1.297 to 0.800, 0.643, 1.262.
+- Exactness: kept (the corpus, every claim; the full round).
+- Outcome: the report and the hasher kept (COMMIT).
+
 ## Open leads
 
-- **What a compile costs** (2026-11-14: why a cold JIT is slow;
-  2026-11-15: the IR by the fn that emits it, and what followed): 11 ms
-  a run under `lazy` (it was 16), 260 IR instructions a guest
-  instruction (480). Trimming cold paths has stopped paying (ways out
-  shared). What would make a cold machine warm sooner is a first tier
-  that costs a tenth of this, so that `HOT` can be a tenth; and warm,
-  what the host runs a step, not what is compiled: attribute host
-  instructions as the IR was (the dispatcher between runs, the
-  retiring, the segment check, the devices).
+- **What a compile costs** (2026-11-14 on; 2026-11-15, where the
+  host's instructions go): 9 ms a run under `lazy` (it was 16). One
+  Must Fall is two thirds compiling and steps not compiled in its
+  intro, a third in its menu, its profile flat: only a compile several
+  times cheaper helps it, no threshold does. In the compile: the
+  register allocator (a third of it; the single-pass one makes code
+  that costs more than it saves), the emitter's states cloned at every
+  branch and its joins (`enter_pads`: owed fields sought in vectors),
+  `sink`'s passes. And a step not compiled costs 480 host instructions:
+  the replay loop's prologue and tail a step (the latches, the time in
+  128 bits, the devices asked) are a third of that.
+- **Devices** (2026-11-15: a quarter of Lemmings and of Jetpack warm):
+  the VGA's write path and its catch-up; the FM chip's and the timer's
+  catch-up in Jetpack.
 - **DOSBox's ways as knobs** (asked 2026-11-15; 36 host instructions a
   guest instruction on One Must Fall where our compiled code was 73):
   `timing: nominal(n)` (every instruction the same time: no timing

@@ -67,14 +67,14 @@ impl Gen<'_> {
         if !self.jit {
             return "";
         }
-        "    /// Compiled code for the run after its first instruction, what each\n    /// of its steps was compiled with, and how often the run has been\n    /// entered.\n    pub code: machine_jit::Code,\n    pub jit_steps: Vec<JitStep>,\n    pub hits: u32,\n    /// Entries its guard turned away: past a few, it is compiled again\n    /// for the values then.\n    pub guard_fails: u32,\n    /// The steps its compiled code has made, and the tier it is compiled\n    /// at (0 quick; past `HOT2` steps a step, compiled again optimised).\n    pub exec: u64,\n    pub tier: u8,\n"
+        "    /// Compiled code for the run after its first instruction, what each\n    /// of its steps was compiled with, and how often the run has been\n    /// entered.\n    pub code: machine_jit::Code,\n    pub jit_steps: Vec<JitStep>,\n    pub hits: u32,\n    /// Entries its guard turned away: past a few, it is compiled again\n    /// for the values then.\n    pub guard_fails: u32,\n    /// The steps its compiled code has made, and the tier it is compiled\n    /// at (0 quick; past `HOT2` steps a step, compiled again optimised).\n    pub exec: u64,\n    pub tier: u8,\n    /// Every entry at its start, and how often it was recorded again over\n    /// itself, kept through that (`trace_report`).\n    pub seen: u64,\n    pub again: u32,\n"
     }
 
     pub(crate) fn jit_trace_init(&self) -> &'static str {
         if !self.jit {
             return "";
         }
-        "code: machine_jit::Code::default(), jit_steps: Vec::new(), hits: 0, guard_fails: 0, exec: 0, tier: 0, "
+        "code: machine_jit::Code::default(), jit_steps: Vec::new(), hits: 0, guard_fails: 0, exec: 0, tier: 0, seen: 0, again: 0, "
     }
 
     /// What a compiled step is compiled with (beside the trace types).
@@ -327,6 +327,7 @@ impl Gen<'_> {
         let cold = match self.traces[slot].as_mut() {{
             Some(t) if t.code.addr().is_none() => {{
                 t.hits = t.hits.saturating_add(1);
+                t.seen += 1;
                 Some(t.hits == Self::jit_hot() && !t.steps.is_empty())
             }}
             _ => None,
@@ -344,6 +345,7 @@ impl Gen<'_> {
             t.ok_ep = ep;
             if cold.is_none() {{
                 t.hits = t.hits.saturating_add(1);
+                t.seen += 1;
             }}
         }}
         let aep = self.tr_aepoch;

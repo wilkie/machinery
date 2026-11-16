@@ -553,13 +553,20 @@ impl Gen<'_> {
                 let call_expr = machine_sema::hir::Expr { kind: machine_sema::hir::ExprKind::FnCall(r, Vec::new()), ty: Ty::Bool, span: Default::default() };
                 let lowered = self.jexpr(&line, &call_expr)?;
                 (
-                    format!("        // The reset line, or leaving reset: as the interpreter's\n        // prologue makes it.\n        let rl = {lowered};\n        let ir = e.load(std::mem::offset_of!(Self, in_reset), machine_jit::N::Bool);\n        let any = e.op(machine_jit::Op::Or, rl, ir, machine_jit::N::Bool);\n        e.if_(any, |e| {{ let r = e.call(Self::jit_reset_c as *const () as usize, &[], machine_jit::N::U32, false); e.exit_with(r); }}, |_| {{}});\n"),
+                    format!("        // The reset line, or leaving reset: as the interpreter's\n        // prologue makes it.\n        let rl = {lowered};\n        let ir = e.load(std::mem::offset_of!(Self, in_reset), machine_jit::N::Bool);\n        let any = e.op(machine_jit::Op::Or, rl, ir, machine_jit::N::Bool);\n        e.if_(any, |e| e.raise_or(|e| {{ let r = e.call(Self::jit_reset_c as *const () as usize, &[], machine_jit::N::U32, false); e.exit_with(r); }}), |_| {{}});\n"),
                     format!("    /// The prologue's reset line check: 1 when the step was the reset (or\n    /// held in it), 0 to go on (out of reset, if it was).\n    extern \"C\" fn jit_reset_c(m: *mut Self) -> u64 {{\n        // SAFETY: called by compiled code with its machine.\n        let m = unsafe {{ &mut *m }};\n        if {call} {{\n            if !m.in_reset {{ m.reset(); m.bus.processor_reset(); m.in_reset = true; }}\n            m.halted = true;\n            m.bus.after_step();\n            return 1;\n        }}\n        // Out of reset: the step is made by the interpreter, which sees it\n        // so too (the run is left: what the code knew may not hold).\n        if m.in_reset {{ m.in_reset = false; m.halted = false; }}\n        2\n    }}\n"),
                 )
             }
             _ => (String::new(), String::new()),
         };
         out.push_str(&reset_shim);
+        let mut dead_at_exit = String::new();
+        for l in &self.latches {
+            let _ = write!(dead_at_exit, "std::mem::offset_of!(Self, latch_{}), ", ident(&l.name));
+        }
+        for f in ["known_opcode", "cycles", "prefix_cycles", "entry_cycles", "fetched", "win_len", "accesses"] {
+            let _ = write!(dead_at_exit, "std::mem::offset_of!(Self, {f}), ");
+        }
         let mut latch_resets = String::new();
         let mut latches_ok = true;
         for l in &self.latches {
@@ -585,8 +592,24 @@ impl Gen<'_> {
         let boundary = match ist.boundary {
             _ if !lowers || !gate_lowers => String::new(),
             Some(b) => format!(
-                "        // Where the fn returns true the step leaves the run, in place.\n        e.exit_on_true_return(Self::jit_interrupt_c as *const () as usize, true);\n        let taken = Self::jf_{}(e);\n        e.exit_if(taken, true, |e| {{ let _ = e.call(Self::jit_interrupt_c as *const () as usize, &[], machine_jit::N::U64, false); }});\n",
-                ident(&self.fns[&b].name)
+                "        // Where the fn returns true the step leaves the run, in place.\n        e.exit_on_true_return(Self::jit_interrupt_c as *const () as usize, true);\n        // (A call within it: the event, left to the interpreter; when the\n        // board answers what it asks first without a call.)\n        e.gate_calls_leave({gate_leaves});\n        let taken = Self::jf_{}(e);\n        e.gate_calls_leave(false);\n        e.exit_if(taken, true, |e| {{ let _ = e.call(Self::jit_interrupt_c as *const () as usize, &[], machine_jit::N::U64, false); }});\n",
+                ident(&self.fns[&b].name),
+                gate_leaves = {
+                    // The first extern fn the boundary fn calls: a field of
+                    // the board (or a constant) to this board, or a call.
+                    let first = std::cell::RefCell::new(None);
+                    machine_sema::hir::visit_block(&self.fns[&b].body, &mut |_| {}, &mut |x| {
+                        if let machine_sema::hir::ExprKind::FnCall(d, _) = &x.kind {
+                            if self.fns.get(d).is_some_and(|f| f.external) && first.borrow().is_none() {
+                                *first.borrow_mut() = Some(self.fns[d].name.clone());
+                            }
+                        }
+                    });
+                    match first.into_inner() {
+                        Some(n) => format!("B::jit_ext({n:?}).is_some()"),
+                        None => "false".to_string(),
+                    }
+                }
             ),
             None => String::new(),
         };
@@ -965,6 +988,9 @@ impl Gen<'_> {
         let s = &j.step;
         if k == 0 {{
             Self::jit_declare_bits(e);
+            // What a step's prologue sets before anything reads it (the
+            // interpreter's `step` and a compiled step's alike).
+            e.dead_at_exit(&[{dead_at_exit}]);
         }}
         if B::SCHEDULE || !{lowers} {{
             let r = e.call(Self::jit_step_fn(&s.instr), &[(machine_jit::V::K(j as *const JitStep as usize as u128), machine_jit::N::U64)], machine_jit::N::U32, false);
@@ -1029,6 +1055,10 @@ impl Gen<'_> {
             }}
         }};
         assume(e);
+        // What the gate finds (the reset line, shut down, an interrupt,
+        // halted) the interpreter's prologue finds too: the run is left
+        // as it stands here, the step not made (`Em::raise_or`).
+        e.step_body_begin(&[(std::mem::offset_of!(Self, tr_on), machine_jit::N::Bool, 0), (std::mem::offset_of!(Self, tr_prev), machine_jit::N::U32, j.slot as u128)]);
         // `step`'s prologue.
         e.store(std::mem::offset_of!(Self, cycles), machine_jit::N::U32, machine_jit::V::K(0));
         e.store(std::mem::offset_of!(Self, accesses), machine_jit::N::U8, machine_jit::V::K(0));
@@ -1046,7 +1076,7 @@ impl Gen<'_> {
 {reset_check}        }}
         if !follows {{
             let sd = e.load(std::mem::offset_of!(Self, shutdown), machine_jit::N::Bool);
-            e.exit_if(sd, true, |e| {{ let _ = e.call(Self::jit_idle_c as *const () as usize, &[], machine_jit::N::U64, false); }});
+            e.exit_if_before(sd, true, |e| {{ let _ = e.call(Self::jit_idle_c as *const () as usize, &[], machine_jit::N::U64, false); }});
         }}
         if events_here {{
 {boundary}        }}
@@ -1057,7 +1087,7 @@ impl Gen<'_> {
         }} else {{
             e.read(&machine_jit::Place::Mem {{ off: std::mem::offset_of!(Self, halted), n: machine_jit::N::Bool, bump: 0 }})
         }};
-        e.exit_if(h, true, |e| {{ let _ = e.call(Self::jit_idle_c as *const () as usize, &[], machine_jit::N::U64, false); }});
+        e.exit_if_before(h, true, |e| {{ let _ = e.call(Self::jit_idle_c as *const () as usize, &[], machine_jit::N::U64, false); }});
         // Past the check: the processor runs.
         e.assume(std::mem::offset_of!(Self, halted), machine_jit::N::Bool, 0);
         }}

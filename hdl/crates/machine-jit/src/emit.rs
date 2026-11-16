@@ -483,11 +483,17 @@ pub struct Em<'a, 'f> {
     pub(crate) clock: Option<ClockVars>,
     /// The step past its gate, from where that began (`step_body_begin`).
     body: Option<Body>,
+    /// In a step's gate: a call leaves the run as `raise_or` does, where
+    /// it may (`gate_calls_leave`).
+    gate_leaves: bool,
+    /// Fields no one reads after the run is left before they are written
+    /// again (`dead_at_exit`): a way out does not store them.
+    dead: Vec<usize>,
 }
 
 impl<'a, 'f> Em<'a, 'f> {
     pub(crate) fn new(b: &'a mut FunctionBuilder<'f>, ptr: Type, cc: CallConv, m: Value, out: Block, made_base: Variable) -> Self {
-        Em { b, ptr, cc, m, out, k: 0, live: false, leaving: false, slots: Vec::new(), regs: HashMap::new(), sigs: HashMap::new(), regions: Vec::new(), epochs: None, volatile: Vec::new(), bumped: false, code_calls: 0, trial_limit: None, trial_over: false, wasted: 0, trial_failed: false, dirty: Vec::new(), consts: 0, ret_exits: Vec::new(), next_ret_exit: None, pieces: HashMap::new(), made_base, first: None, steps: 0, plan: None, seen: None, loop_params: Vec::new(), entry_pads: HashMap::new(), repeat_plans: Vec::new(), repeat_seen: Vec::new(), repeat_n: 0, repeat_in_first: false, repeat_stack: Vec::new(), sels: HashMap::new(), facts: HashMap::new(), bits: HashMap::new(), combos: HashMap::new(), clock: None, body: None }
+        Em { b, ptr, cc, m, out, k: 0, live: false, leaving: false, slots: Vec::new(), regs: HashMap::new(), sigs: HashMap::new(), regions: Vec::new(), epochs: None, volatile: Vec::new(), bumped: false, code_calls: 0, trial_limit: None, trial_over: false, wasted: 0, trial_failed: false, dirty: Vec::new(), consts: 0, ret_exits: Vec::new(), next_ret_exit: None, pieces: HashMap::new(), made_base, first: None, steps: 0, plan: None, seen: None, loop_params: Vec::new(), entry_pads: HashMap::new(), repeat_plans: Vec::new(), repeat_seen: Vec::new(), repeat_n: 0, repeat_in_first: false, repeat_stack: Vec::new(), sels: HashMap::new(), facts: HashMap::new(), bits: HashMap::new(), combos: HashMap::new(), clock: None, body: None, gate_leaves: false, dead: Vec::new() }
     }
 
     /// Code is being emitted (not after an exit or a return).
@@ -586,6 +592,7 @@ impl<'a, 'f> Em<'a, 'f> {
     pub(crate) fn finish(&mut self, n: usize) {
         self.body_end();
         if self.live {
+            self.drop_dead();
             self.flush();
             let c = self.b.ins().iconst(types::I32, n as i64);
             let bv = self.b.use_var(self.made_base);
@@ -2099,8 +2106,48 @@ impl<'a, 'f> Em<'a, 'f> {
         });
     }
 
+    /// The fields at these offsets are written before they are read by
+    /// whatever makes the next step once the run is left (a step's
+    /// prologue sets them, in the interpreter and in compiled code alike):
+    /// what a way out of the run owes of them is not stored. (A call
+    /// within the run is not a way out: it is given them.)
+    pub fn dead_at_exit(&mut self, offs: &[usize]) {
+        self.dead = offs.to_vec();
+    }
+
+    /// What is owed that no one will read is not owed (a way out).
+    fn drop_dead(&mut self) {
+        if !self.dead.is_empty() {
+            let dead = std::mem::take(&mut self.dead);
+            self.dirty.retain(|(off, _)| !dead.contains(off));
+            self.dead = dead;
+        }
+    }
+
+    /// Within a step's gate (after `step_body_begin` there): a call the
+    /// code would make leaves the run instead, the step not made, where
+    /// nothing has been stored or called since. What the gate calls for is
+    /// rare (an interrupt to acknowledge and deliver) and the
+    /// interpreter's own prologue does it; the code is spared the call and
+    /// its way out. Only for a gate whose common way makes no call.
+    pub fn gate_calls_leave(&mut self, on: bool) {
+        self.gate_leaves = on;
+    }
+
+    /// `exit_if`, leaving as `raise_or` does where it may: for a way out
+    /// that the interpreter makes the same from where the step began (the
+    /// reset line, shut down, halted).
+    pub fn exit_if_before(&mut self, c: V, made: bool, then: impl FnOnce(&mut Self)) {
+        self.exit_if(c, made, |e| {
+            let mut then = Some(then);
+            e.raise_or(|e| (then.take().expect("once"))(e));
+            // (Left already: `exit_if`'s own leaving emits nothing.)
+        });
+    }
+
     /// The step's own part ends: its leaving block has every way in.
     fn body_end(&mut self) {
+        self.gate_leaves = false;
         if let Some(bail) = self.body.take().and_then(|b| b.bail) {
             self.b.seal_block(bail);
         }
@@ -2149,6 +2196,13 @@ impl<'a, 'f> Em<'a, 'f> {
         true
     }
 
+    /// Whether the run may be left here as it stood where the step (or its
+    /// own part) began (`MACHINE_JIT_NO_BAIL`: never, to compare).
+    fn may_leave(&self) -> bool {
+        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        !*OFF.get_or_init(|| std::env::var_os("MACHINE_JIT_NO_BAIL").is_some()) && self.body_clean()
+    }
+
     /// A fault is found: `raise` delivers it and leaves (as the code would
     /// anywhere), unless the step has done nothing yet that the machine
     /// holds (`step_body_begin`): then the run is left as it stood when
@@ -2157,7 +2211,7 @@ impl<'a, 'f> Em<'a, 'f> {
         if !self.live {
             return;
         }
-        if std::env::var_os("MACHINE_JIT_NO_BAIL").is_some() || !self.body_clean() {
+        if !self.may_leave() {
             return raise(self);
         }
         if let Some(bail) = self.body.as_ref().and_then(|b| b.bail) {
@@ -2483,6 +2537,7 @@ impl<'a, 'f> Em<'a, 'f> {
         if let Some(b) = self.b.current_block() {
             self.b.set_cold_block(b);
         }
+        self.drop_dead();
         self.flush();
         let c = self.b.ins().iconst(types::I32, self.k as i64 + made as i64);
         let bv = self.b.use_var(self.made_base);
@@ -2571,6 +2626,10 @@ impl<'a, 'f> Em<'a, 'f> {
 
     fn call_with(&mut self, f: usize, args: &[(V, N)], ret: N, pure: bool, fx: Option<Fx>) -> V {
         if !self.live {
+            return V::K(0);
+        }
+        if self.gate_leaves && self.may_leave() {
+            self.raise_or(|_| unreachable!("clean: it leaves"));
             return V::K(0);
         }
         let sig = match self.sigs.get(&(args.len(), true)) {

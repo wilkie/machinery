@@ -170,6 +170,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-15 | JIT | a lazy flag read as a call: each field of the lazy view read through a synthesized fn, inlined under its own budget where the record is known, called where not | One Must Fall to 400 M instructions: 107.35 G host instructions without, 106.95 G with (budget 60): 0.4%, 1% of the IR. The flag reads were not where the IR is | not kept | experiments/2026-11-15-lazy-readers.patch |
 | 2026-11-15 | measurement | the IR by the fn that emits it: `MACHINE_JIT_ATTR` counts each lowered fn's and unit's IR instructions (not those of the fns within it), a step's phases, a cold path's stores, and failed trials by their fn | One Must Fall, 2.18 M emitted: `translate` (the segment check) 18%, a cold path's stores of constants 11.5% and of values 4%, failed trials of `interrupt` and `real_interrupt` 12.6%, retiring 7%; Lemmings: failed trials of `real_interrupt` 20%, `translate` 12%, constants 11% | kept (the log only) | 02b6b82 |
 | 2026-11-15 | JIT | a fault found in a step that has stored nothing and called nothing leaves the run as it stood at the step's start, through one block a step, for the interpreter to make the step and find it (`Em::raise_or`); and a fn whose trials of inlining never fit is not tried (`Em::try_inline_of`) | One Must Fall to 400 M: 21% less IR, 24% less code, 107.35 G host instructions to 103.06 G. The corpus, `lazy`: Jetpack 0.699 to 0.693 G, Lemmings 0.480 to 0.468, One Must Fall 0.944 to 0.902 | kept | 02b6b82 |
+| 2026-11-15 | JIT | the gate leaves the run too: the reset line, shut down, halted, and an interrupt at its first call (the acknowledge) leave as a fault does, for the interpreter's prologue to find; and a way out of the run does not store what a step's prologue sets again (the latches, `cycles`, `fetched`, `win_len`, `accesses`...) | One Must Fall to 400 M, the same end each time: `lazy` 103.06 G host instructions to 100.63 G, its IR 934 K to 782 K; `jit` 168.33 G to 146.17 G, its IR 2,398 K to 1,472 K. The corpus, `lazy`: Jetpack 0.693 to 0.682, Lemmings 0.468 to 0.460, One Must Fall 0.902 to 0.881; `jit` now 0.819, 0.662, 1.304 | kept | COMMIT |
 
 ## Entries
 
@@ -1485,19 +1486,63 @@ bus cycles, the devices caught up to it) and the hops between runs.
   claim kept. The full round passes.
 - Outcome: kept (02b6b82).
 
+### 2026-11-15: the gate leaves the run; a way out stores less
+
+- Idea: the IR by fn (above) left a cold path's stores of constants
+  (11%) and the gate's own ways out. Both are what a step's prologue
+  is: the interpreter's `step` sets the latches and the step's counts
+  before anything reads them, and looks at the reset line, shut down,
+  the boundary fn and halted itself. So what the gate finds can leave
+  the run where the step began, as a fault now does, for the
+  interpreter to find again; and no way out of the run need store what
+  the next prologue sets.
+- Change. The gate: `Em::step_body_begin` once more, before the
+  prologue's stores; the reset line's, shut down's and halted's ways
+  out through `raise_or` / `Em::exit_if_before`; and within the
+  boundary fn (`Em::gate_calls_leave`) a call leaves instead of being
+  made: for the 386 the acknowledge, so nothing of an interrupt's
+  delivery is emitted (nor tried in line: the failed trials of
+  `interrupt` went with it). Only when the board answers the first
+  extern fn the boundary fn calls from a field (`jit_ext`): where it
+  is itself a call every gated step would leave.
+  The ways out: `Em::dead_at_exit` (the latches, `known_opcode`,
+  `cycles`, `prefix_cycles`, `entry_cycles`, `fetched`, `win_len`,
+  `accesses`): `exit` and `finish` drop what is owed of them before
+  they store. A call within the run is given them as before.
+- Measured. One Must Fall to 400 M instructions from power-on, the
+  same memory and time at the end in every row.
+  `lazy` (events at a run's entry): 103.06 G host instructions; the
+  gate leaving: 101.41 G, 848 K IR instructions where 934 K (41 K
+  pruned where 176 K); the ways out storing less: 100.63 G, 782 K,
+  4.22 MB of code where 4.91 MB.
+  `jit` (a gate every step): 168.33 G with nothing leaving
+  (`MACHINE_JIT_NO_BAIL`), 2,398 K IR instructions, 13.4 MB;
+  147.87 G with faults and the gate leaving, 1,615 K; 146.17 G with
+  the ways out storing less, 1,472 K, 8.2 MB: a compile 4.4 s in all
+  where 7.8 s.
+  The corpus (G host instructions an emulated second): `lazy` Jetpack
+  0.693 to 0.682, Lemmings 0.468 to 0.460, One Must Fall 0.902 to
+  0.881 (since the 14th: 0.719, 0.491, 0.972: 5%, 6%, 9%). `jit`,
+  measured here for the first time: 0.819, 0.662, 1.304.
+- Exactness: kept. The corpus: `jit` equals `emulate` from all 36
+  states, every claim kept; the full round passes (the AT's boots
+  under every profile take interrupts, halts and resets through the
+  gate; the fault test of the last entry).
+- Outcome: kept (COMMIT).
+
 ## Open leads
 
 - **What a compile costs** (2026-11-14: why a cold JIT is slow;
-  2026-11-15: the IR by the fn that emits it): some 12 ms a run and 450
-  IR instructions a guest instruction after the pruning and the faults
-  that leave, which is why `HOT` is 16,384 and a cold machine is slow
-  for long. `MACHINE_JIT_ATTR` says where; what it showed left:
-  a cold path's stores of constants (11%: every exit puts back the
-  fields the step's prologue set; an exit at a step's boundary could
-  leave those the interpreter's prologue sets again);
-  the other exits of a step (the gate's, the retiring's: each its own
-  block and stores);
-  `HOT` again once a compile is cheaper (it was measured at 16 ms).
+  2026-11-15: the IR by the fn that emits it, and what followed): some
+  12 ms a run under `lazy` and 270 IR instructions a guest instruction
+  (it was 16 ms and 480), which is why `HOT` is 16,384 and a cold
+  machine is slow for long. Next:
+  `HOT` measured again (it was set when a compile cost a third more);
+  the attribution run again (`MACHINE_JIT_ATTR`): what leads now that
+  `translate`'s faults and the gate's ways out are gone (the retiring;
+  the constants a way out still stores: the trace core's fields, the
+  lazy record, the code time);
+  the building itself (40% of a compile: 0.4 ms a step).
 - **One Must Fall's intro** (1.5 G an emulated second, 400 host
   instructions a guest instruction: twice its menu).
 

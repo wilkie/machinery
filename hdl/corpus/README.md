@@ -19,7 +19,9 @@ For a manifest, `machine conform --corpus`:
 2. builds the `from` profile (`reference`: the accurate machine) and runs
    the harness under it from power-on, saving the machine's state every so
    many steps (kept under `target/machine/conform/corpus/<name>`, or
-   `--out`; derived again only when they are not the ones named);
+   `--out`, with a stamp of the build, the harness and the media that
+   made them; derived again when any of those changed, or when they are
+   not the ones named);
 3. checks each state's fingerprint against the manifest's `state` lines:
    a difference means the accurate machine no longer does what it did
    (or holds other state) and is an error, which `--record` accepts by

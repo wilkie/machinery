@@ -55,17 +55,17 @@ use cranelift_codegen::ir::{types, AbiParam, Block, InstBuilder, MemFlags, SigRe
 use cranelift_codegen::isa::CallConv;
 use cranelift_frontend::{FunctionBuilder, Variable};
 
-/// A clock the code keeps in coarse units: the machine's time is the u128
+/// A clock the code keeps in coarse units: the machine's time is the u64
 /// field at `now` (in fine units), and the code counts ticks of `scale`
 /// fine units in a host register (`Em::tick`), put in the field only when
 /// the machine must hold it (a call, a way out, a read of the field). A
-/// field at `deadline` (a u128 time) is turned into the ticks left before
+/// field at `deadline` (a u64 time) is turned into the ticks left before
 /// it (`Em::late`), worked out again after each call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Clock {
     pub now: usize,
     /// Fine units a tick (below 2^64).
-    pub scale: u128,
+    pub scale: u64,
     pub deadline: Option<usize>,
 }
 
@@ -95,46 +95,35 @@ impl ClockVars {
     /// The ticks owed, put in the field.
     pub(crate) fn settle(&self, b: &mut FunctionBuilder, m: Value) {
         let a = b.use_var(self.acc);
-        let k = b.ins().iconst(types::I64, self.c.scale as u64 as i64);
-        let lo = b.ins().imul(a, k);
-        let hi = b.ins().umulhi(a, k);
-        let t = b.ins().iconcat(lo, hi);
-        let now = b.ins().load(types::I128, MemFlags::trusted(), m, self.c.now as i32);
+        let t = if self.c.scale == 1 { a } else { b.ins().imul_imm(a, self.c.scale as i64) };
+        let now = b.ins().load(types::I64, MemFlags::trusted(), m, self.c.now as i32);
         let now = b.ins().iadd(now, t);
         b.ins().store(MemFlags::trusted(), now, m, self.c.now as i32);
         let z = b.ins().iconst(types::I64, 0);
         b.def_var(self.acc, z);
     }
 
-    /// The ticks left before the deadline, from the field's time: at most
-    /// what there are (a lower bound: the code checks no later than it
-    /// must, and the devices see the exact time).
+    /// The ticks left before the deadline, from the field's time: none
+    /// when it is reached, else the least that reach it.
     fn budget(&self, b: &mut FunctionBuilder, m: Value) {
         let Some(dl) = self.c.deadline else {
             let x = b.ins().iconst(types::I64, -1);
             b.def_var(self.bud, x);
             return;
         };
-        let now = b.ins().load(types::I128, MemFlags::trusted(), m, self.c.now as i32);
-        let d = b.ins().load(types::I128, MemFlags::trusted(), m, dl as i32);
+        let now = b.ins().load(types::I64, MemFlags::trusted(), m, self.c.now as i32);
+        let d = b.ins().load(types::I64, MemFlags::trusted(), m, dl as i32);
         let ahead = b.ins().icmp(IntCC::UnsignedGreaterThan, d, now);
-        // ceil(diff / scale) = (diff - 1) / scale + 1, the division from
-        // below: (diff - 1) >> s times 2^(64+s) / scale, its high half (s
-        // twelve below the scale's log: off by a tick at most, for a diff
-        // below 2^(64+s) units; past it, 2^(64+s) / scale).
         let diff = b.ins().isub(d, now);
-        let one = b.ins().iconst(types::I64, 1);
-        let one = b.ins().uextend(types::I128, one);
-        let diff = b.ins().isub(diff, one);
-        let s = (127 - self.c.scale.leading_zeros() as i64 - 12).max(0);
-        let r = ((1u128 << (64 + s)) / self.c.scale).min(u64::MAX as u128) as u64;
-        let dh = b.ins().ushr_imm(diff, s);
-        let (lo, hi) = b.ins().isplit(dh);
-        let rk = b.ins().iconst(types::I64, r as i64);
-        let q = b.ins().umulhi(lo, rk);
-        let big = b.ins().icmp_imm(IntCC::NotEqual, hi, 0);
-        let q = b.ins().select(big, rk, q);
-        let q = b.ins().iadd_imm(q, 1);
+        // ceil(diff / scale) = (diff - 1) / scale + 1.
+        let q = if self.c.scale == 1 {
+            diff
+        } else {
+            let less = b.ins().iadd_imm(diff, -1);
+            let k = b.ins().iconst(types::I64, self.c.scale as i64);
+            let q = b.ins().udiv(less, k);
+            b.ins().iadd_imm(q, 1)
+        };
         let z = b.ins().iconst(types::I64, 0);
         let q = b.ins().select(ahead, q, z);
         b.def_var(self.bud, q);
@@ -720,7 +709,7 @@ impl<'a, 'f> Em<'a, 'f> {
         }
         // What the code wrote to the field goes in first, and is forgotten.
         let n = cv.c.now;
-        self.flush_overlapping(n, N::U128, None);
+        self.flush_overlapping(n, N::U64, None);
         self.pieces.retain(|(o, m), _| *o + m.width() as usize / 8 <= n || n + 16 <= *o);
         self.regs.retain(|(o, m), _| *o + m.width() as usize / 8 <= n || n + 16 <= *o);
         let m = self.m;
@@ -736,7 +725,7 @@ impl<'a, 'f> Em<'a, 'f> {
             return;
         }
         let n = cv.c.now;
-        self.flush_overlapping(n, N::U128, None);
+        self.flush_overlapping(n, N::U64, None);
     }
 
     /// The ticks left worked out again (after a call: the time and the

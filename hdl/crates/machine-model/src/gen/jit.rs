@@ -52,7 +52,7 @@ impl Gen<'_> {
         if !self.jit {
             return "";
         }
-        "    /// The JIT core: the code generator, whether the step's prologue left\n    /// the step to the instruction, and a fault to return.\n    pub jit: machine_jit::Engine,\n    pub jit_go: bool,\n    pub jit_err: Option<Fault>,\n    /// The instruction of the last step compiled code made and retired\n    /// itself (a pointer into its run), 0 when none since: `last` is set\n    /// from it when the code returns.\n    pub jit_last: u64,\n    /// The board's direct memory pointers (`Bus::jit_mem_ptrs`), as of\n    /// entering compiled code.\n    pub jit_ptrs: [usize; 8],\n    /// A fn compiled code called raised a fault, delivered: the run ends.\n    pub jit_pending: bool,\n    /// A compiled run's entry guard failed (the speculated registers\n    /// differ from what it was compiled for).\n    pub jit_guard_failed: bool,\n    /// The steps compiled code may make before it returns (a run whose\n    /// end leads to its start goes round while they last).\n    pub jit_left: u64,\n    /// A fault an outlined fn raised, for `jit_deliver_c` to deliver.\n    pub jit_fault: Option<Fault>,\n    /// `sync: quantum(...)`: when the devices are next caught up.\n    pub jit_sync_at: u128,\n    /// `repeat: bulk(n)`: the time as an element ended, a period of elements\n    /// before a kernel runs (its low half); the time the kernel's elements\n    /// took.\n    pub jit_bulk_mark: u64,\n    pub jit_bulk_dt: u128,\n    /// A kernel's dry code: it stopped (a path no kernel takes), and its\n    /// accesses (the kind, the bits, the address, a write's value).\n    pub probe_bad: bool,\n    pub probe_n: u8,\n    pub probe_acc: [(u8, u32, u64, u128); 4],\n"
+        "    /// The JIT core: the code generator, whether the step's prologue left\n    /// the step to the instruction, and a fault to return.\n    pub jit: machine_jit::Engine,\n    pub jit_go: bool,\n    pub jit_err: Option<Fault>,\n    /// The instruction of the last step compiled code made and retired\n    /// itself (a pointer into its run), 0 when none since: `last` is set\n    /// from it when the code returns.\n    pub jit_last: u64,\n    /// The board's direct memory pointers (`Bus::jit_mem_ptrs`), as of\n    /// entering compiled code.\n    pub jit_ptrs: [usize; 8],\n    /// A fn compiled code called raised a fault, delivered: the run ends.\n    pub jit_pending: bool,\n    /// A compiled run's entry guard failed (the speculated registers\n    /// differ from what it was compiled for).\n    pub jit_guard_failed: bool,\n    /// The steps compiled code may make before it returns (a run whose\n    /// end leads to its start goes round while they last).\n    pub jit_left: u64,\n    /// A fault an outlined fn raised, for `jit_deliver_c` to deliver.\n    pub jit_fault: Option<Fault>,\n    /// `sync: quantum(...)`: when the devices are next caught up.\n    pub jit_sync_at: u64,\n    /// `repeat: bulk(n)`: the time as an element ended, a period of elements\n    /// before a kernel runs (its low half); the time the kernel's elements\n    /// took.\n    pub jit_bulk_mark: u64,\n    pub jit_bulk_dt: u64,\n    /// A kernel's dry code: it stopped (a path no kernel takes), and its\n    /// accesses (the kind, the bits, the address, a write's value).\n    pub probe_bad: bool,\n    pub probe_n: u8,\n    pub probe_acc: [(u8, u32, u64, u128); 4],\n"
     }
 
     pub(crate) fn jit_init(&self) -> &'static str {
@@ -188,8 +188,8 @@ impl Gen<'_> {
                 let steps = &t.jit_steps;
                 let mut lowered = vec![false; steps.len()];
                 let _ = &calls;
-                let fetch: Vec<Option<u128>> = steps.iter().map(|j| self.bus.jit_fetch_time(j.page, j.phys, j.step.len as u32)).collect();
-                let units: Vec<Option<(u64, u64, u128)>> = steps.iter().map(|j| self.bus.jit_fetch_units(j.page, j.phys, j.step.len as u32)).collect();
+                let fetch: Vec<Option<u64>> = steps.iter().map(|j| self.bus.jit_fetch_time(j.page, j.phys, j.step.len as u32)).collect();
+                let units: Vec<Option<(u64, u64, u64)>> = steps.iter().map(|j| self.bus.jit_fetch_units(j.page, j.phys, j.step.len as u32)).collect();
                 // The speculated registers' values now (the run is compiled
                 // for them), and the run's key.
                 let spec = self.jit_spec_values();
@@ -201,11 +201,11 @@ impl Gen<'_> {
                 // the devices' deadline as the cycles left before it.
                 let bus = std::mem::offset_of!(Self, bus);
                 self.jit.clock = B::jit_board()
-                    .filter(|b| b.clock != 0 && b.clock < 1u128 << 64 && std::env::var_os("MACHINE_JIT_FINE").is_none())
+                    .filter(|b| b.clock != 0 && std::env::var_os("MACHINE_JIT_FINE").is_none())
                     .map(|b| machine_jit::Clock {{
                         now: bus + b.now,
                         scale: b.clock,
-                        deadline: if {quantum}u128 != 0 {{ Some(std::mem::offset_of!(Self, jit_sync_at)) }} else {{ b.due.map(|d| bus + d) }},
+                        deadline: if {quantum}u64 != 0 {{ Some(std::mem::offset_of!(Self, jit_sync_at)) }} else {{ b.due.map(|d| bus + d) }},
                     }});
                 self.jit.tier = t.tier;
                 let log_steps = std::env::var_os("MACHINE_JIT_STEPS").is_some();
@@ -265,7 +265,7 @@ impl Gen<'_> {
         // outside compiled code catch the devices up as the board does, not
         // as `jit_sync_quantum` does, and may have woken one (a sound card
         // started) since the catch-up was set.
-        if {quantum}u128 != 0 {{
+        if {quantum}u64 != 0 {{
             self.jit_sync_at = self.jit_sync_at.min(self.bus.jit_urgent_due());
         }}
         // SAFETY: `c` is this machine's compiled code for its current run,
@@ -295,7 +295,7 @@ impl Gen<'_> {
         }}
         // (As compiled code does at a run's end: a device made due, its
         // deadline to be worked out again, is caught up too.)
-        if {quantum}u128 != 0
+        if {quantum}u64 != 0
             && (self.jit_bus_time(|b| Some(b.now)) >= self.jit_sync_at
                 || B::jit_board().is_some_and(|b| b.due.is_some()) && self.jit_bus_time(|b| b.due) == 0)
         {{
@@ -748,7 +748,7 @@ impl Gen<'_> {
     /// A time `t` (fine units) in the processor's cycles, when the run
     /// keeps its clock in them (`machine_jit::Clock`) and `t` is whole
     /// cycles.
-    fn jit_cyc(e: &machine_jit::Em, b: &JitBoard, t: u128) -> Option<u128> {{
+    fn jit_cyc(e: &machine_jit::Em, b: &JitBoard, t: u64) -> Option<u64> {{
         (e.clocked() && b.clock != 0 && t % b.clock == 0).then(|| t / b.clock)
     }}
     fn jm_access(e: &mut machine_jit::Em, a: machine_jit::V, n: u32, v: Option<machine_jit::V>, mems: &'static [JitMem], b: JitBoard, shim: usize, pure: bool) -> machine_jit::V {{
@@ -858,31 +858,31 @@ impl Gen<'_> {
             // two.)
             // (In cycles when the run counts them: `jit_cyc`.)
             let (two, n_of) = if m.unit == 1 {{
-                (None, n as u128)
+                (None, n as u64)
             }} else {{
                 let sh = m.unit.trailing_zeros() as u128;
                 let u1 = e.op(machine_jit::Op::Shr, last, machine_jit::V::K(sh), machine_jit::N::U64);
                 let u0 = e.op(machine_jit::Op::Shr, a, machine_jit::V::K(sh), machine_jit::N::U64);
                 let d = e.op(machine_jit::Op::Sub, u1, u0, machine_jit::N::U64);
-                let lo = (n as u64).div_ceil(m.unit) as u128;
-                let fewer = e.op(machine_jit::Op::Eq, d, machine_jit::V::K(lo - 1), machine_jit::N::U64);
+                let lo = (n as u64).div_ceil(m.unit);
+                let fewer = e.op(machine_jit::Op::Eq, d, machine_jit::V::K((lo - 1) as u128), machine_jit::N::U64);
                 (Some(fewer), lo)
             }};
             match (two, Self::jit_cyc(e, &b, n_of * cost), Self::jit_cyc(e, &b, (n_of + 1) * cost)) {{
-                (None, Some(c), _) => e.tick(machine_jit::V::K(c)),
+                (None, Some(c), _) => e.tick(machine_jit::V::K((c) as u128)),
                 (Some(fewer), Some(c0), Some(c1)) => {{
-                    let t = e.select(fewer, machine_jit::V::K(c0), machine_jit::V::K(c1), machine_jit::N::U64);
+                    let t = e.select(fewer, machine_jit::V::K((c0) as u128), machine_jit::V::K((c1) as u128), machine_jit::N::U64);
                     e.tick(t);
                 }}
                 _ => {{
                     let t = match two {{
-                        None => machine_jit::V::K(n_of * cost),
-                        Some(fewer) => e.select(fewer, machine_jit::V::K(n_of * cost), machine_jit::V::K((n_of + 1) * cost), machine_jit::N::U128),
+                        None => machine_jit::V::K((n_of * cost) as u128),
+                        Some(fewer) => e.select(fewer, machine_jit::V::K((n_of * cost) as u128), machine_jit::V::K(((n_of + 1) * cost) as u128), machine_jit::N::U64),
                     }};
                     let bus = std::mem::offset_of!(Self, bus);
-                    let now = e.read(&machine_jit::Place::Mem {{ off: bus + b.now, n: machine_jit::N::U128, bump: 0 }});
-                    let now = e.op(machine_jit::Op::Add, now, t, machine_jit::N::U128);
-                    e.store(bus + b.now, machine_jit::N::U128, now);
+                    let now = e.read(&machine_jit::Place::Mem {{ off: bus + b.now, n: machine_jit::N::U64, bump: 0 }});
+                    let now = e.op(machine_jit::Op::Add, now, t, machine_jit::N::U64);
+                    e.store(bus + b.now, machine_jit::N::U64, now);
                 }}
             }}
             r
@@ -928,7 +928,7 @@ impl Gen<'_> {
     #[allow(dead_code)]
     fn jit_due_cap(&self, max: u64, now_lo: u64, per: u64) -> u64 {{
         let Some(b) = B::jit_board() else {{ return max }};
-        let dl = if {quantum}u128 != 0 {{
+        let dl = if {quantum}u64 != 0 {{
             self.jit_sync_at
         }} else if b.due.is_some() {{
             self.jit_bus_time(|b| b.due)
@@ -936,7 +936,7 @@ impl Gen<'_> {
             return max;
         }};
         let now = self.jit_bus_time(|b| Some(b.now));
-        let p = now_lo.wrapping_sub(self.jit_bulk_mark) as u128;
+        let p = now_lo.wrapping_sub(self.jit_bulk_mark);
         if p == 0 {{
             return max;
         }}
@@ -944,7 +944,7 @@ impl Gen<'_> {
             return 0;
         }}
         let periods = (dl - now - 1) / p;
-        let els = periods.saturating_mul(per as u128);
+        let els = periods.saturating_mul(per);
         max.min(u64::try_from(els).unwrap_or(u64::MAX))
     }}
     fn jit_sync_quantum(&mut self) {{
@@ -953,15 +953,15 @@ impl Gen<'_> {
         let due = self.jit_bus_time(|b| b.due);
         // The others wait for the quantum; a device that raises signals
         // or masters a bus keeps its deadline.
-        self.jit_sync_at = due.max(now.saturating_add({quantum}u128)).min(self.bus.jit_urgent_due());
+        self.jit_sync_at = due.max(now.saturating_add({quantum}u64)).min(self.bus.jit_urgent_due());
     }}
     /// A time the board keeps (`JitBoard`'s offsets): `now`, or `due`
     /// (0 when the board has none: always due).
-    fn jit_bus_time(&self, f: impl Fn(&JitBoard) -> Option<usize>) -> u128 {{
+    fn jit_bus_time(&self, f: impl Fn(&JitBoard) -> Option<usize>) -> u64 {{
         let Some(off) = B::jit_board().and_then(|b| f(&b)) else {{ return 0 }};
-        // SAFETY: `off` is a `u128` field's offset within the bus (the
+        // SAFETY: `off` is a `u64` field's offset within the bus (the
         // board's own `jit_board`).
-        unsafe {{ ((&self.bus as *const B as *const u8).add(off) as *const u128).read_unaligned() }}
+        unsafe {{ ((&self.bus as *const B as *const u8).add(off) as *const u64).read_unaligned() }}
     }}
     /// An interrupt taken at the boundary, in place of the step.
     extern "C" fn jit_interrupt_c(m: *mut Self) -> u64 {{
@@ -986,7 +986,7 @@ impl Gen<'_> {
     /// `follows`: the step is reached only from a lowered step before it,
     /// which retired with the processor running, not shut down, and the
     /// epoch as it was unless its writes bumped it.
-    fn jit_emit_step(e: &mut machine_jit::Em, j: &JitStep, k: usize, checked: bool, follows: bool, fetch: Option<u128>, units: Option<(u64, u64, u128)>, spec: &[u128], key: &TKey) -> bool {{
+    fn jit_emit_step(e: &mut machine_jit::Em, j: &JitStep, k: usize, checked: bool, follows: bool, fetch: Option<u64>, units: Option<(u64, u64, u64)>, spec: &[u128], key: &TKey) -> bool {{
         let s = &j.step;
         if k == 0 {{
             Self::jit_declare_bits(e);
@@ -1052,7 +1052,7 @@ impl Gen<'_> {
             // Between instructions no code time is owed (each retires it).
             if let Some(b) = B::jit_board() {{
                 if !b.serial {{
-                    e.assume(std::mem::offset_of!(Self, bus) + b.code_time, machine_jit::N::U128, 0);
+                    e.assume(std::mem::offset_of!(Self, bus) + b.code_time, machine_jit::N::U64, 0);
                 }}
             }}
         }};
@@ -1149,7 +1149,7 @@ impl Gen<'_> {
         // in the buffer; the code time is what execution overlaps).
         // `timing: approximate`: the fetch as if serial, whatever the bus
         // does, charged with the cycles in one add.
-        let approx_fetch: Option<u128> = if {timing_approx} {{ units.map(|(u0, u1, cost)| (u1 - u0 + 1) as u128 * cost).or(fetch) }} else {{ None }};
+        let approx_fetch: Option<u64> = if {timing_approx} {{ units.map(|(u0, u1, cost)| (u1 - u0 + 1) * cost).or(fetch) }} else {{ None }};
         // The fetch's charge in cycles, overlapped (`jit_cyc`): what the
         // retire's execution overlaps.
         let mut ct_cyc: Option<machine_jit::V> = None;
@@ -1161,13 +1161,13 @@ impl Gen<'_> {
             (Some(b), Some(f), _) if b.serial => {{
                 let bus = std::mem::offset_of!(Self, bus);
                 if let Some(c) = Self::jit_cyc(e, &b, f) {{
-                    e.tick(machine_jit::V::K(c));
+                    e.tick(machine_jit::V::K((c) as u128));
                 }} else {{
-                    let now = e.read(&machine_jit::Place::Mem {{ off: bus + b.now, n: machine_jit::N::U128, bump: 0 }});
-                    let now = e.op(machine_jit::Op::Add, now, machine_jit::V::K(f), machine_jit::N::U128);
-                    e.store(bus + b.now, machine_jit::N::U128, now);
+                    let now = e.read(&machine_jit::Place::Mem {{ off: bus + b.now, n: machine_jit::N::U64, bump: 0 }});
+                    let now = e.op(machine_jit::Op::Add, now, machine_jit::V::K((f) as u128), machine_jit::N::U64);
+                    e.store(bus + b.now, machine_jit::N::U64, now);
                 }}
-                e.store(bus + b.code_time, machine_jit::N::U128, machine_jit::V::K(f));
+                e.store(bus + b.code_time, machine_jit::N::U64, machine_jit::V::K((f) as u128));
                 false
             }}
             (Some(b), _, Some((u0, u1, cost))) if !b.serial => {{
@@ -1175,27 +1175,27 @@ impl Gen<'_> {
                 let dc = e.read(&machine_jit::Place::Mem {{ off: bus + b.direct_code, n: machine_jit::N::U64, bump: 0 }});
                 let same = e.op(machine_jit::Op::Eq, dc, machine_jit::V::K(u0 as u128), machine_jit::N::U64);
                 // The units not in the buffer, each `cost`: a choice of two.
-                let n = (u1 - u0 + 1) as u128;
-                let t = e.select(same, machine_jit::V::K((n - 1) * cost), machine_jit::V::K(n * cost), machine_jit::N::U128);
+                let n = u1 - u0 + 1;
+                let t = e.select(same, machine_jit::V::K(((n - 1) * cost) as u128), machine_jit::V::K((n * cost) as u128), machine_jit::N::U64);
                 let tc = match (Self::jit_cyc(e, &b, (n - 1) * cost), Self::jit_cyc(e, &b, n * cost)) {{
-                    (Some(c0), Some(c1)) => Some(e.select(same, machine_jit::V::K(c0), machine_jit::V::K(c1), machine_jit::N::U64)),
+                    (Some(c0), Some(c1)) => Some(e.select(same, machine_jit::V::K((c0) as u128), machine_jit::V::K((c1) as u128), machine_jit::N::U64)),
                     _ => None,
                 }};
                 if let Some(tc) = tc {{
                     e.tick(tc);
                 }} else {{
-                    let now = e.read(&machine_jit::Place::Mem {{ off: bus + b.now, n: machine_jit::N::U128, bump: 0 }});
-                    let now = e.op(machine_jit::Op::Add, now, t, machine_jit::N::U128);
-                    e.store(bus + b.now, machine_jit::N::U128, now);
+                    let now = e.read(&machine_jit::Place::Mem {{ off: bus + b.now, n: machine_jit::N::U64, bump: 0 }});
+                    let now = e.op(machine_jit::Op::Add, now, t, machine_jit::N::U64);
+                    e.store(bus + b.now, machine_jit::N::U64, now);
                 }}
-                let ct = e.read(&machine_jit::Place::Mem {{ off: bus + b.code_time, n: machine_jit::N::U128, bump: 0 }});
+                let ct = e.read(&machine_jit::Place::Mem {{ off: bus + b.code_time, n: machine_jit::N::U64, bump: 0 }});
                 // (The step's code time starts at none: then its cycles are
                 // the fetch's.)
                 if ct == machine_jit::V::K(0) {{
                     ct_cyc = tc;
                 }}
-                let ct = e.op(machine_jit::Op::Add, ct, t, machine_jit::N::U128);
-                e.store(bus + b.code_time, machine_jit::N::U128, ct);
+                let ct = e.op(machine_jit::Op::Add, ct, t, machine_jit::N::U64);
+                e.store(bus + b.code_time, machine_jit::N::U64, ct);
                 e.store(bus + b.direct_code, machine_jit::N::U64, machine_jit::V::K(u1 as u128));
                 false
             }}
@@ -1257,14 +1257,14 @@ impl Gen<'_> {
         // due or an edge waits, the run's code, and whether the run goes on.
         let bus = std::mem::offset_of!(Self, bus);
         let cyc = e.read(&machine_jit::Place::Mem {{ off: std::mem::offset_of!(Self, cycles), n: machine_jit::N::U32, bump: 0 }});
-        let now_p = machine_jit::Place::Mem {{ off: bus + b.now, n: machine_jit::N::U128, bump: 0 }};
+        let now_p = machine_jit::Place::Mem {{ off: bus + b.now, n: machine_jit::N::U64, bump: 0 }};
         // In cycles, when the run counts them (`jit_cyc`) and the fetch is
         // whole cycles: no time in the machine (it holds it when it must).
         let cyc64 = e.cast(cyc, machine_jit::N::U32, machine_jit::N::U64);
         let ticks = if let Some(f) = approx_fetch {{
-            Self::jit_cyc(e, &b, f).map(|fc| e.op(machine_jit::Op::Add, cyc64, machine_jit::V::K(fc), machine_jit::N::U64))
+            Self::jit_cyc(e, &b, f).map(|fc| e.op(machine_jit::Op::Add, cyc64, machine_jit::V::K((fc) as u128), machine_jit::N::U64))
         }} else if b.serial {{
-            Self::jit_cyc(e, &b, if quiet {{ fetch.unwrap_or(0) }} else {{ 0 }}).map(|fc| e.op(machine_jit::Op::Add, cyc64, machine_jit::V::K(fc), machine_jit::N::U64))
+            Self::jit_cyc(e, &b, if quiet {{ fetch.unwrap_or(0) }} else {{ 0 }}).map(|fc| e.op(machine_jit::Op::Add, cyc64, machine_jit::V::K((fc) as u128), machine_jit::N::U64))
         }} else {{
             ct_cyc.map(|cc| {{
                 let over = e.op(machine_jit::Op::Gt, cyc64, cc, machine_jit::N::U64);
@@ -1279,28 +1279,28 @@ impl Gen<'_> {
             e.tick(t);
             None
         }} else {{
-        let cyc = e.cast(cyc, machine_jit::N::U32, machine_jit::N::U128);
-        let x = e.op(machine_jit::Op::Mul, cyc, machine_jit::V::K(b.clock), machine_jit::N::U128);
+        let cyc = e.cast(cyc, machine_jit::N::U32, machine_jit::N::U64);
+        let x = e.op(machine_jit::Op::Mul, cyc, machine_jit::V::K((b.clock) as u128), machine_jit::N::U64);
         let now = e.read(&now_p);
         let now = if let Some(f) = approx_fetch {{
-            let t = e.op(machine_jit::Op::Add, x, machine_jit::V::K(f), machine_jit::N::U128);
+            let t = e.op(machine_jit::Op::Add, x, machine_jit::V::K((f) as u128), machine_jit::N::U64);
             e.store(bus + b.direct_code, machine_jit::N::U64, machine_jit::V::K(u64::MAX as u128));
-            e.op(machine_jit::Op::Add, now, t, machine_jit::N::U128)
+            e.op(machine_jit::Op::Add, now, t, machine_jit::N::U64)
         }} else if b.serial {{
-            let t = if quiet {{ e.op(machine_jit::Op::Add, x, machine_jit::V::K(fetch.unwrap_or(0)), machine_jit::N::U128) }} else {{ x }};
+            let t = if quiet {{ e.op(machine_jit::Op::Add, x, machine_jit::V::K((fetch.unwrap_or(0)) as u128), machine_jit::N::U64) }} else {{ x }};
             e.store(bus + b.direct_code, machine_jit::N::U64, machine_jit::V::K(u64::MAX as u128));
-            e.op(machine_jit::Op::Add, now, t, machine_jit::N::U128)
+            e.op(machine_jit::Op::Add, now, t, machine_jit::N::U64)
         }} else {{
-            let ct = e.read(&machine_jit::Place::Mem {{ off: bus + b.code_time, n: machine_jit::N::U128, bump: 0 }});
-            let over = e.op(machine_jit::Op::Gt, x, ct, machine_jit::N::U128);
-            let d = e.op(machine_jit::Op::Sub, x, ct, machine_jit::N::U128);
-            let add = e.select(over, d, machine_jit::V::K(0), machine_jit::N::U128);
-            e.op(machine_jit::Op::Add, now, add, machine_jit::N::U128)
+            let ct = e.read(&machine_jit::Place::Mem {{ off: bus + b.code_time, n: machine_jit::N::U64, bump: 0 }});
+            let over = e.op(machine_jit::Op::Gt, x, ct, machine_jit::N::U64);
+            let d = e.op(machine_jit::Op::Sub, x, ct, machine_jit::N::U64);
+            let add = e.select(over, d, machine_jit::V::K(0), machine_jit::N::U64);
+            e.op(machine_jit::Op::Add, now, add, machine_jit::N::U64)
         }};
-        e.store(bus + b.now, machine_jit::N::U128, now);
+        e.store(bus + b.now, machine_jit::N::U64, now);
         Some(now)
         }};
-        e.store(bus + b.code_time, machine_jit::N::U128, machine_jit::V::K(0));
+        e.store(bus + b.code_time, machine_jit::N::U64, machine_jit::V::K(0));
         e.store(std::mem::offset_of!(Self, decoded), machine_jit::N::Bool, machine_jit::V::K(1));
         // An edge can wait only after a bus access (the last `after_step`
         // delivered the ones before).
@@ -1309,15 +1309,15 @@ impl Gen<'_> {
         // (Made only where it is checked: it may read the time.)
         let need = |e: &mut machine_jit::Em| match (b.due, b.idle) {{
             // (Counted in cycles: the clock's deadline is `due`.)
-            (Some(_), _) if now.is_none() && {quantum}u128 == 0 => {{
+            (Some(_), _) if now.is_none() && {quantum}u64 == 0 => {{
                 let late = e.late();
                 let p = pending(e);
                 e.op(machine_jit::Op::Or, late, p, machine_jit::N::Bool)
             }}
             (Some(due), _) => {{
                 let now = match now {{ Some(n) => n, None => e.read(&now_p) }};
-                let d = e.load(bus + due, machine_jit::N::U128);
-                let late = e.op(machine_jit::Op::Ge, now, d, machine_jit::N::U128);
+                let d = e.load(bus + due, machine_jit::N::U64);
+                let late = e.op(machine_jit::Op::Ge, now, d, machine_jit::N::U64);
                 let p = pending(e);
                 e.op(machine_jit::Op::Or, late, p, machine_jit::N::Bool)
             }}
@@ -1361,7 +1361,7 @@ impl Gen<'_> {
                 let is_mark = e.op(machine_jit::Op::Eq, t, machine_jit::V::K(2), machine_jit::N::U32);
                 e.cold(is_mark, |e| {{
                     let now = e.read(&now_p);
-                    let now_lo = e.cast(now, machine_jit::N::U128, machine_jit::N::U64);
+                    let now_lo = e.cast(now, machine_jit::N::U64, machine_jit::N::U64);
                     e.store(std::mem::offset_of!(Self, jit_bulk_mark), machine_jit::N::U64, now_lo);
                 }});
                 let pc = e.read(&machine_jit::Place::Mem {{ off: std::mem::offset_of!(Self, r.{pc0n}), n: {pc_n}, bump: 0 }});
@@ -1370,14 +1370,14 @@ impl Gen<'_> {
                 let go = e.op(machine_jit::Op::And, at, again, machine_jit::N::Bool);
                 e.cold(go, |e| {{
                     let now = e.read(&now_p);
-                    let now_lo = e.cast(now, machine_jit::N::U128, machine_jit::N::U64);
+                    let now_lo = e.cast(now, machine_jit::N::U64, machine_jit::N::U64);
                     let left = e.op(machine_jit::Op::Sub, machine_jit::V::K({repeat_bulk} as u128), t, machine_jit::N::U32);
                     let left = e.cast(left, machine_jit::N::U32, machine_jit::N::U64);
                     let r = e.call(kern, &[(left, machine_jit::N::U64), (now_lo, machine_jit::N::U64), (machine_jit::V::K(per as u128), machine_jit::N::U64)], machine_jit::N::U64, false);
-                    let dt = e.load(std::mem::offset_of!(Self, jit_bulk_dt), machine_jit::N::U128);
+                    let dt = e.load(std::mem::offset_of!(Self, jit_bulk_dt), machine_jit::N::U64);
                     let n0 = e.read(&now_p);
-                    let n1 = e.op(machine_jit::Op::Add, n0, dt, machine_jit::N::U128);
-                    e.store(bus + b.now, machine_jit::N::U128, n1);
+                    let n1 = e.op(machine_jit::Op::Add, n0, dt, machine_jit::N::U64);
+                    e.store(bus + b.now, machine_jit::N::U64, n1);
                     let r = e.cast(r, machine_jit::N::U64, machine_jit::N::U32);
                     let tt = e.get(times);
                     let tt = e.op(machine_jit::Op::Add, tt, r, machine_jit::N::U32);
@@ -1402,14 +1402,14 @@ impl Gen<'_> {
             let more = if {repeat_due} {{
                 let late = if e.clocked() {{
                     e.late()
-                }} else if {quantum}u128 != 0 {{
+                }} else if {quantum}u64 != 0 {{
                     let now = e.read(&now_p);
-                    let at = e.read(&machine_jit::Place::Mem {{ off: std::mem::offset_of!(Self, jit_sync_at), n: machine_jit::N::U128, bump: 0 }});
-                    e.op(machine_jit::Op::Ge, now, at, machine_jit::N::U128)
+                    let at = e.read(&machine_jit::Place::Mem {{ off: std::mem::offset_of!(Self, jit_sync_at), n: machine_jit::N::U64, bump: 0 }});
+                    e.op(machine_jit::Op::Ge, now, at, machine_jit::N::U64)
                 }} else if let Some(due) = b.due {{
                     let now = e.read(&now_p);
-                    let d = e.load(bus + due, machine_jit::N::U128);
-                    e.op(machine_jit::Op::Ge, now, d, machine_jit::N::U128)
+                    let d = e.load(bus + due, machine_jit::N::U64);
+                    e.op(machine_jit::Op::Ge, now, d, machine_jit::N::U64)
                 }} else {{
                     machine_jit::V::K(0)
                 }};
@@ -1424,7 +1424,7 @@ impl Gen<'_> {
             let c = e.op(machine_jit::Op::And, c, more, machine_jit::N::Bool);
             e.repeat_tail(head, c);
         }}
-        if !{sync_run} && {quantum}u128 == 0 && (!{sync_block} || j.last) {{
+        if !{sync_run} && {quantum}u64 == 0 && (!{sync_block} || j.last) {{
             // (`sync: block`: at the run's last step only, where it goes
             // round or returns.)
             let need = need(e);
@@ -1436,13 +1436,13 @@ impl Gen<'_> {
         // `sync: quantum(...)`: the devices at the run's last step (where it
         // goes round or returns), once the quantum since the last catch-up
         // has passed or one is due.
-        if {quantum}u128 != 0 && j.last {{
+        if {quantum}u64 != 0 && j.last {{
             // (Counted in cycles: the clock's deadline is the catch-up.)
             let late = match now {{
                 None => e.late(),
                 Some(now) => {{
-                    let at = e.read(&machine_jit::Place::Mem {{ off: std::mem::offset_of!(Self, jit_sync_at), n: machine_jit::N::U128, bump: 0 }});
-                    e.op(machine_jit::Op::Ge, now, at, machine_jit::N::U128)
+                    let at = e.read(&machine_jit::Place::Mem {{ off: std::mem::offset_of!(Self, jit_sync_at), n: machine_jit::N::U64, bump: 0 }});
+                    e.op(machine_jit::Op::Ge, now, at, machine_jit::N::U64)
                 }}
             }};
             // An edge waiting is delivered at once, and a device the step
@@ -1452,8 +1452,8 @@ impl Gen<'_> {
             let late = e.op(machine_jit::Op::Or, late, p, machine_jit::N::Bool);
             let late = match b.due {{
                 Some(due) => {{
-                    let d = e.load(bus + due, machine_jit::N::U128);
-                    let z = e.op(machine_jit::Op::Eq, d, machine_jit::V::K(0), machine_jit::N::U128);
+                    let d = e.load(bus + due, machine_jit::N::U64);
+                    let z = e.op(machine_jit::Op::Eq, d, machine_jit::V::K(0), machine_jit::N::U64);
                     e.op(machine_jit::Op::Or, late, z, machine_jit::N::Bool)
                 }}
                 None => late,
@@ -1557,7 +1557,7 @@ impl Gen<'_> {
         // (`repeat: bulk`: no further than the devices' deadline.)
         let cap = if self.repeat_due { "m.jit_due_cap(max, now, per)" } else { "max" };
         for n in &kernel_names {
-            let _ = write!(self.out, "    #[allow(clippy::all)]\n    extern \"C\" fn jit_bulk_{n}_c(m: *mut Self, max: u64, now: u64, per: u64) -> u64 {{\n        // SAFETY: called by compiled code with its machine.\n        let m = unsafe {{ &mut *m }};\n        let made = m.bulk_{n}({cap}, per);\n        m.jit_bulk_dt = (made / per.max(1)) as u128 * now.wrapping_sub(m.jit_bulk_mark) as u128;\n        made\n    }}\n");
+            let _ = write!(self.out, "    #[allow(clippy::all)]\n    extern \"C\" fn jit_bulk_{n}_c(m: *mut Self, max: u64, now: u64, per: u64) -> u64 {{\n        // SAFETY: called by compiled code with its machine.\n        let m = unsafe {{ &mut *m }};\n        let made = m.bulk_{n}({cap}, per);\n        m.jit_bulk_dt = (made / per.max(1)) * now.wrapping_sub(m.jit_bulk_mark);\n        made\n    }}\n");
         }
         // The split charge of a data access (`split =>`), lowered.
         let split = match &self.isa.split_cycles {

@@ -1880,12 +1880,10 @@ system PcAt386 {
   code returns. A run counts the time in the processor's clock periods (a
   64-bit count in a host register: `machine_jit::Clock`) while every
   charge is whole periods, as fetches and direct accesses at the
-  processor's clock are; the board's 128-bit time holds it only where it
-  must (before a call, on the way out, where the code reads it), scaled
-  then. The deadline is turned into the periods left before it (a
-  division from below: the check comes no later than the deadline, at
-  most a period before, and the devices check the exact time), worked out
-  again after each call. Exact: the time the board holds is the same.
+  processor's clock are; the board's time holds it only where it
+  must (before a call, on the way out, where the code reads it). The
+  deadline is turned into the periods left before it, worked out again
+  after each call. Exact: the time the board holds is the same.
   `MACHINE_JIT_FINE` at run time keeps the time in the board's units.
   Board fields that calls change (the time) are never remembered by the
   emitter. Facts a lowered step guarantees are not checked again by the
@@ -2046,12 +2044,22 @@ drives), and `system::System`:
   model's space handler; its bus calls decode the address and run the
   answering device's handler, charging the bus clock period times (base
   cycles + `wait`).
-- Time is an integer count of the base unit above, kept exact: a
-  14.31818 MHz crystal and `osc / 12` share a unit. It is 128 bits
-  (`system::clock::Time`). Clocks that share no simple ratio need a very
-  fine unit (the VGA's 25.175 and 28.322 MHz dot clocks beside the bus's
-  crystals give about 1/2.5e20 s), and 64 bits of that runs out within
-  a tenth of a second.
+- Time is an integer count, kept exact, in 64 bits
+  (`system::clock::Time`). Its unit is not the base unit above (the
+  finest all the system's clocks share: with the VGA's 25.175 and
+  28.322 MHz dot clocks beside the bus's crystals that is about
+  1/1.3e23 s, and 64 bits of it runs out in 141 microseconds) but the
+  longest unit of which every clock that *moves* time is a whole
+  number: the processor's clock and the buses', since time moves by a
+  step's cycles and a transaction's. On the 386 AT that is one 25 MHz
+  cycle (`system::BASE_NUM / BASE_DEN` seconds), and 64 bits of it last
+  23,000 years. A clock that only ticks a device has a period of
+  `p / q` units (`clock::R<n>`), whole or not (the 25.175 MHz dot clock:
+  1000/1007): the device is caught up by `(d * q + rem) / p` ticks for
+  `d` units passed, the remainder kept for the next time, and is next
+  due after `ceil((r * p - rem) / q)` units for `r` ticks more. Nothing
+  is rounded: each tick falls at the same cycle of the processor as it
+  does counted in the base unit.
 - A device catches up lazily: before a transaction reaches it and after
   every instruction, its `on tick` runs with the cycles of its clock that
   elapsed since the last call (in one call, which is what lets a model

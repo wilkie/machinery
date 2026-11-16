@@ -179,6 +179,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-15 | JIT | a run compiled after `HOT + HOT_LEN / (its instructions)` entries: a long run pays for its compile sooner than a short one | the corpus, `lazy` (Jetpack, Lemmings, One Must Fall; 0.681, 0.463, 0.878 as it is): 7,000 + 45,000/n: 0.710, 0.472, 0.883; 4,000 + 60,000/n: 0.743, 0.471, 0.894; 9,000 + 30,000/n: 0.698, 0.465, 0.890; 5,000 + 30,000/n: 0.735, 0.480, 0.901 | not kept | experiments/2026-11-15-threshold-by-length.patch |
 | 2026-11-15 | JIT | Cranelift's single-pass register allocator (`MACHINE_JIT_REGALLOC=single_pass`, there already) | One Must Fall to 400 M: Cranelift's part of compiling 945 ms to 537, the code 3.99 MB to 7.05, the run 100.13 G host instructions to 109.53 G | not adopted | (a switch: no change) |
 | 2026-11-15 | JIT | a join whose branches left the machine's fields as they found them is made without looking (`enter_pads`: nothing stored, nothing passed) | the same code; building 826 ms to 791 over 230 compiles; One Must Fall to 400 M: 97.59 G host instructions to 97.03 G. The corpus within 0.5% (`lazy` 0.671, 0.457, 0.851; `jit` 0.798, 0.642, 1.255) | kept | e5fb0c9 |
+| 2026-11-16 | time | time in 64 bits: its unit the longest of which the clocks that move it (the processor's, the buses') are whole numbers, not the finest all clocks share; a device's own clock a ratio of it, caught up with a remainder kept | exact (the same pictures, memory and time, the time divided by the unit). The corpus, G host instructions an emulated second (Jetpack, Lemmings, One Must Fall): `lazy` 0.671, 0.457, 0.851 to 0.624, 0.418, 0.791; `jit` 0.798, 0.642, 1.255 to 0.734, 0.576, 1.138. Against DOSBox's dynamic core on the old windows: 1.6, 2.7 and 2.4 times its host instructions | kept | COMMIT |
 
 ## Entries
 
@@ -1674,6 +1675,62 @@ bus cycles, the devices caught up to it) and the hops between runs.
 - Exactness: the same code.
 - Outcome: kept (e5fb0c9). `research/wasm-jit/README.md` goes in with
   it: what a JIT core for WebAssembly can be.
+
+### 2026-11-16: time in 64 bits
+
+- Why: the time was a 128-bit count of the finest unit all the system's
+  clocks share (on the 386 AT 1/1.3e23 s: the crystal, the processor's
+  25 MHz, two dot clocks, the RTC's 32.768 kHz...), of which 64 bits
+  last 141 microseconds. Every device's catch-up divided and
+  multiplied in 128 bits, the devices' deadline was compared in 128,
+  the interpreter and the replay loop added in 128 a step, compiled
+  code multiplied into 128 on every way out. And WebAssembly has no
+  128-bit integers.
+- Idea: nothing moves time but the processor's clock and the buses'
+  (a step's cycles, a transaction's); devices are caught up to it. So
+  the time is always a whole number of the longest unit of which those
+  clocks are whole numbers (here one 25 MHz cycle: 64 bits of it last
+  23,000 years). A clock that only ticks a device is a ratio `p / q`
+  of that unit (the 25.175 MHz dot clock 1000/1007, the timer's
+  15000000/715909, the RTC's 390625/512), and its ticks in `d` units
+  are `(d * q + rem) / p` with the remainder kept: the same ticks at
+  the same cycles, nothing rounded.
+- Change: `system::time_unit` (the unit, and each clock's period as a
+  ratio; an error if a ratio passes 32 bits); `clock::Time = u64`,
+  `clock::C<n>` for a whole period and `clock::R<n>` for any;
+  `ticks_in` and `ticks_due` in place of `div_time`; a remainder
+  beside each tick mark (`Marks::rem_*`); `port.clocks(n)` by the
+  ratio; the JIT's `Clock` and the board's interface to it in 64 bits
+  (no multiply into 128 on a way out, no division for the ticks left
+  when the unit is the processor's cycle). `BASE_NUM / BASE_DEN` is the
+  new unit. Two board tests asked for the timer's period as a number of
+  units; they take the ratio.
+  And the corpus's tool: the states kept from a run before were taken
+  for this build's when their fingerprints were the manifest's, so a
+  changed generator "recorded" the old ones and then could not load
+  them. They now carry a stamp of the deriving profile's crate, the
+  harness, the run and the media, and are derived again when it
+  differs.
+- Measured. `reference`, Lemmings to 100 M instructions: the same
+  frame and memory, the time 261,857,286 where it was that times the
+  unit. `lazy`, to 300 M and 400 M: Lemmings 42.42 G host instructions
+  to 38.96 G, One Must Fall 97.02 G to 90.26 G, the same frame, memory
+  and time.
+  The corpus (G an emulated second; Jetpack, Lemmings, One Must Fall):
+  `lazy` 0.671, 0.457, 0.851 to 0.624, 0.418, 0.791 (7 to 9%); `jit`
+  0.798, 0.642, 1.255 to 0.734, 0.576, 1.138 (8 to 10%); `reference`,
+  measured for the first time, 2.796, 1.775, 3.688.
+  The old windows (AMI's BIOS, each game's menu or attract mode,
+  undrawn), `lazy`: Lemmings 0.301 G, Jetpack 0.592, One Must Fall
+  0.496, where they were 0.348, 0.661, 0.578 on the 13th and `blocks`
+  was 0.81, 1.16, 0.78 on the 10th. DOSBox 0.74-3 there (as measured
+  on the 10th, one frame in 11 drawn): dynamic 0.19, 0.22, 0.21;
+  normal 0.32, 0.41, 0.58.
+- Exactness: kept. A saved state is another (the time, the marks'
+  remainders), so the corpus's 36 fingerprints are recorded again; they
+  derive the same twice; `jit` equals `emulate` from all of them and
+  every claim is kept. The full round passes.
+- Outcome: kept (COMMIT).
 
 ## Open leads
 

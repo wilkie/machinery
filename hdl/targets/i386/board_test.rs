@@ -172,8 +172,9 @@ fn timer_interrupts_wake_halt() {
     let n = sys
         .run_until(1_000_000, |s| s.cpu.halted && s.cpu.r.EFLAGS & 0x0200 == 0)
         .unwrap();
-    let pit = clock::C3;
-    let now = sys.now();
+    // (The timer's clock is a ratio of the time's unit: `R.0 / R.1`.)
+    let (pit, per) = (clock::R3.0 as u128, clock::R3.1 as u128);
+    let now = sys.now() as u128 * per;
     let b = sys.board();
     assert_eq!(b.ram.cells[0x600], 3, "ticks counted after {n} steps");
     assert_eq!(b.console.text[0], b'!');

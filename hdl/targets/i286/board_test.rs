@@ -87,7 +87,7 @@ fn time_is_the_pipelines_clocks() {
     let cpu = &sys.board().cpu;
     let clocks = cpu.last_done;
     assert_eq!(cpu.trace_kind[cpu.trace_n as usize - 1], 5);
-    assert_eq!(sys.now(), (3 + clocks as u128) * clock::C1);
+    assert_eq!(sys.now(), (3 + clocks as u64) * clock::C1);
 }
 
 /// MUL r16 works 21 clocks to a register move's 2: with the queue full
@@ -156,8 +156,9 @@ fn timer_interrupts_wake_halt() {
     let n = sys
         .run_until(1_000_000, |s| s.cpu.halted && s.cpu.r.FLAGS & 0x0200 == 0)
         .unwrap();
-    let pit = clock::C2;
-    let now = sys.now();
+    // (The timer's clock is a ratio of the time's unit: `R.0 / R.1`.)
+    let (pit, per) = (clock::R2.0 as u128, clock::R2.1 as u128);
+    let now = sys.now() as u128 * per;
     let b = sys.board();
     assert_eq!(b.ram.cells[0x600], 3, "ticks counted after {n} steps");
     assert_eq!(b.console.text[0], b'!');
@@ -176,8 +177,8 @@ fn timer_interrupts_wake_halt() {
 #[test]
 fn masked_timer_does_not_interrupt() {
     let mut sys = boot(tick_program(0xFF));
-    let pit = clock::C2;
-    sys.run_until(1_000_000, |s| s.now() > 5000 * pit).unwrap();
+    let (pit, per) = (clock::R2.0 as u128, clock::R2.1 as u128);
+    sys.run_until(1_000_000, |s| s.now() as u128 * per > 5000 * pit).unwrap();
     let b = sys.board();
     assert_eq!(b.ram.cells[0x600], 0);
     assert!(sys.cpu.halted);

@@ -169,7 +169,7 @@ impl<B: Bus> rt::bulk::Element for Bulk_{n}<'_, B> {{
         {cont}
     }}
     fn cost(&mut self, a: u64, n: u64, write: bool) -> Option<(u32, u128)> {{
-        self.0.bulk_key(a, n, write)
+        self.0.bulk_key(a, n, write).map(|(c, t)| (c, t as u128))
     }}
     fn peek(&mut self, a: u64, n: u64) -> Option<u128> {{
         self.0.bus.direct_peek(a, n)
@@ -205,7 +205,7 @@ impl<B: Bus> rt::bulk::Element for Bulk_{n}<'_, B> {{
         let split = if self.isa.split_cycles.is_some() { "self.split_cycles(a as u32, n as u32)" } else { "0" };
         let _ = write!(
             out,
-            "    /// What an access of `n` bytes at `a` costs a kernel's element (the\n    /// split cycles, the direct memory's time): None where it is not direct.\n    #[allow(dead_code)]\n    fn bulk_key(&mut self, a: u64, n: u64, write: bool) -> Option<(u32, u128)> {{\n        let t = self.bus.direct_cost(a, n, write)?;\n        Some(({split}, t))\n    }}\n    /// The dry code's access (`kind`: the space's index, doubled, plus 1 for\n    /// a write): noted; a read reads 0.\n    #[allow(dead_code)]\n    fn probe_access(&mut self, kind: u8, a: u64, bits: u32, v: u128) -> u128 {{\n        if (self.probe_n as usize) < 4 {{ self.probe_acc[self.probe_n as usize] = (kind, bits, a, v); }}\n        self.probe_n = self.probe_n.saturating_add(1);\n        0\n    }}\n"
+            "    /// What an access of `n` bytes at `a` costs a kernel's element (the\n    /// split cycles, the direct memory's time): None where it is not direct.\n    #[allow(dead_code)]\n    fn bulk_key(&mut self, a: u64, n: u64, write: bool) -> Option<(u32, u64)> {{\n        let t = self.bus.direct_cost(a, n, write)?;\n        Some(({split}, t))\n    }}\n    /// The dry code's access (`kind`: the space's index, doubled, plus 1 for\n    /// a write): noted; a read reads 0.\n    #[allow(dead_code)]\n    fn probe_access(&mut self, kind: u8, a: u64, bits: u32, v: u128) -> u128 {{\n        if (self.probe_n as usize) < 4 {{ self.probe_acc[self.probe_n as usize] = (kind, bits, a, v); }}\n        self.probe_n = self.probe_n.saturating_add(1);\n        0\n    }}\n"
         );
     }
 }

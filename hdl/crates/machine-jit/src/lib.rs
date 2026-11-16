@@ -634,10 +634,10 @@ mod tests {
     #[repr(C)]
     #[derive(Default)]
     struct Ck {
-        now: u128,
-        due: u128,
+        now: u64,
+        due: u64,
         n: u64,
-        seen: Vec<(u64, u128)>,
+        seen: Vec<(u64, u64)>,
     }
 
     extern "C" fn ck_due(t: *mut Ck) -> u64 {
@@ -680,7 +680,7 @@ mod tests {
         assert_eq!(t.now, 5 + 20 * 21);
         // Each deadline (40, 140, 240, 340) seen when it came, or a pass
         // before; never a pass late.
-        for due in [40u128, 140, 240, 340] {
+        for due in [40u64, 140, 240, 340] {
             let at = t.seen.iter().find(|(_, now)| *now >= due).expect("seen");
             assert!(at.1 < due + 21, "{due} seen late: {:?}", t.seen);
         }

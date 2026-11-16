@@ -714,7 +714,30 @@ fn conform(args: &[String]) -> ExitCode {
     if let Some(m) = &corpus {
         let dir = root.join("corpus").join(m.name());
         let mut have = corpus::Manifest::derived(&dir);
-        if have.is_empty() || have != m.states {
+        // The states kept from a run before are this build's only if the
+        // deriving profile's crate, the harness and the run are what made
+        // them (a stamp beside them says): a description or a generator
+        // that changed derives them again, whatever the manifest names.
+        let stamp = {
+            let src = match machine_model::generate_system(&checked, &system, Some(&m.from)) {
+                Ok(src) => src,
+                Err(e) => {
+                    eprintln!("error: {}: {e}", m.from);
+                    return ExitCode::FAILURE;
+                }
+            };
+            let mut all = src.into_bytes();
+            all.extend(std::fs::read(&harness).unwrap_or_default());
+            for (k, v) in &m.derive {
+                all.extend(format!("\n{k}={v}").bytes());
+            }
+            for (var, _, sum) in &m.media {
+                all.extend(format!("\n{var}:{sum}").bytes());
+            }
+            format!("{:016x}", corpus::fnv64(&all))
+        };
+        let stamped = std::fs::read_to_string(dir.join("derived-by")).is_ok_and(|s| s.trim() == stamp);
+        if have.is_empty() || !stamped || (!record_corpus && have != m.states) {
             let _ = std::fs::remove_dir_all(&dir);
             if let Err(e) = std::fs::create_dir_all(&dir) {
                 eprintln!("error: cannot make `{}`: {e}", dir.display());
@@ -728,6 +751,7 @@ fn conform(args: &[String]) -> ExitCode {
                 return ExitCode::FAILURE;
             }
             have = corpus::Manifest::derived(&dir);
+            let _ = std::fs::write(dir.join("derived-by"), &stamp);
         }
         if record_corpus {
             if let Err(e) = m.record(&have) {

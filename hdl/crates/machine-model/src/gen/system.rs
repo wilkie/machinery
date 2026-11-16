@@ -99,6 +99,56 @@ struct Inst<'h> {
     sys: &'h hir::SystemComponent,
 }
 
+fn gcd(a: u128, b: u128) -> u128 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+/// The system's time unit and its clocks' periods in it.
+///
+/// Time moves by the processor's clock and the buses' (a step's cycles, a
+/// transaction's): the unit is the longest of which each of those periods
+/// is a whole number, so the time is a count of it, in 64 bits. A clock
+/// that only ticks a device has a period of `num / den` units, not whole
+/// in general (a dot clock beside the processor's): the device is caught
+/// up by that ratio, with what is left over kept (`catch_up_*`), so every
+/// tick falls where it does in the finest unit all the clocks share.
+///
+/// The unit in seconds (`num / den`), and each clock's period (`num /
+/// den` units).
+pub(super) fn time_unit(sys: &SystemInfo, proc_idx: usize) -> R<((u128, u128), Vec<(u64, u64)>)> {
+    let too_fine = || GenError::new("the system's clocks need a time unit too fine for this generator (a period's ratio past 32 bits)");
+    let mut moving: Vec<usize> = sys.components[proc_idx].clocks.iter().map(|c| c.1 as usize).collect();
+    moving.extend(sys.buses.iter().map(|b| b.clock as usize));
+    if moving.is_empty() {
+        moving.extend(0..sys.clocks.len());
+    }
+    // A period is hz_den / hz_num seconds. The unit: gcd of the moving
+    // clocks' periods = gcd(hz_den_i * L / hz_num_i) / L, L = lcm(hz_num_i).
+    let mut l: u128 = 1;
+    for &i in &moving {
+        let n = sys.clocks[i].hz_num;
+        l = (l / gcd(l, n)).checked_mul(n).ok_or_else(too_fine)?;
+    }
+    let mut g: u128 = 0;
+    for &i in &moving {
+        let c = &sys.clocks[i];
+        g = gcd(g, c.hz_den.checked_mul(l / c.hz_num).ok_or_else(too_fine)?);
+    }
+    let (g, l) = if g == 0 { (1, 1) } else { (g / gcd(g, l), l / gcd(g, l)) };
+    // A clock's period in units: (hz_den / hz_num) / (g / l).
+    let mut periods = Vec::new();
+    for c in &sys.clocks {
+        let (n, d) = (c.hz_den.checked_mul(l).ok_or_else(too_fine)?, c.hz_num.checked_mul(g).ok_or_else(too_fine)?);
+        let k = gcd(n, d);
+        let (n, d) = (n / k, d / k);
+        if n >= 1 << 32 || d >= 1 << 31 {
+            return Err(too_fine());
+        }
+        periods.push((n as u64, d as u64));
+    }
+    Ok(((g, l), periods))
+}
+
 impl<'a> Gen<'a> {
     /// What of an observable is hashed: its values as `u128`s (the model
     /// `recv`), and the bytes of each.
@@ -766,21 +816,23 @@ impl<'a> Gen<'a> {
         let mut o = String::new();
         let _ = write!(
             o,
-            "\n/// The system `{}`.\npub mod system {{\n    use super::*;\n\n    /// `e / p` for times: in 64 bits when both fit (an elapsed time is\n    /// short), else in 128.\n    #[inline(always)]\n    pub fn div_time(e: clock::Time, p: clock::Time) -> clock::Time {{\n        if (e | p) >> 64 == 0 {{ (e as u64 / p as u64) as clock::Time }} else {{ e / p }}\n    }}\n\n    /// The time unit is `BASE_NUM / BASE_DEN` seconds.\n    pub const BASE_NUM: u128 = {};\n    pub const BASE_DEN: u128 = {};\n    /// The profile this crate was built with, its core, and whether the\n    /// processor reaches memory directly (`memory: direct`: approximate\n    /// time).\n    pub const PROFILE: &str = {:?};\n    pub const CORE: &str = {:?};\n    pub const DIRECT_MEMORY: bool = {};\n    /// Core-exact (SPEC 12, \"Fidelity\"): no concession beyond the\n    /// profile's memory, so time and device order as the decode core keeps\n    /// them (any of `sync: run`, `sync: quantum`, `events: block`,\n    /// `timing: approximate`, `devices: lazy` makes it false). With\n    /// `memory: direct` that is `emulate`'s behaviour, not `reference`'s.\n    pub const CORE_EXACT: bool = {};\n    /// Clock periods in time units.\n    pub mod clock {{\n        /// A time: a count of the system's time unit. 128 bits, so that time\n        /// stays exact over any run however fine the unit the clocks need.\n        pub type Time = u128;\n",
+            "\n/// The system `{}`.\npub mod system {{\n    use super::*;\n\n    /// How many of a clock's ticks (its period `p / q` time units) the\n    /// `d` units since it was last caught up hold, with `rem` (the part of\n    /// a tick, in `1 / q` units, that was left then); `rem` is what is left\n    /// now. Exact: a tick falls where it does in the finest unit all the\n    /// system's clocks share.\n    #[inline(always)]\n    pub fn ticks_in(d: clock::Time, (p, q): (u64, u64), rem: &mut u64) -> u64 {{\n        if d <= u32::MAX as u64 {{\n            let x = d * q + *rem;\n            *rem = x % p;\n            x / p\n        }} else {{\n            let x = d as u128 * q as u128 + *rem as u128;\n            *rem = (x % p as u128) as u64;\n            (x / p as u128).min(u64::MAX as u128) as u64\n        }}\n    }}\n\n    /// The time units until `r` more of the clock's ticks have passed.\n    #[inline(always)]\n    pub fn ticks_due(r: u32, (p, q): (u64, u64), rem: u64) -> clock::Time {{\n        ((r as u64).saturating_mul(p) - rem.min((r as u64).saturating_mul(p))).div_ceil(q)\n    }}\n\n    /// The time unit is `BASE_NUM / BASE_DEN` seconds.\n    pub const BASE_NUM: u128 = {};\n    pub const BASE_DEN: u128 = {};\n    /// The profile this crate was built with, its core, and whether the\n    /// processor reaches memory directly (`memory: direct`: approximate\n    /// time).\n    pub const PROFILE: &str = {:?};\n    pub const CORE: &str = {:?};\n    pub const DIRECT_MEMORY: bool = {};\n    /// Core-exact (SPEC 12, \"Fidelity\"): no concession beyond the\n    /// profile's memory, so time and device order as the decode core keeps\n    /// them (any of `sync: run`, `sync: quantum`, `events: block`,\n    /// `timing: approximate`, `devices: lazy` makes it false). With\n    /// `memory: direct` that is `emulate`'s behaviour, not `reference`'s.\n    pub const CORE_EXACT: bool = {};\n    /// Clock periods in time units.\n    pub mod clock {{\n        /// A time: a count of the system's time unit, the longest of\n        /// which the clocks that move time (the processor's, the buses')\n        /// are whole numbers. A device's own clock is a ratio of it (`R`).\n        pub type Time = u64;\n",
             sys.name,
-            sys.base_num,
-            sys.base_den,
+            self.time_unit.0,
+            self.time_unit.1,
             profile.unwrap_or("default"),
             if self.jit { "jit" } else if self.trace.is_some() { "trace" } else { "decode" },
             prof.is_some_and(|p| p.direct_memory),
             !(self.sync_run || self.timing_approx || self.sync_quantum.is_some() || self.sync_block || self.events_block || self.repeat_bulk != 0 || self.devices_lazy)
         );
         for (i, c) in sys.clocks.iter().enumerate() {
-            let _ = writeln!(
-                o,
-                "        /// `{}`: {} / {} Hz\n        pub const C{i}: Time = {};",
-                c.name, c.hz_num, c.hz_den, c.period
-            );
+            let (n, d) = self.time_periods[i];
+            // (`C`: a period that is whole, of a clock that may move time;
+            // `R`: any clock's, as a ratio.)
+            if d == 1 {
+                let _ = writeln!(o, "        /// `{}`: {} / {} Hz\n        pub const C{i}: Time = {n};", c.name, c.hz_num, c.hz_den);
+            }
+            let _ = writeln!(o, "        /// `{}`: {} / {} Hz, its period `.0 / .1` units\n        pub const R{i}: (u64, u64) = ({n}, {d});", c.name, c.hz_num, c.hz_den);
         }
         o.push_str("    }\n");
 
@@ -853,7 +905,8 @@ impl<'a> Gen<'a> {
                     })?;
                 let _ = writeln!(
                     marks,
-                    "        pub {}_{}: clock::Time,",
+                    "        /// When `{0}`'s clock was last caught up, and what part of a\n        /// tick was left then (in the clock's ratio's `1 / q` units).\n        pub {1}_{2}: clock::Time,\n        pub rem_{1}_{2}: u64,",
+                    i.name,
                     ident(&i.name),
                     method_tick(i.comp, clock)
                 );
@@ -1680,7 +1733,7 @@ impl<'a> Gen<'a> {
                     if let Some(b) = attached(ii, pi) {
                         let _ = writeln!(
                             m,
-                            "        fn clocks_{}(&mut self, n: u32) -> u32 {{ (n as clock::Time * clock::C{ic}).div_ceil(clock::C{}) as u32 }}",
+                            "        fn clocks_{}(&mut self, n: u32) -> u32 {{ (n as clock::Time * clock::R{ic}.0).div_ceil(clock::R{ic}.1 * clock::C{}) as u32 }}",
                             ident(&p.name),
                             sys.buses[b].clock
                         );
@@ -1748,7 +1801,7 @@ impl<'a> Gen<'a> {
                 let (call_pre, after) = if sched {
                     (
                         "let r = ",
-                        format!("\n                {{m}}.due_{n}_{mt} = {{m}}.{n}_{mt}.saturating_add((r as clock::Time).saturating_mul(p));\n                if {{m}}.due_{n}_{mt} < {{m}}.next_due {{{{ {{m}}.next_due = {{m}}.due_{n}_{mt}; }}}}"),
+                        format!("\n                {{m}}.due_{n}_{mt} = {{m}}.{n}_{mt}.saturating_add(ticks_due(r, p, {{m}}.rem_{n}_{mt}));\n                if {{m}}.due_{n}_{mt} < {{m}}.next_due {{{{ {{m}}.next_due = {{m}}.due_{n}_{mt}; }}}}"),
                     )
                 } else {
                     ("", String::new())
@@ -1757,13 +1810,13 @@ impl<'a> Gen<'a> {
                     let after = after.replace("{m}", "c.marks");
                     let _ = write!(
                         body,
-                        "        {{\n            let p = clock::C{sc};\n            let mut k = div_time(c.sig.now - c.marks.{n}_{mt}, p);\n            c.marks.{n}_{mt} += k * p;\n            while k > 0 {{\n                let s = k.min(u32::MAX as clock::Time);\n                k -= s;\n                {call_pre}dev.{mt}(&mut *c, s as u32);{after}\n            }}\n        }}\n"
+                        "        {{\n            let p = clock::R{sc};\n            let mut k = ticks_in(c.sig.now - c.marks.{n}_{mt}, p, &mut c.marks.rem_{n}_{mt});\n            c.marks.{n}_{mt} = c.sig.now;\n            while k > 0 {{\n                let s = k.min(u32::MAX as u64);\n                k -= s;\n                {call_pre}dev.{mt}(&mut *c, s as u32);{after}\n            }}\n        }}\n"
                     );
                 } else {
                     let after = after.replace("{m}", "marks");
                     let _ = write!(
                         body,
-                        "        {{\n            let p = clock::C{sc};\n            let mut k = div_time(sig.now - marks.{n}_{mt}, p);\n            marks.{n}_{mt} += k * p;\n            while k > 0 {{\n                let s = k.min(u32::MAX as clock::Time);\n                k -= s;\n                let mut c = Ctx_{n} {{ sig: &mut *sig }};\n                {call_pre}dev.{mt}(&mut c, s as u32);{after}\n            }}\n        }}\n"
+                        "        {{\n            let p = clock::R{sc};\n            let mut k = ticks_in(sig.now - marks.{n}_{mt}, p, &mut marks.rem_{n}_{mt});\n            marks.{n}_{mt} = sig.now;\n            while k > 0 {{\n                let s = k.min(u32::MAX as u64);\n                k -= s;\n                let mut c = Ctx_{n} {{ sig: &mut *sig }};\n                {call_pre}dev.{mt}(&mut c, s as u32);{after}\n            }}\n        }}\n"
                     );
                 }
             }
@@ -1964,7 +2017,7 @@ impl<'a> Gen<'a> {
                         "    fn {sn}_addr_key(&self) -> u64 {{ 0{addr_key} }}\n    fn {sn}_addr_mask(&mut self) -> u64 {{ let m = if self.sig.gate_seen == self.sig.addr_gen {{ self.sig.gate_mask }} else {{ self.gate_mask() }}; if m == 0 {{ 0 }} else {{ m | !{amask} }} }}\n"
                     );
                     if self.jit {
-                        direct_fwd = format!("    fn direct_peek(&mut self, addr: u64, n: u64) -> Option<u128> {{\n        let g = self.cpu_span(addr, n)?;\n        Board::direct_peek(self, g, n)\n    }}\n    fn direct_poke(&mut self, addr: u64, n: u64, value: u128) -> bool {{\n        match self.cpu_span(addr, n) {{ Some(g) => Board::direct_poke(self, g, n, value), None => false }}\n    }}\n    fn direct_cost(&mut self, addr: u64, n: u64, write: bool) -> Option<u128> {{\n        let g = self.cpu_span(addr, n)?;\n        Board::direct_cost(self, g, n, write)\n    }}\n    fn direct_span(&mut self, addr: u64, len: u64, write: bool) -> Option<(u32, usize)> {{\n        if len == 0 {{ return None; }}\n        let last = addr.checked_add(len - 1)?;\n        if addr & {amask} != addr || last & {amask} != last {{ return None; }}\n        let g = self.cpu_span(addr, len)?;\n        Board::direct_span(self, g, len, write)\n    }}\n    fn direct_cells(&mut self, mem: u32) -> &mut [u8] {{\n        Board::direct_cells(self, mem)\n    }}\n");
+                        direct_fwd = format!("    fn direct_peek(&mut self, addr: u64, n: u64) -> Option<u128> {{\n        let g = self.cpu_span(addr, n)?;\n        Board::direct_peek(self, g, n)\n    }}\n    fn direct_poke(&mut self, addr: u64, n: u64, value: u128) -> bool {{\n        match self.cpu_span(addr, n) {{ Some(g) => Board::direct_poke(self, g, n, value), None => false }}\n    }}\n    fn direct_cost(&mut self, addr: u64, n: u64, write: bool) -> Option<u64> {{\n        let g = self.cpu_span(addr, n)?;\n        Board::direct_cost(self, g, n, write)\n    }}\n    fn direct_span(&mut self, addr: u64, len: u64, write: bool) -> Option<(u32, usize)> {{\n        if len == 0 {{ return None; }}\n        let last = addr.checked_add(len - 1)?;\n        if addr & {amask} != addr || last & {amask} != last {{ return None; }}\n        let g = self.cpu_span(addr, len)?;\n        Board::direct_span(self, g, len, write)\n    }}\n    fn direct_cells(&mut self, mem: u32) -> &mut [u8] {{\n        Board::direct_cells(self, mem)\n    }}\n");
                     }
                 } else {
                 direct_hooks = (
@@ -1973,7 +2026,7 @@ impl<'a> Gen<'a> {
                     format!("        if bits == 8 {{ if let Some(b) = self.direct_fetch(addr & {amask}) {{ return b as u128; }} }}\n"),
                 );
                 if self.jit {
-                    direct_fwd = format!("    fn direct_peek(&mut self, addr: u64, n: u64) -> Option<u128> {{\n        Board::direct_peek(self, addr & {amask}, n)\n    }}\n    fn direct_poke(&mut self, addr: u64, n: u64, value: u128) -> bool {{\n        Board::direct_poke(self, addr & {amask}, n, value)\n    }}\n    fn direct_cost(&mut self, addr: u64, n: u64, write: bool) -> Option<u128> {{\n        Board::direct_cost(self, addr & {amask}, n, write)\n    }}\n    fn direct_span(&mut self, addr: u64, len: u64, write: bool) -> Option<(u32, usize)> {{\n        if len == 0 {{ return None; }}\n        let last = addr.checked_add(len - 1)?;\n        if addr & {amask} != addr || last & {amask} != last {{ return None; }}\n        Board::direct_span(self, addr, len, write)\n    }}\n    fn direct_cells(&mut self, mem: u32) -> &mut [u8] {{\n        Board::direct_cells(self, mem)\n    }}\n");
+                    direct_fwd = format!("    fn direct_peek(&mut self, addr: u64, n: u64) -> Option<u128> {{\n        Board::direct_peek(self, addr & {amask}, n)\n    }}\n    fn direct_poke(&mut self, addr: u64, n: u64, value: u128) -> bool {{\n        Board::direct_poke(self, addr & {amask}, n, value)\n    }}\n    fn direct_cost(&mut self, addr: u64, n: u64, write: bool) -> Option<u64> {{\n        Board::direct_cost(self, addr & {amask}, n, write)\n    }}\n    fn direct_span(&mut self, addr: u64, len: u64, write: bool) -> Option<(u32, usize)> {{\n        if len == 0 {{ return None; }}\n        let last = addr.checked_add(len - 1)?;\n        if addr & {amask} != addr || last & {amask} != last {{ return None; }}\n        Board::direct_span(self, addr, len, write)\n    }}\n    fn direct_cells(&mut self, mem: u32) -> &mut [u8] {{\n        Board::direct_cells(self, mem)\n    }}\n");
                 }
                 }
             }
@@ -2012,7 +2065,7 @@ impl<'a> Gen<'a> {
             };
             let _ = write!(
                 direct,
-                "        /// `memory: direct`: `n` bytes at `addr` from a memory that\n        /// declares `direct`, else None.\n        #[inline]\n        #[allow(unused_variables)]\n        fn direct_read(&mut self, addr: u64, n: u64) -> Option<u128> {{\n        let last = addr.wrapping_add(n - 1);\n{reads}        None\n        }}\n        #[inline]\n        #[allow(unused_variables)]\n        fn direct_write(&mut self, addr: u64, n: u64, value: u128) -> bool {{\n        let last = addr.wrapping_add(n - 1);\n{writes}        false\n        }}\n        #[inline]\n        #[allow(unused_variables)]\n        fn direct_fetch(&mut self, addr: u64) -> Option<u8> {{\n{fetches}        self.direct_code = u64::MAX;\n        None\n        }}\n        /// As `direct_read` and `direct_write`, the time not charged (a\n        /// repeated instruction's elements run as a block: their time is\n        /// the caller's).\n        #[inline]\n        #[allow(unused_variables, dead_code)]\n        pub fn direct_peek(&mut self, addr: u64, n: u64) -> Option<u128> {{\n        let last = addr.wrapping_add(n - 1);\n{peeks}        None\n        }}\n        #[inline]\n        #[allow(unused_variables, dead_code)]\n        pub fn direct_poke(&mut self, addr: u64, n: u64, value: u128) -> bool {{\n        let last = addr.wrapping_add(n - 1);\n{pokes}        false\n        }}\n        /// What `direct_read` (`direct_write`, when `write`) would charge.\n        #[inline]\n        #[allow(unused_variables, dead_code)]\n        pub fn direct_cost(&self, addr: u64, n: u64, write: bool) -> Option<u128> {{\n        let last = addr.wrapping_add(n - 1);\n{costs}        None\n        }}\n{span_fns}{trace_direct}{gate_fns}"
+                "        /// `memory: direct`: `n` bytes at `addr` from a memory that\n        /// declares `direct`, else None.\n        #[inline]\n        #[allow(unused_variables)]\n        fn direct_read(&mut self, addr: u64, n: u64) -> Option<u128> {{\n        let last = addr.wrapping_add(n - 1);\n{reads}        None\n        }}\n        #[inline]\n        #[allow(unused_variables)]\n        fn direct_write(&mut self, addr: u64, n: u64, value: u128) -> bool {{\n        let last = addr.wrapping_add(n - 1);\n{writes}        false\n        }}\n        #[inline]\n        #[allow(unused_variables)]\n        fn direct_fetch(&mut self, addr: u64) -> Option<u8> {{\n{fetches}        self.direct_code = u64::MAX;\n        None\n        }}\n        /// As `direct_read` and `direct_write`, the time not charged (a\n        /// repeated instruction's elements run as a block: their time is\n        /// the caller's).\n        #[inline]\n        #[allow(unused_variables, dead_code)]\n        pub fn direct_peek(&mut self, addr: u64, n: u64) -> Option<u128> {{\n        let last = addr.wrapping_add(n - 1);\n{peeks}        None\n        }}\n        #[inline]\n        #[allow(unused_variables, dead_code)]\n        pub fn direct_poke(&mut self, addr: u64, n: u64, value: u128) -> bool {{\n        let last = addr.wrapping_add(n - 1);\n{pokes}        false\n        }}\n        /// What `direct_read` (`direct_write`, when `write`) would charge.\n        #[inline]\n        #[allow(unused_variables, dead_code)]\n        pub fn direct_cost(&self, addr: u64, n: u64, write: bool) -> Option<u64> {{\n        let last = addr.wrapping_add(n - 1);\n{costs}        None\n        }}\n{span_fns}{trace_direct}{gate_fns}"
             );
         }
         let mut bus_impl = std::mem::take(&mut direct_fwd);
@@ -2212,13 +2265,13 @@ impl<'a> Gen<'a> {
                     }
                 }
                 if always {
-                    bus_impl.push_str("    fn jit_urgent_due(&self) -> u128 {\n        0\n    }\n");
+                    bus_impl.push_str("    fn jit_urgent_due(&self) -> u64 {\n        0\n    }\n");
                 } else {
-                    let _ = write!(bus_impl, "    fn jit_urgent_due(&self) -> u128 {{\n        let mut d = u128::MAX;\n{urgent}        d\n    }}\n");
+                    let _ = write!(bus_impl, "    fn jit_urgent_due(&self) -> u64 {{\n        let mut d = u64::MAX;\n{urgent}        d\n    }}\n");
                 }
                 let _ = write!(bus_impl, "    fn jit_ext(name: &str) -> Option<Result<usize, u128>> {{\n        match name {{\n{exts}            _ => None,\n        }}\n    }}\n");
                 let _ = write!(bus_impl, "    fn jit_mems() -> &'static [JitMem] {{\n        Board::JIT_MEMS\n    }}\n    fn jit_mem_ptrs(&self, out: &mut [usize; 8]) {{\n        let _ = &out;\n{}    }}\n    #[allow(unused_variables)]\n    fn jit_code_hit(&mut self, mem: u32, k: usize) {{\n        match mem {{\n{}            _ => {{}}\n        }}\n    }}\n", jit_ptrs, jit_hits);
-                bus_impl.push_str("    fn jit_board() -> Option<JitBoard> {\n        Board::JIT_BOARD\n    }\n    fn jit_fetch_time(&self, page: u32, addr: u64, n: u32) -> Option<u128> {\n        if Board::JIT_BOARD.is_some_and(|b| b.serial) { self.direct_jit_time(page, addr, n) } else { None }\n    }\n    fn jit_fetch_units(&self, page: u32, addr: u64, n: u32) -> Option<(u64, u64, u128)> {\n        self.direct_jit_units(page, addr, n)\n    }\n");
+                bus_impl.push_str("    fn jit_board() -> Option<JitBoard> {\n        Board::JIT_BOARD\n    }\n    fn jit_fetch_time(&self, page: u32, addr: u64, n: u32) -> Option<u64> {\n        if Board::JIT_BOARD.is_some_and(|b| b.serial) { self.direct_jit_time(page, addr, n) } else { None }\n    }\n    fn jit_fetch_units(&self, page: u32, addr: u64, n: u32) -> Option<(u64, u64, u64)> {\n        self.direct_jit_units(page, addr, n)\n    }\n");
             }
             if cpu.model.handlers.iter().any(|h| matches!(h.kind, HandlerKind::Reset)) {
                 let _ = write!(

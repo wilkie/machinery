@@ -182,6 +182,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-16 | time | time in 64 bits: its unit the longest of which the clocks that move it (the processor's, the buses') are whole numbers, not the finest all clocks share; a device's own clock a ratio of it, caught up with a remainder kept | exact (the same pictures, memory and time, the time divided by the unit). The corpus, G host instructions an emulated second (Jetpack, Lemmings, One Must Fall): `lazy` 0.671, 0.457, 0.851 to 0.624, 0.418, 0.791; `jit` 0.798, 0.642, 1.255 to 0.734, 0.576, 1.138. Against DOSBox's dynamic core on the old windows: 1.6, 2.7 and 2.4 times its host instructions | kept | 3491f54 |
 | 2026-11-16 | concession | a profile `quick`: `lazy` with `timing: approximate` (a fetch charged as if every code unit were fetched in turn) | fewer host instructions an emulated second (the windows: 0.30, 0.59, 0.51 G to 0.24, 0.45, 0.33) because fewer guest instructions run in one (2.57, 3.49, 5.37 M to 2.06, 2.52, 3.36): a slower 386, at the same 116, 181, 99 host instructions each (`lazy`: 116, 169, 95). Against DOSBox set to the same rate: 1.6, 2.6, 2.4 times, as before | not kept | experiments/2026-11-16-quick-profile.patch |
 | 2026-11-16 | concession | `devices: lazy(<time>)`: a device caught up less than so long ago is not caught up again before an access (a register written that early, a status read that stale); what it raises by itself comes when due. A profile `coarse` on the 386 AT at 10 microseconds | host instructions a guest instruction, the guest's rate the same (2.57, 3.49, 5.37 M a second): Lemmings 116 to 107, Jetpack 169 to 150, One Must Fall 95 to 92; the corpus 128.6, 141.7, 177.4 to 122.2, 134.5, 174.9. DOSBox's dynamic core: 63, 59, 35. From shared states: the same samples and FM output, a frame within 73 cells of 43,200 | kept | 138a43c |
+| 2026-11-16 | measurement | a guest instruction's host instructions by where they are spent, in each game's window under `coarse` (perf by symbol; the dispatcher's counts of steps compiled, replayed, made one at a time: `trace_counts` 8 to 11), and what the segment check costs | 96 to 98% of steps are compiled. Lemmings 107: compiled code 47, the VGA's model 19 and the shims to it 16, dispatcher 8. Jetpack 150: compiled 66, dispatcher 23 (a run is 15 steps), devices 28, interpreter 12. One Must Fall 92: compiled 49, dispatcher 14, devices 10, compiling 9. DOSBox's dynamic core in all: 63, 59, 35. Without the segment check: 104, 142, 87 | kept (the counts); the check's knob not built | COMMIT |
 
 ## Entries
 
@@ -1820,7 +1821,60 @@ bus cycles, the devices caught up to it) and the hops between runs.
   every claim kept; the full round, `coarse` among the AT's boots).
 - Outcome: kept (138a43c).
 
+### 2026-11-16: a guest instruction's host instructions, by where
+
+- Why: against DOSBox's dynamic core `coarse` is 1.7, 2.5 and 2.6
+  times (107, 150, 92 host instructions a guest instruction against
+  63, 59, 35). Where the difference is, before another knob.
+- Change: the JIT core's dispatcher counts the steps compiled code
+  made and its entries, the steps made one at a time, and the steps
+  replayed (`tr_stat` 8 to 11, with `System::trace_counts`).
+  `bench/i386/window.sh` gives a build's host instructions a guest
+  instruction over a game's window, with the guest's rate.
+- Measured, `coarse`, each game's window (free ROMs, not drawing).
+  Steps: Jetpack 404 M compiled in 27.7 M entries (15 a run), 13 M
+  replayed, 1.2 M one at a time; Lemmings 126 M in 1.0 M entries (127 a
+  run), 2.5 M, 0.3 M; One Must Fall 420 M in 16.3 M (26 a run), 8.1 M,
+  1.2 M. So 96.5, 97.8 and 97.8% of steps are compiled.
+  Host instructions a guest instruction, by symbol:
+  Lemmings 107: compiled code 47; the VGA's model 19 (`fn_write_byte`
+  11, `fn_read_byte` 4.5); shims from compiled code 16 (a byte of
+  video memory read or written, a port read); the dispatcher 8;
+  interpreter 7; compiling 6.
+  Jetpack 150: compiled code 66; the dispatcher 23 (`jit_burst` 18,
+  the key's comparison 2.7); devices caught up and synced 16
+  (`catch_up_opl` 7, `catch_up_pit` 4); the devices' models 13 (the FM
+  chip's samples 8); interpreter 12 (far returns, the steps replayed);
+  shims 9 (a port read 6); the bus 6; compiling 5.
+  One Must Fall 92: compiled code 49; the dispatcher 14; devices
+  caught up and synced 10 (`catch_up_dma` 4); compiling 9; interpreter
+  6.
+  The dispatcher a time it is entered: some 270 host instructions (18
+  a guest instruction, 15 steps a run, in Jetpack): spread over the
+  loop around it, the link followed, the run entered, what is done
+  after (no one line; a build with line tables says so).
+  The segment check (`translate` returning `seg.base + off`, in a copy
+  of the description): 107, 150, 92 to 104, 142, 87.
+- Outcome: the counts and the script kept (COMMIT). The segment check
+  as a knob is not built: 3 to 5%, and a description would have to say
+  which of its checks a profile may leave out.
+  What the figures say: the compiled code alone costs what DOSBox
+  costs in all, so it has to shrink (what a step retires, the checks);
+  and outside it the dispatcher is the most in two games of three: a
+  run that goes to the next without leaving compiled code (open leads).
+
 ## Open leads
+
+- **Runs chained in compiled code** (2026-11-16, a guest instruction's
+  host instructions): a run's end goes to the next run's code where its
+  link holds (the pc, the address epoch, the key's, no device due, the
+  steps left, the code unwritten), without the dispatcher's 270 host
+  instructions: 23 of Jetpack's 150 a guest instruction, 14 of One Must
+  Fall's 92. A cell a run's end (the code, its slot), made void when a
+  run is replaced or the engine cleared. Exact.
+- **Video memory from compiled code** (Lemmings: 35 of 107): the VGA's
+  byte write and read behind a shim each; a write mode and a plane mask
+  speculated on, as a segment is.
 
 - **What a compile costs** (2026-11-14 on; 2026-11-15, where the
   host's instructions go): 9 ms a run under `lazy` (it was 16). One

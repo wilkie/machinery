@@ -383,6 +383,8 @@ impl Gen<'_> {
                     self.jit_left = budget;
                     let slot = self.tr_cur as usize;
                     let n = self.jit_enter(c, 0) as u64;
+                    self.tr_stat[8] += n;
+                    self.tr_stat[9] += 1;
                     if let Some(e) = self.jit_err.take() {{
                         return Err(e);
                     }}
@@ -416,11 +418,14 @@ impl Gen<'_> {
         self.bus.after_step();
         r?;
         let mut n = 1;
+        self.tr_stat[10] += 1;
         // (A run the step entered: its entries are counted where it is looked
         // up, `jit_lookup`, and it is compiled there once hot.)
         // A run being replayed goes on in the replay loop.
         if self.tr_on && budget > n {{
-            n += self.trace_burst(budget - n)?;
+            let more = self.trace_burst(budget - n)?;
+            self.tr_stat[11] += more;
+            n += more;
         }}
         Ok(n)
     }}

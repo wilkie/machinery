@@ -682,3 +682,37 @@ each hop about 450 host instructions. Tried:
   what it was. Jetpack 5% dearer, One Must Fall 2.4% (not kept).
 A link that held across far transfers needs the address state compared
 by value (as the run key is), not an epoch.
+
+Then (2026-11-16): `lazy` (devices caught up lazily, lazy flags, memory
+through the fast path) and time in 64 bits, with the JIT's ways out
+trimmed (CHRONICLE, 2026-11-14 to 16); `compare_games.py --profiles
+lazy,jit --free-roms --reps 1`. Drawing every frame `lazy` is at DOSBox's
+normal core or under it in two games of three; not drawing, 1.6, 2.7 and
+2.4 times the dynamic core's host instructions:
+
+Xmas Lemmings, its main menu (a banner scrolling), 40 s to 90 s; DOSBox at `cycles=fixed 2880`:
+
+| | every frame | drawing none | drawing | the rest, a guest instruction | guest instructions an emulated second |
+|---|---|---|---|---|---|
+| ours, `lazy` | 0.50 G | 0.30 G (none) | 0.20 G | 116 | 2.57 M |
+| ours, `jit` | 0.65 G | 0.45 G (none) | 0.20 G | 175 | 2.57 M |
+| DOSBox 0.74-3, normal | 0.53 G | 0.33 G (1 in 11) | 0.22 G | 117 | 2.61 M |
+| DOSBox 0.74-3, dynamic | 0.39 G | 0.19 G (1 in 11) | 0.23 G | 63 | 2.61 M |
+
+Jetpack, its attract mode (title, demo, high scores), 60 s to 180 s; DOSBox at `cycles=fixed 4730`:
+
+| | every frame | drawing none | drawing | the rest, a guest instruction | guest instructions an emulated second |
+|---|---|---|---|---|---|
+| ours, `lazy` | 0.70 G | 0.59 G (none) | 0.11 G | 169 | 3.49 M |
+| ours, `jit` | 0.84 G | 0.73 G (none) | 0.11 G | 210 | 3.49 M |
+| DOSBox 0.74-3, normal | 0.54 G | 0.41 G (1 in 11) | 0.15 G | 113 | 3.49 M |
+| DOSBox 0.74-3, dynamic | 0.35 G | 0.22 G (1 in 11) | 0.15 G | 59 | 3.49 M |
+
+One Must Fall 2097, its main menu (music playing; Enter at 45 s), 160 s to 240 s; DOSBox at `cycles=fixed 5600`:
+
+| | every frame | drawing none | drawing | the rest, a guest instruction | guest instructions an emulated second |
+|---|---|---|---|---|---|
+| ours, `lazy` | 0.58 G | 0.51 G (none) | 0.07 G | 95 | 5.37 M |
+| ours, `jit` | 0.83 G | 0.76 G (none) | 0.07 G | 141 | 5.37 M |
+| DOSBox 0.74-3, normal | 0.69 G | 0.59 G (1 in 11) | 0.12 G | 107 | 5.40 M |
+| DOSBox 0.74-3, dynamic | 0.33 G | 0.21 G (1 in 11) | 0.13 G | 36 | 5.40 M |

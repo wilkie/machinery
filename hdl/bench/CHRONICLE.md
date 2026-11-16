@@ -179,7 +179,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-15 | JIT | a run compiled after `HOT + HOT_LEN / (its instructions)` entries: a long run pays for its compile sooner than a short one | the corpus, `lazy` (Jetpack, Lemmings, One Must Fall; 0.681, 0.463, 0.878 as it is): 7,000 + 45,000/n: 0.710, 0.472, 0.883; 4,000 + 60,000/n: 0.743, 0.471, 0.894; 9,000 + 30,000/n: 0.698, 0.465, 0.890; 5,000 + 30,000/n: 0.735, 0.480, 0.901 | not kept | experiments/2026-11-15-threshold-by-length.patch |
 | 2026-11-15 | JIT | Cranelift's single-pass register allocator (`MACHINE_JIT_REGALLOC=single_pass`, there already) | One Must Fall to 400 M: Cranelift's part of compiling 945 ms to 537, the code 3.99 MB to 7.05, the run 100.13 G host instructions to 109.53 G | not adopted | (a switch: no change) |
 | 2026-11-15 | JIT | a join whose branches left the machine's fields as they found them is made without looking (`enter_pads`: nothing stored, nothing passed) | the same code; building 826 ms to 791 over 230 compiles; One Must Fall to 400 M: 97.59 G host instructions to 97.03 G. The corpus within 0.5% (`lazy` 0.671, 0.457, 0.851; `jit` 0.798, 0.642, 1.255) | kept | e5fb0c9 |
-| 2026-11-16 | time | time in 64 bits: its unit the longest of which the clocks that move it (the processor's, the buses') are whole numbers, not the finest all clocks share; a device's own clock a ratio of it, caught up with a remainder kept | exact (the same pictures, memory and time, the time divided by the unit). The corpus, G host instructions an emulated second (Jetpack, Lemmings, One Must Fall): `lazy` 0.671, 0.457, 0.851 to 0.624, 0.418, 0.791; `jit` 0.798, 0.642, 1.255 to 0.734, 0.576, 1.138. Against DOSBox's dynamic core on the old windows: 1.6, 2.7 and 2.4 times its host instructions | kept | COMMIT |
+| 2026-11-16 | time | time in 64 bits: its unit the longest of which the clocks that move it (the processor's, the buses') are whole numbers, not the finest all clocks share; a device's own clock a ratio of it, caught up with a remainder kept | exact (the same pictures, memory and time, the time divided by the unit). The corpus, G host instructions an emulated second (Jetpack, Lemmings, One Must Fall): `lazy` 0.671, 0.457, 0.851 to 0.624, 0.418, 0.791; `jit` 0.798, 0.642, 1.255 to 0.734, 0.576, 1.138. Against DOSBox's dynamic core on the old windows: 1.6, 2.7 and 2.4 times its host instructions | kept | 3491f54 |
 
 ## Entries
 
@@ -1730,7 +1730,7 @@ bus cycles, the devices caught up to it) and the hops between runs.
   remainders), so the corpus's 36 fingerprints are recorded again; they
   derive the same twice; `jit` equals `emulate` from all of them and
   every claim is kept. The full round passes.
-- Outcome: kept (COMMIT).
+- Outcome: kept (3491f54).
 
 ## Open leads
 

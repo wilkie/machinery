@@ -178,6 +178,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-15 | JIT | the emitter's maps hashed quickly (`QuickHash` for the standard hasher) | building a run's IR a fifth quicker (1,032 ms to 826 over 230 compiles); One Must Fall to 400 M: 100.13 G host instructions to 97.59 G. The corpus, `lazy`: 0.680, 0.463, 0.877 to 0.672, 0.458, 0.855; `jit`: 0.813, 0.651, 1.297 to 0.800, 0.643, 1.262 | kept | 5c094d9 |
 | 2026-11-15 | JIT | a run compiled after `HOT + HOT_LEN / (its instructions)` entries: a long run pays for its compile sooner than a short one | the corpus, `lazy` (Jetpack, Lemmings, One Must Fall; 0.681, 0.463, 0.878 as it is): 7,000 + 45,000/n: 0.710, 0.472, 0.883; 4,000 + 60,000/n: 0.743, 0.471, 0.894; 9,000 + 30,000/n: 0.698, 0.465, 0.890; 5,000 + 30,000/n: 0.735, 0.480, 0.901 | not kept | experiments/2026-11-15-threshold-by-length.patch |
 | 2026-11-15 | JIT | Cranelift's single-pass register allocator (`MACHINE_JIT_REGALLOC=single_pass`, there already) | One Must Fall to 400 M: Cranelift's part of compiling 945 ms to 537, the code 3.99 MB to 7.05, the run 100.13 G host instructions to 109.53 G | not adopted | (a switch: no change) |
+| 2026-11-15 | JIT | a join whose branches left the machine's fields as they found them is made without looking (`enter_pads`: nothing stored, nothing passed) | the same code; building 826 ms to 791 over 230 compiles; One Must Fall to 400 M: 97.59 G host instructions to 97.03 G. The corpus within 0.5% (`lazy` 0.671, 0.457, 0.851; `jit` 0.798, 0.642, 1.255) | kept | COMMIT |
 
 ## Entries
 
@@ -1647,6 +1648,32 @@ bus cycles, the devices caught up to it) and the hops between runs.
   0.458, 0.855; `jit` 0.813, 0.651, 1.297 to 0.800, 0.643, 1.262.
 - Exactness: kept (the corpus, every claim; the full round).
 - Outcome: the report and the hasher kept (5c094d9).
+
+### 2026-11-15: joins that changed nothing
+
+- Why: the compile's profile after the quick hash: Cranelift's
+  register allocator 27% of compiling, the rest of Cranelift 23%,
+  allocation and copying 21%, the emitter 12% (its joins, `Em::enter`,
+  5%), maps 6%, `sink` 5%.
+- Change: `enter_pads` first asks whether every branch left what is
+  known, what is owed and the bits written as they were before the
+  branch (a value chosen, a flag worked out: most joins). Then each
+  branch jumps to the join with nothing stored and nothing passed, and
+  the join knows what was known before: what the general way finds by
+  searching the owed fields of each branch against the others'.
+- Measured: One Must Fall to 400 M, `lazy`, 230 compiles, the IR and
+  the code the same to the instruction and the byte, the same end:
+  building 826 ms to 791; 97.59 G host instructions to 97.03 G. The
+  corpus (G an emulated second; Jetpack, Lemmings, One Must Fall):
+  `lazy` 0.672, 0.458, 0.855 to 0.671, 0.457, 0.851; `jit` 0.800,
+  0.643, 1.262 to 0.798, 0.642, 1.255.
+- Also looked at: Cranelift 0.137 keeps the register allocator's
+  working memory in the context between compiles (0.124, pinned here,
+  allocates it each time). It needs rustc 1.97; the tree builds with
+  1.90. Not changed.
+- Exactness: the same code.
+- Outcome: kept (COMMIT). `research/wasm-jit/README.md` goes in with
+  it: what a JIT core for WebAssembly can be.
 
 ## Open leads
 

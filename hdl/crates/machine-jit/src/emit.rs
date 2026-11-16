@@ -1725,6 +1725,45 @@ impl<'a, 'f> Em<'a, 'f> {
             }
             _ => {}
         }
+        // The branches left the machine's fields as they found them (what
+        // is known, what is owed, the bits written): most do (a value
+        // chosen, a flag worked out). Then nothing is stored or passed, and
+        // the join knows what was known before: what the general way below
+        // would find, without looking.
+        let untouched = ends.iter().all(|(st, _)| st.dirty == before.dirty && st.regs == before.regs && st.pieces == before.pieces)
+            && before.dirty.iter().all(|k| before.regs.contains_key(k))
+            && before.pieces.keys().all(|k| before.dirty.contains(k));
+        if untouched {
+            let nslots = before.slots.len();
+            let differ: Vec<usize> = (0..nslots)
+                .filter(|&i| {
+                    let first = ends[0].0.slots.get(i).copied().flatten();
+                    !ends.iter().all(|(e, _)| e.slots.get(i).copied().flatten() == first)
+                })
+                .collect();
+            for (st, pad) in &ends {
+                self.b.switch_to_block(*pad);
+                for &i in &differ {
+                    if let Some(Some(c)) = st.slots.get(i).copied() {
+                        let sv = self.slots[i];
+                        let x = self.konst(sv.n, c);
+                        self.b.def_var(sv.var, x);
+                    }
+                }
+                self.b.ins().jump(join, &[]);
+            }
+            self.b.seal_block(join);
+            self.b.switch_to_block(join);
+            self.live = true;
+            for i in 0..self.slots.len() {
+                let first = ends[0].0.slots[i];
+                self.slots[i].k = if ends.iter().all(|(e, _)| e.slots[i] == first) { first } else { None };
+            }
+            self.regs = before.regs.clone();
+            self.dirty = before.dirty.clone();
+            self.pieces = before.pieces.clone();
+            return;
+        }
         // A store some branch owes, where every branch has the same value
         // for the field (owed, or stored already: a branch that called out
         // stored it first), stays owed past the join; each branch stores

@@ -72,6 +72,17 @@ pub fn enter(name: &'static str, n: usize) {
     });
 }
 
+/// A scope named for the one it is in: `what` in `<the scope open>`.
+pub fn enter_in(what: &str, n: usize) {
+    let outer = CUR.with(|c| c.borrow().stack.last().copied().unwrap_or("(outside any scope)"));
+    // (Leaked: a name a pair, and few pairs.)
+    thread_local! {
+        static NAMES: RefCell<HashMap<(String, &'static str), &'static str>> = RefCell::new(HashMap::new());
+    }
+    let name = NAMES.with(|m| *m.borrow_mut().entry((what.to_string(), outer)).or_insert_with(|| Box::leak(format!("{what} in {outer}").into_boxed_str())));
+    enter(name, n);
+}
+
 pub fn exit(n: usize) {
     CUR.with(|c| {
         let mut c = c.borrow_mut();

@@ -1023,7 +1023,7 @@ impl Gen<'_> {
             e.store(std::mem::offset_of!(Self, tr_prev), machine_jit::N::U32, machine_jit::V::K(j.slot as u128));
         }});
         if !checked {{
-            let r = e.call(Self::jit_code_c as *const () as usize, &[(machine_jit::V::K(j.page as u128), machine_jit::N::U64), (machine_jit::V::K(j.stamp as u128), machine_jit::N::U64)], machine_jit::N::U32, true);
+            let r = e.call_aside(Self::jit_code_c as *const () as usize, &[(machine_jit::V::K(j.page as u128), machine_jit::N::U64), (machine_jit::V::K(j.stamp as u128), machine_jit::N::U64)], machine_jit::N::U32);
             e.exit_on(r);
         }}
         // Speculation: where the run is entered, the speculated registers
@@ -1337,7 +1337,7 @@ impl Gen<'_> {
                 let tw = e.load(std::mem::offset_of!(Self, tr_w), machine_jit::N::U64);
                 let changed = e.op(machine_jit::Op::Ne, w, tw, machine_jit::N::U64);
                 e.cold(changed, |e| {{
-                    let r = e.call(Self::jit_code_c as *const () as usize, &[(machine_jit::V::K(j.page as u128), machine_jit::N::U64), (machine_jit::V::K(j.stamp as u128), machine_jit::N::U64)], machine_jit::N::U32, true);
+                    let r = e.call_aside(Self::jit_code_c as *const () as usize, &[(machine_jit::V::K(j.page as u128), machine_jit::N::U64), (machine_jit::V::K(j.stamp as u128), machine_jit::N::U64)], machine_jit::N::U32);
                     let bad = e.op(machine_jit::Op::Ne, r, machine_jit::V::K(0), machine_jit::N::U32);
                     e.exit_if(bad, true, |_| {{}});
                 }});
@@ -1427,7 +1427,7 @@ impl Gen<'_> {
             // round or returns.)
             let need = need(e);
             e.cold(need, |e| {{
-                let _ = e.call(Self::jit_idle_c as *const () as usize, &[], machine_jit::N::U64, true);
+                let _ = e.call_aside(Self::jit_idle_c as *const () as usize, &[], machine_jit::N::U64);
                 code_check(e);
             }});
         }}

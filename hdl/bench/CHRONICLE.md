@@ -172,6 +172,8 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-15 | JIT | a fault found in a step that has stored nothing and called nothing leaves the run as it stood at the step's start, through one block a step, for the interpreter to make the step and find it (`Em::raise_or`); and a fn whose trials of inlining never fit is not tried (`Em::try_inline_of`) | One Must Fall to 400 M: 21% less IR, 24% less code, 107.35 G host instructions to 103.06 G. The corpus, `lazy`: Jetpack 0.699 to 0.693 G, Lemmings 0.480 to 0.468, One Must Fall 0.944 to 0.902 | kept | 02b6b82 |
 | 2026-11-15 | JIT | the gate leaves the run too: the reset line, shut down, halted, and an interrupt at its first call (the acknowledge) leave as a fault does, for the interpreter's prologue to find; and a way out of the run does not store what a step's prologue sets again (the latches, `cycles`, `fetched`, `win_len`, `accesses`...) | One Must Fall to 400 M, the same end each time: `lazy` 103.06 G host instructions to 100.63 G, its IR 934 K to 782 K; `jit` 168.33 G to 146.17 G, its IR 2,398 K to 1,472 K. The corpus, `lazy`: Jetpack 0.693 to 0.682, Lemmings 0.468 to 0.460, One Must Fall 0.902 to 0.881; `jit` now 0.819, 0.662, 1.304 | kept | ec72a50 |
 | 2026-11-15 | JIT | `HOT` measured again, now that a compile costs a quarter less | `lazy`, the corpus, G an emulated second (Jetpack, Lemmings, One Must Fall) at 4,096: 0.767, 0.504, 0.954; 8,192: 0.706, 0.483, 0.905; 11,585: 0.689, 0.463, 0.880; 16,384: 0.682, 0.460, 0.881; 23,170: 0.676, 0.451, 0.880; 32,768: 0.698, 0.455, 0.929. Flat from 11,585 to 23,170 | left at 16,384 | (no change) |
+| 2026-11-15 | JIT | ways out of the run that owe the same fields the same values share a block; the retiring's two calls (devices caught up, the run's code checked) do not store what a step's prologue sets (`Em::call_aside`) | One Must Fall to 400 M: `lazy` 782 K IR instructions to 741 K, 100.63 G host instructions to 100.12 G; `jit` 1,472 K to 1,367 K, 146.17 G to 145.41 G. The corpus: `lazy` as it was to 0.5%; `jit` 0.819, 0.662, 1.304 to 0.813, 0.651, 1.297 | kept | COMMIT |
+| 2026-11-15 | JIT | the retiring's calls as calls that touch only the board and the trace core's fields, the rest left owed | `jit`: 1,636 K IR instructions where 1,468 K, 170.65 G host instructions where 146.14 G: what a call stores, the ways out after it need not; `lazy`: another memory at the end | not kept | experiments/2026-11-15-retiring-calls-touching.patch |
 
 ## Entries
 
@@ -1547,18 +1549,72 @@ bus cycles, the devices caught up to it) and the hops between runs.
   be compiled much sooner; 23,170 is 1% better here and would keep a
   machine cold longer.
 
+### 2026-11-15: ways out shared; calls that store less
+
+- Why: the IR by fn again, after the faults and the gate (One Must
+  Fall, 720 M): under `lazy` 1.40 M emitted, a cold path's stores 22%
+  of it (constants 15%), retiring 7%, `translate` 6% where it was 18%;
+  under `jit` 2.15 M, a cold path's stores 33%, retiring 18%. By where
+  they are (`attr::enter_in`: "cold stores of constants in <scope>"):
+  under `jit` the retiring's cold paths 16% (the devices due, checked
+  after every step: a call, the run's code checked, a way out), the
+  gate's 10%.
+- Three changes tried.
+  Ways out shared (kept): `Em::exit` keys each way out by whether the
+  step is made and what is owed (each field, its constant or host
+  value, the bits written into it); one with a key seen since the step
+  (or its own part) began jumps to that one's block. (A host value
+  both owe is defined before both.)
+  The retiring's calls touching only what they touch (not kept): the
+  devices' catch-up as `call_touching` over the board, the code check
+  as `call_reading` over the board and the trace core's fields.
+  The same calls storing all but what a step's prologue sets
+  (`Em::call_aside`, kept): those fields stay owed, and a way out
+  drops them.
+- Measured. One Must Fall to 400 M instructions, IR instructions and
+  host instructions, `lazy` then `jit`:
+  before: 782 K, 100.63 G; 1,472 K, 146.17 G.
+  Ways out shared: 764 K, 100.10 G; 1,468 K, 146.14 G.
+  Calls touching: 834 K, 105.70 G; 1,636 K, 170.65 G, and under `lazy`
+  another memory and time at the end (not looked into: it went).
+  Calls aside (with the ways out shared): 741 K, 100.12 G; 1,367 K,
+  145.41 G. The same memory and time at the end as before, both.
+  The corpus (G an emulated second; Jetpack, Lemmings, One Must Fall):
+  `lazy` 0.682, 0.460, 0.881 to 0.680, 0.463, 0.877; `jit` 0.819,
+  0.662, 1.304 to 0.813, 0.651, 1.297.
+- What the one not kept shows: a call that stores everything owed is
+  what makes the ways out after it cost nothing; leaving fields owed
+  across it moves their stores to each of those, and there are more of
+  them.
+- Exactness: kept (the corpus: `jit` equals `emulate` from all 36
+  states, every claim kept; the full round).
+- Outcome: the first and third kept (COMMIT); the second not
+  (`experiments/2026-11-15-retiring-calls-touching.patch`). The cold
+  IR that is left costs a compile and nothing warm: 5 to 7% less of it
+  was half a percent of a run. A compile is 11 ms under `lazy`.
+
 ## Open leads
 
 - **What a compile costs** (2026-11-14: why a cold JIT is slow;
-  2026-11-15: the IR by the fn that emits it, and what followed): some
-  12 ms a run under `lazy` and 270 IR instructions a guest instruction
-  (it was 16 ms and 480), which is why `HOT` is 16,384 and a cold
-  machine is slow for long. Next:
-  the attribution run again (`MACHINE_JIT_ATTR`): what leads now that
-  `translate`'s faults and the gate's ways out are gone (the retiring;
-  the constants a way out still stores: the trace core's fields, the
-  lazy record, the code time);
-  the building itself (40% of a compile: 0.4 ms a step).
+  2026-11-15: the IR by the fn that emits it, and what followed): 11 ms
+  a run under `lazy` (it was 16), 260 IR instructions a guest
+  instruction (480). Trimming cold paths has stopped paying (ways out
+  shared). What would make a cold machine warm sooner is a first tier
+  that costs a tenth of this, so that `HOT` can be a tenth; and warm,
+  what the host runs a step, not what is compiled: attribute host
+  instructions as the IR was (the dispatcher between runs, the
+  retiring, the segment check, the devices).
+- **DOSBox's ways as knobs** (asked 2026-11-15; 36 host instructions a
+  guest instruction on One Must Fall where our compiled code was 73):
+  `timing: nominal(n)` (every instruction the same time: no timing
+  entry, no fetch charge; time goes free); the segment check folded by
+  speculating on the segment (exact); memory through a table of host
+  pointers a page, A20 as a remap (exact); runs chained in compiled
+  code (exact); `idle: skip`.
+- **A JIT for WebAssembly**: a second backend of the emitter writing
+  wasm modules at run time (as v86 does), the browser compiling them;
+  runs in batches a module, compiled in a worker; time in 64-bit
+  cycles (no i128); the passes over Cranelift's IR need their like.
 - **One Must Fall's intro** (1.5 G an emulated second, 400 host
   instructions a guest instruction: twice its menu).
 

@@ -287,6 +287,11 @@ struct State {
     pieces: HashMap<(usize, N), Vec<Piece>>,
 }
 
+/// What a way out of the run stores and answers: whether its step is
+/// made, the step, and each field owed with what it holds (a constant or
+/// a host value, and the bits written into it).
+type ExitKey = (bool, usize, Vec<((usize, N), Option<Known>, Vec<Piece>)>);
+
 /// A step past its gate (`Em::step_body_begin`): what was known and owed
 /// there, the clock's variables there, where the IR stood, and the block
 /// that leaves the run as it stood there (`Em::raise_or`), once one is
@@ -489,11 +494,15 @@ pub struct Em<'a, 'f> {
     /// Fields no one reads after the run is left before they are written
     /// again (`dead_at_exit`): a way out does not store them.
     dead: Vec<usize>,
+    /// The ways out of the run made since the step (or its own part)
+    /// began, by what each owed: another that owes the same goes the same
+    /// way (`exit`).
+    exits: Vec<(ExitKey, Block)>,
 }
 
 impl<'a, 'f> Em<'a, 'f> {
     pub(crate) fn new(b: &'a mut FunctionBuilder<'f>, ptr: Type, cc: CallConv, m: Value, out: Block, made_base: Variable) -> Self {
-        Em { b, ptr, cc, m, out, k: 0, live: false, leaving: false, slots: Vec::new(), regs: HashMap::new(), sigs: HashMap::new(), regions: Vec::new(), epochs: None, volatile: Vec::new(), bumped: false, code_calls: 0, trial_limit: None, trial_over: false, wasted: 0, trial_failed: false, dirty: Vec::new(), consts: 0, ret_exits: Vec::new(), next_ret_exit: None, pieces: HashMap::new(), made_base, first: None, steps: 0, plan: None, seen: None, loop_params: Vec::new(), entry_pads: HashMap::new(), repeat_plans: Vec::new(), repeat_seen: Vec::new(), repeat_n: 0, repeat_in_first: false, repeat_stack: Vec::new(), sels: HashMap::new(), facts: HashMap::new(), bits: HashMap::new(), combos: HashMap::new(), clock: None, body: None, gate_leaves: false, dead: Vec::new() }
+        Em { b, ptr, cc, m, out, k: 0, live: false, leaving: false, slots: Vec::new(), regs: HashMap::new(), sigs: HashMap::new(), regions: Vec::new(), epochs: None, volatile: Vec::new(), bumped: false, code_calls: 0, trial_limit: None, trial_over: false, wasted: 0, trial_failed: false, dirty: Vec::new(), consts: 0, ret_exits: Vec::new(), next_ret_exit: None, pieces: HashMap::new(), made_base, first: None, steps: 0, plan: None, seen: None, loop_params: Vec::new(), entry_pads: HashMap::new(), repeat_plans: Vec::new(), repeat_seen: Vec::new(), repeat_n: 0, repeat_in_first: false, repeat_stack: Vec::new(), sels: HashMap::new(), facts: HashMap::new(), bits: HashMap::new(), combos: HashMap::new(), clock: None, body: None, gate_leaves: false, dead: Vec::new(), exits: Vec::new() }
     }
 
     /// Code is being emitted (not after an exit or a return).
@@ -797,7 +806,7 @@ impl<'a, 'f> Em<'a, 'f> {
         for (off, n) in std::mem::take(&mut self.dirty) {
             if attr_cold {
                 let konst = matches!(self.regs.get(&(off, n)), Some(Known::K(_))) && !self.pieces.contains_key(&(off, n));
-                crate::attr::enter(if konst { "(a cold path's stores: constants)" } else { "(a cold path's stores: values)" }, self.b.func.dfg.num_insts());
+                crate::attr::enter_in(if konst { "cold stores of constants" } else { "cold stores of values" }, self.b.func.dfg.num_insts());
             }
             // A field written in bits keeps them, stored (what it is known
             // to be is still so): a branch that stored it and one that owes
@@ -2148,6 +2157,9 @@ impl<'a, 'f> Em<'a, 'f> {
     /// The step's own part ends: its leaving block has every way in.
     fn body_end(&mut self) {
         self.gate_leaves = false;
+        for (_, b) in std::mem::take(&mut self.exits) {
+            self.b.seal_block(b);
+        }
         if let Some(bail) = self.body.take().and_then(|b| b.bail) {
             self.b.seal_block(bail);
         }
@@ -2533,11 +2545,31 @@ impl<'a, 'f> Em<'a, 'f> {
         if !self.live {
             return;
         }
+        self.drop_dead();
+        // Ways out that owe the same fields the same values store them
+        // once: the first makes the block, the others jump to it. (A host
+        // value both owe is defined before both, so before the block; the
+        // clock's ticks and the steps made are variables.)
+        static APART: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*APART.get_or_init(|| std::env::var_os("MACHINE_JIT_NO_BAIL").is_some()) {
+            let mut owed: Vec<((usize, N), Option<Known>, Vec<Piece>)> =
+                self.dirty.iter().map(|d| (*d, self.regs.get(d).copied(), self.pieces.get(d).cloned().unwrap_or_default())).collect();
+            owed.sort_by_key(|o| (o.0 .0, o.0 .1.width()));
+            let key: ExitKey = (made, self.k, owed);
+            if let Some((_, blk)) = self.exits.iter().find(|x| x.0 == key) {
+                self.b.ins().jump(*blk, &[]);
+                self.live = false;
+                return;
+            }
+            let blk = self.b.create_block();
+            self.b.ins().jump(blk, &[]);
+            self.b.switch_to_block(blk);
+            self.exits.push((key, blk));
+        }
         // A way out of the run: rare (`sink`).
         if let Some(b) = self.b.current_block() {
             self.b.set_cold_block(b);
         }
-        self.drop_dead();
         self.flush();
         let c = self.b.ins().iconst(types::I32, self.k as i64 + made as i64);
         let bv = self.b.use_var(self.made_base);
@@ -2616,6 +2648,26 @@ impl<'a, 'f> Em<'a, 'f> {
     /// the cycles, the bus).
     pub fn call_touching(&mut self, f: usize, args: &[(V, N)], ret: N, touched: &[(usize, usize)]) -> V {
         self.call_with(f, args, ret, false, Some(Fx::Touch(touched)))
+    }
+
+    /// A call that reads and writes none of the processor's fields that a
+    /// step's prologue sets (`dead_at_exit`) and changes nothing the code
+    /// knows but the volatile fields (the devices caught up, the run's code
+    /// checked): everything else owed is stored, those stay owed (a way
+    /// out drops them; a call that may read them stores them).
+    pub fn call_aside(&mut self, f: usize, args: &[(V, N)], ret: N) -> V {
+        let kept = std::mem::take(&mut self.dirty);
+        let (aside, owed): (Vec<(usize, N)>, Vec<(usize, N)>) = kept.into_iter().partition(|(off, _)| self.dead.contains(off));
+        self.dirty = owed;
+        let r = self.call_with(f, args, ret, true, None);
+        if self.live {
+            for d in aside {
+                if !self.dirty.contains(&d) {
+                    self.dirty.push(d);
+                }
+            }
+        }
+        r
     }
 
     /// `call_touching`, for a call that writes no memory (a bus read):

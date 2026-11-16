@@ -1,0 +1,58 @@
+# Applies to 06119f7. The retiring's calls (the devices caught up, the run's code checked) as
+# calls that touch only the board and the trace core's fields: what else is owed stays owed.
+# Not kept: more IR, not less (see CHRONICLE.md, 2026-11-15: ways out shared; calls that store less).
+diff --git a/hdl/crates/machine-model/src/gen/jit.rs b/hdl/crates/machine-model/src/gen/jit.rs
+index 4e7584e..030007e 100644
+--- a/hdl/crates/machine-model/src/gen/jit.rs
++++ b/hdl/crates/machine-model/src/gen/jit.rs
+@@ -886,6 +886,21 @@ impl Gen<'_> {
+             r
+         }}, |e| Self::jm_access(e, a, n, v, &[], b, shim, pure))
+     }}
++    /// What `jit_code_c` reads and writes of the machine (`jit_code_ok`):
++    /// the trace core's key, epochs and current run, and the board.
++    fn jit_code_touches() -> [(usize, usize); 9] {{
++        [
++            (std::mem::offset_of!(Self, tr_w), 8),
++            (std::mem::offset_of!(Self, tr_cur), 4),
++            (std::mem::offset_of!(Self, tr_on), 1),
++            (std::mem::offset_of!(Self, tr_prev), 4),
++            (std::mem::offset_of!(Self, tr_bkey), 8),
++            (std::mem::offset_of!(Self, tr_epoch), 8),
++            (std::mem::offset_of!(Self, tr_aepoch), 8),
++            (std::mem::offset_of!(Self, tr_kepoch), 8),
++            (std::mem::offset_of!(Self, bus), std::mem::size_of::<B>()),
++        ]
++    }}
+     /// `step`'s prologue, for a lowered step whose gate does not lower: 0
+     /// when the instruction is to run, else 1 (the step was made another
+     /// way: reset, shut down, an interrupt, halted).
+@@ -1023,7 +1038,7 @@ impl Gen<'_> {
+             e.store(std::mem::offset_of!(Self, tr_prev), machine_jit::N::U32, machine_jit::V::K(j.slot as u128));
+         }});
+         if !checked {{
+-            let r = e.call(Self::jit_code_c as *const () as usize, &[(machine_jit::V::K(j.page as u128), machine_jit::N::U64), (machine_jit::V::K(j.stamp as u128), machine_jit::N::U64)], machine_jit::N::U32, true);
++            let r = e.call_reading(Self::jit_code_c as *const () as usize, &[(machine_jit::V::K(j.page as u128), machine_jit::N::U64), (machine_jit::V::K(j.stamp as u128), machine_jit::N::U64)], machine_jit::N::U32, &Self::jit_code_touches());
+             e.exit_on(r);
+         }}
+         // Speculation: where the run is entered, the speculated registers
+@@ -1337,7 +1352,7 @@ impl Gen<'_> {
+                 let tw = e.load(std::mem::offset_of!(Self, tr_w), machine_jit::N::U64);
+                 let changed = e.op(machine_jit::Op::Ne, w, tw, machine_jit::N::U64);
+                 e.cold(changed, |e| {{
+-                    let r = e.call(Self::jit_code_c as *const () as usize, &[(machine_jit::V::K(j.page as u128), machine_jit::N::U64), (machine_jit::V::K(j.stamp as u128), machine_jit::N::U64)], machine_jit::N::U32, true);
++                    let r = e.call_reading(Self::jit_code_c as *const () as usize, &[(machine_jit::V::K(j.page as u128), machine_jit::N::U64), (machine_jit::V::K(j.stamp as u128), machine_jit::N::U64)], machine_jit::N::U32, &Self::jit_code_touches());
+                     let bad = e.op(machine_jit::Op::Ne, r, machine_jit::V::K(0), machine_jit::N::U32);
+                     e.exit_if(bad, true, |_| {{}});
+                 }});
+@@ -1427,7 +1442,9 @@ impl Gen<'_> {
+             // round or returns.)
+             let need = need(e);
+             e.cold(need, |e| {{
+-                let _ = e.call(Self::jit_idle_c as *const () as usize, &[], machine_jit::N::U64, true);
++                // (The devices: the board's own fields, none of the
++                // processor's; what the code owes of those stays owed.)
++                let _ = e.call_touching(Self::jit_idle_c as *const () as usize, &[], machine_jit::N::U64, &[(std::mem::offset_of!(Self, bus), std::mem::size_of::<B>())]);
+                 code_check(e);
+             }});
+         }}

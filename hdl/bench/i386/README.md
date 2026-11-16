@@ -719,5 +719,5 @@ One Must Fall 2097, its main menu (music playing; Enter at 45 s), 160 s to 240 s
 
 (The Jetpack rows of the tables above were measured with DOSBox free to
 write the disk image; since 2026-11-16 `dosbox_bench.py` gives it a copy.
-Run again that day with pristine copies, `lazy` and DOSBox came out as
-above to the figure shown.)
+`lazy`'s rows came out the same when run again that day; DOSBox's were
+not run again at these rates.)

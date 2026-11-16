@@ -184,6 +184,8 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-16 | concession | `devices: lazy(<time>)`: a device caught up less than so long ago is not caught up again before an access (a register written that early, a status read that stale); what it raises by itself comes when due. A profile `coarse` on the 386 AT at 10 microseconds | host instructions a guest instruction, the guest's rate the same (2.57, 3.49, 5.37 M a second): Lemmings 116 to 107, Jetpack 169 to 150, One Must Fall 95 to 92; the corpus 128.6, 141.7, 177.4 to 122.2, 134.5, 174.9. DOSBox's dynamic core: 63, 59, 35. From shared states: the same samples and FM output, a frame within 73 cells of 43,200 | kept | 138a43c |
 | 2026-11-16 | measurement | a guest instruction's host instructions by where they are spent, in each game's window under `coarse` (perf by symbol; the dispatcher's counts of steps compiled, replayed, made one at a time: `trace_counts` 8 to 11), and what the segment check costs | 96 to 98% of steps are compiled. Lemmings 107: compiled code 47, the VGA's model 19 and the shims to it 16, dispatcher 8. Jetpack 150: compiled 66, dispatcher 23 (a run is 15 steps), devices 28, interpreter 12. One Must Fall 92: compiled 49, dispatcher 14, devices 10, compiling 9. DOSBox's dynamic core in all: 63, 59, 35. Without the segment check: 104, 142, 87 | kept (the counts); the check's knob not built | c594ee3 |
 | 2026-11-16 | JIT | runs chained in compiled code by a shim: at a run's end, the devices not due, `jit_chain_c` does what the dispatcher does between two runs and answers the next run's code, which is called | over half the entries chained (1.36 M of 2.53 M in Jetpack), the same end under `jit`; host instructions a guest instruction, chained and with the shim answering 0: Lemmings 109.6 and 110.2, Jetpack 158.1 and 161.2, One Must Fall 100.4 and 98.6, where the build without it has 107, 150, 92 | not kept | experiments/2026-11-16-chain-by-shim.patch |
+| 2026-11-16 | measurement | the steps replayed by run (`trace_report`), and compiled code's host instructions by a step's part (`Em::part`, `bench/jit_parts.py`) | Jetpack to 180 s: 29.1 M steps replayed in the runs kept, 9.7 M in runs since compiled, 1.0 M in runs recorded again; a loop of seven instructions under `jit`: 45.9 host instructions a guest instruction (retiring 13.6, timing and semantics 12.6, no tag 10.7, gate 8.4) | kept | THIS |
+| 2026-11-16 | JIT | what is computed and never used taken out before Cranelift (`sink::dce`) | the loop: 691 of 2552 IR instructions gone, 14560 to 13912 bytes, 46.3 to 45.9 host instructions a guest instruction; the corpus, `coarse`: 134.5, 122.2, 174.9 to 134.3, 122.2, 174.7 | kept | THIS |
 
 ## Entries
 
@@ -1904,6 +1906,58 @@ bus cycles, the devices caught up to it) and the hops between runs.
   is the steps not compiled (replayed: 3% of them, a sixth of its host
   instructions with the interpreter's fns), not the going between
   runs.
+
+### 2026-11-16: the steps replayed, and compiled code by a step's part
+
+- Idea: after the chain (above), what is left is the steps not
+  compiled and the compiled code itself; neither had been looked at by
+  where.
+- Change: `Trace.replayed` (the steps of a run the replay loop made;
+  carried when a run is recorded again), and `trace_report` lists the
+  runs by it. `Em::part`: a compiled step's code carries the step and
+  its part (gate and checks, decode state and fetch, timing entry and
+  semantics, retiring) as its source location, which `MACHINE_JIT_BIN`
+  writes; `bench/jit_parts.py` gives a profile's samples by part.
+- Measured, replayed (Jetpack, `coarse`, free ROMs, to 180 s): 29.1 M
+  steps replayed in the 2598 runs kept; 9.7 M of them in runs since
+  compiled (replayed before the 16384th entry), 1.0 M in runs not
+  compiled that were recorded again. The rest are runs entered 6 to
+  12 thousand times, not yet at the threshold (a lower threshold was
+  measured 2026-11-15 and did not pay: a compile costs more than those
+  replays).
+- Measured, compiled (`perf stat` instructions:u, N steps less fewer;
+  `perf record` for the parts). `bench_hot_loop` (seven 16-bit
+  instructions, Board386Vga, `jit`): 45.9 host instructions a guest
+  instruction, 50.7 with the first tier only. By part: retiring 13.6,
+  timing and semantics 12.6, no tag (entry, ways out, what the passes
+  made) 10.7, gate 8.4. `xor bx,ax` 11 each time; `mov dx,[si]` 74,
+  half of it retiring. The games, `coarse`, the second half of each
+  run from power-on (so with start-up; scaled to the windows' 150, 92,
+  107): Jetpack semantics 27.8, no tag 17.1, retiring 15.0, gate 4.1,
+  outside 85.2; One Must Fall 25.9, 8.8, 8.2, 2.4, outside 45.8;
+  Lemmings 17.5, 16.5, 8.0, 2.4, fetch 7.3, outside 55.2.
+- Exactness: nothing that runs is changed.
+- Outcome: kept.
+
+### 2026-11-16: what is never used taken out
+
+- Idea: the emitter reads a bundle whole to pass it and works out
+  flags the next instruction writes over; Cranelift's optimiser is off
+  in the first tier, so all of it is compiled.
+- Change: `sink::dce`, after `prune`: an instruction that only
+  computes, or a load that cannot trap, whose results nothing uses,
+  and then what only it used (`MACHINE_JIT_NO_DCE`: left in).
+- Measured: the loop above: 691 of 2552 IR instructions gone, the code
+  14560 to 13912 bytes, 46.3 to 45.9 host instructions a guest
+  instruction (same binary, with and without). The corpus
+  (`corpus_bench.py`, `coarse`, host instructions a guest instruction,
+  Jetpack, Lemmings, One Must Fall): 134.5, 122.2, 174.9 before;
+  134.3, 122.2, 174.7. `jit`: 0.734, 0.577, 1.136 G an emulated second
+  (0.734, 0.576, 1.138).
+- Exactness: exact; the corpus contracts hold for `jit`, `blocks`,
+  `lazy`, `coarse`, and the round passes.
+- Outcome: kept, for a tenth of a percent in the games: what was dead
+  was mostly not on the path that runs.
 
 ## Open leads
 

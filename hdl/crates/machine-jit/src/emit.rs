@@ -570,7 +570,7 @@ impl<'a, 'f> Em<'a, 'f> {
                 self.trial_limit = limit;
                 self.b.switch_to_block(block);
                 self.k = k;
-                self.b.set_srcloc(cranelift_codegen::ir::SourceLoc::new(k as u32));
+                self.b.set_srcloc(cranelift_codegen::ir::SourceLoc::new((k as u32) << 3));
                 self.regs.clear();
                 self.pieces.clear();
                 self.dirty.clear();
@@ -598,7 +598,7 @@ impl<'a, 'f> Em<'a, 'f> {
         self.k = k;
         self.live = true;
         // The step's code carries its number, for reading dumps and profiles.
-        self.b.set_srcloc(cranelift_codegen::ir::SourceLoc::new(k as u32));
+        self.b.set_srcloc(cranelift_codegen::ir::SourceLoc::new((k as u32) << 3));
         // Entered from the switch too: nothing is known.
         if entry {
             self.regs.clear();
@@ -2314,6 +2314,15 @@ impl<'a, 'f> Em<'a, 'f> {
         self.exit(false);
         (self.regs, self.dirty, self.pieces) = here;
         self.live = false;
+    }
+
+    /// The step's code from here is its part `p` (0 its gate and checks, 1
+    /// its decode state and fetch, 2 its timing entry and semantics, 3 its
+    /// retiring): the code's source location is the step times 8 plus the
+    /// part (`MACHINE_JIT_BIN` writes the map: a profile's samples by step
+    /// and part).
+    pub fn part(&mut self, p: u32) {
+        self.b.set_srcloc(cranelift_codegen::ir::SourceLoc::new((self.k as u32) << 3 | (p & 7)));
     }
 
     /// `MACHINE_JIT_ATTR`: what is emitted from here is `name`'s (a lowered

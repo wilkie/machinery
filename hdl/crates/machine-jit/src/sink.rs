@@ -75,6 +75,54 @@ pub fn prune(func: &mut Function) -> usize {
     gone
 }
 
+/// What is worked out and never used, taken out: an instruction that only
+/// computes (or loads from the machine: a load that cannot trap) whose
+/// results nothing uses, and then what only it used. The emitter reads a
+/// bundle whole to pass it (a segment's eleven fields for the two a check
+/// looks at) and works flags out that the next instruction writes over;
+/// Cranelift, its optimiser off, would compile all of it, on the common
+/// path. How many instructions left.
+pub fn dce(func: &mut Function) -> usize {
+    let mut uses: SecondaryMap<Value, u32> = SecondaryMap::new();
+    let mut insts: Vec<Inst> = Vec::new();
+    for b in func.layout.blocks() {
+        for inst in func.layout.block_insts(b) {
+            insts.push(inst);
+            for v in func.dfg.inst_values(inst) {
+                uses[func.dfg.resolve_aliases(v)] += 1;
+            }
+        }
+    }
+    let removable = |func: &Function, inst: Inst| -> bool {
+        match func.dfg.insts[inst] {
+            InstructionData::Load { flags, .. } => flags.notrap(),
+            _ => pure(func, inst),
+        }
+    };
+    let dead = |func: &Function, uses: &SecondaryMap<Value, u32>, inst: Inst| removable(func, inst) && func.dfg.inst_results(inst).iter().all(|r| uses[*r] == 0);
+    let mut work: Vec<Inst> = insts.iter().copied().filter(|i| dead(func, &uses, *i)).collect();
+    let mut gone = 0;
+    while let Some(inst) = work.pop() {
+        if func.layout.inst_block(inst).is_none() {
+            continue;
+        }
+        let args: Vec<Value> = func.dfg.inst_values(inst).map(|v| func.dfg.resolve_aliases(v)).collect();
+        func.layout.remove_inst(inst);
+        gone += 1;
+        for v in args {
+            uses[v] -= 1;
+            if uses[v] == 0 {
+                if let ValueDef::Result(def, _) = func.dfg.value_def(v) {
+                    if func.layout.inst_block(def).is_some() && dead(func, &uses, def) {
+                        work.push(def);
+                    }
+                }
+            }
+        }
+    }
+    gone
+}
+
 fn cold_blocks(func: &Function) -> EntitySet<Block> {
     let mut cold: EntitySet<Block> = EntitySet::new();
     let Some(entry) = func.layout.entry_block() else { return cold };

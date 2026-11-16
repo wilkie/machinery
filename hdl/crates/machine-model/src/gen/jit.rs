@@ -67,14 +67,14 @@ impl Gen<'_> {
         if !self.jit {
             return "";
         }
-        "    /// Compiled code for the run after its first instruction, what each\n    /// of its steps was compiled with, and how often the run has been\n    /// entered.\n    pub code: machine_jit::Code,\n    pub jit_steps: Vec<JitStep>,\n    pub hits: u32,\n    /// Entries its guard turned away: past a few, it is compiled again\n    /// for the values then.\n    pub guard_fails: u32,\n    /// The steps its compiled code has made, and the tier it is compiled\n    /// at (0 quick; past `HOT2` steps a step, compiled again optimised).\n    pub exec: u64,\n    pub tier: u8,\n    /// Every entry at its start, and how often it was recorded again over\n    /// itself, kept through that (`trace_report`).\n    pub seen: u64,\n    pub again: u32,\n"
+        "    /// Compiled code for the run after its first instruction, what each\n    /// of its steps was compiled with, and how often the run has been\n    /// entered.\n    pub code: machine_jit::Code,\n    pub jit_steps: Vec<JitStep>,\n    pub hits: u32,\n    /// Entries its guard turned away: past a few, it is compiled again\n    /// for the values then.\n    pub guard_fails: u32,\n    /// The steps its compiled code has made, and the tier it is compiled\n    /// at (0 quick; past `HOT2` steps a step, compiled again optimised).\n    pub exec: u64,\n    pub tier: u8,\n    /// Every entry at its start, and how often it was recorded again over\n    /// itself, kept through that (`trace_report`).\n    pub seen: u64,\n    pub again: u32,\n    /// The steps of it made by the replay loop, not by compiled code.\n    pub replayed: u64,\n"
     }
 
     pub(crate) fn jit_trace_init(&self) -> &'static str {
         if !self.jit {
             return "";
         }
-        "code: machine_jit::Code::default(), jit_steps: Vec::new(), hits: 0, guard_fails: 0, exec: 0, tier: 0, seen: 0, again: 0, "
+        "code: machine_jit::Code::default(), jit_steps: Vec::new(), hits: 0, guard_fails: 0, exec: 0, tier: 0, seen: 0, again: 0, replayed: 0, "
     }
 
     /// What a compiled step is compiled with (beside the trace types).
@@ -1104,6 +1104,7 @@ impl Gen<'_> {
         e.step_body_begin(&[(std::mem::offset_of!(Self, tr_on), machine_jit::N::Bool, 0), (std::mem::offset_of!(Self, tr_prev), machine_jit::N::U32, j.slot as u128)]);
         e.scope_reset();
         e.scope_enter("(step: decode state and fetch)");
+        e.part(1);
         // Past the gate, the step is the instruction's: what an interrupt's
         // path (which left the run) forgot holds again.
         assume(e);
@@ -1219,6 +1220,7 @@ impl Gen<'_> {
         JIT_PHASE.with(|p| {{ let mut v = p.get(); v[1] = e.ir_len(); p.set(v); }});
         e.scope_reset();
         e.scope_enter("(step: timing entry and the instruction's own)");
+        e.part(2);
         // The instruction: its timing entry on the state before it, then
         // its semantics.
         // `last`, as `run_<name>` sets it before the instruction runs (a
@@ -1255,6 +1257,7 @@ impl Gen<'_> {
         JIT_PHASE.with(|p| {{ let mut v = p.get(); v[2] = e.ir_len(); p.set(v); }});
         e.scope_reset();
         e.scope_enter("(step: retiring)");
+        e.part(3);
         // Retired in host code: the time (serial: the fetch for a step that
         // reached no bus space, then the cycles, the code unit and time
         // starting over; overlapped: what execution adds beyond the

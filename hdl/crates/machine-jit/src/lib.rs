@@ -204,6 +204,9 @@ impl Engine {
         // (Cranelift does not move code at `opt_level=none`: this does.)
         // What cannot run (abandoned trials of inlining) leaves first.
         let pruned = if std::env::var_os("MACHINE_JIT_NO_PRUNE").is_none() { sink::prune(&mut ctx.func) } else { 0 };
+        // What is computed and never used leaves too (`MACHINE_JIT_NO_DCE`:
+        // stays, to compare).
+        let dead = if std::env::var_os("MACHINE_JIT_NO_DCE").is_none() { sink::dce(&mut ctx.func) } else { 0 };
         if std::env::var_os("MACHINE_JIT_NO_SINK").is_none() {
             sink::factor_params(&mut ctx.func);
             sink::sink_cold(&mut ctx.func);
@@ -228,7 +231,7 @@ impl Engine {
             let t3 = std::time::Instant::now();
             let bytes = ctx.compiled_code().map_or(0, |c| c.code_buffer().len());
             eprintln!(
-                "machine-jit stats: {name} steps {steps} insts {insts} blocks {blocks} pruned {pruned} bytes {bytes} build {} twice {} sink {} cranelift {}",
+                "machine-jit stats: {name} steps {steps} insts {insts} blocks {blocks} pruned {pruned} dead {dead} bytes {bytes} build {} twice {} sink {} cranelift {}",
                 (t1 - t0).as_micros(), built_twice as u8, (t2 - t1).as_micros(), (t3 - t2).as_micros()
             );
         }

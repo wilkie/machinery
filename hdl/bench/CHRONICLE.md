@@ -172,7 +172,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-15 | JIT | a fault found in a step that has stored nothing and called nothing leaves the run as it stood at the step's start, through one block a step, for the interpreter to make the step and find it (`Em::raise_or`); and a fn whose trials of inlining never fit is not tried (`Em::try_inline_of`) | One Must Fall to 400 M: 21% less IR, 24% less code, 107.35 G host instructions to 103.06 G. The corpus, `lazy`: Jetpack 0.699 to 0.693 G, Lemmings 0.480 to 0.468, One Must Fall 0.944 to 0.902 | kept | 02b6b82 |
 | 2026-11-15 | JIT | the gate leaves the run too: the reset line, shut down, halted, and an interrupt at its first call (the acknowledge) leave as a fault does, for the interpreter's prologue to find; and a way out of the run does not store what a step's prologue sets again (the latches, `cycles`, `fetched`, `win_len`, `accesses`...) | One Must Fall to 400 M, the same end each time: `lazy` 103.06 G host instructions to 100.63 G, its IR 934 K to 782 K; `jit` 168.33 G to 146.17 G, its IR 2,398 K to 1,472 K. The corpus, `lazy`: Jetpack 0.693 to 0.682, Lemmings 0.468 to 0.460, One Must Fall 0.902 to 0.881; `jit` now 0.819, 0.662, 1.304 | kept | ec72a50 |
 | 2026-11-15 | JIT | `HOT` measured again, now that a compile costs a quarter less | `lazy`, the corpus, G an emulated second (Jetpack, Lemmings, One Must Fall) at 4,096: 0.767, 0.504, 0.954; 8,192: 0.706, 0.483, 0.905; 11,585: 0.689, 0.463, 0.880; 16,384: 0.682, 0.460, 0.881; 23,170: 0.676, 0.451, 0.880; 32,768: 0.698, 0.455, 0.929. Flat from 11,585 to 23,170 | left at 16,384 | (no change) |
-| 2026-11-15 | JIT | ways out of the run that owe the same fields the same values share a block; the retiring's two calls (devices caught up, the run's code checked) do not store what a step's prologue sets (`Em::call_aside`) | One Must Fall to 400 M: `lazy` 782 K IR instructions to 741 K, 100.63 G host instructions to 100.12 G; `jit` 1,472 K to 1,367 K, 146.17 G to 145.41 G. The corpus: `lazy` as it was to 0.5%; `jit` 0.819, 0.662, 1.304 to 0.813, 0.651, 1.297 | kept | COMMIT |
+| 2026-11-15 | JIT | ways out of the run that owe the same fields the same values share a block; the retiring's two calls (devices caught up, the run's code checked) do not store what a step's prologue sets (`Em::call_aside`) | One Must Fall to 400 M: `lazy` 782 K IR instructions to 741 K, 100.63 G host instructions to 100.12 G; `jit` 1,472 K to 1,367 K, 146.17 G to 145.41 G. The corpus: `lazy` as it was to 0.5%; `jit` 0.819, 0.662, 1.304 to 0.813, 0.651, 1.297 | kept | 23bdd46 |
 | 2026-11-15 | JIT | the retiring's calls as calls that touch only the board and the trace core's fields, the rest left owed | `jit`: 1,636 K IR instructions where 1,468 K, 170.65 G host instructions where 146.14 G: what a call stores, the ways out after it need not; `lazy`: another memory at the end | not kept | experiments/2026-11-15-retiring-calls-touching.patch |
 
 ## Entries
@@ -1588,7 +1588,7 @@ bus cycles, the devices caught up to it) and the hops between runs.
   them.
 - Exactness: kept (the corpus: `jit` equals `emulate` from all 36
   states, every claim kept; the full round).
-- Outcome: the first and third kept (COMMIT); the second not
+- Outcome: the first and third kept (23bdd46); the second not
   (`experiments/2026-11-15-retiring-calls-touching.patch`). The cold
   IR that is left costs a compile and nothing warm: 5 to 7% less of it
   was half a percent of a run. A compile is 11 ms under `lazy`.

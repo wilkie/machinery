@@ -183,6 +183,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-16 | concession | a profile `quick`: `lazy` with `timing: approximate` (a fetch charged as if every code unit were fetched in turn) | fewer host instructions an emulated second (the windows: 0.30, 0.59, 0.51 G to 0.24, 0.45, 0.33) because fewer guest instructions run in one (2.57, 3.49, 5.37 M to 2.06, 2.52, 3.36): a slower 386, at the same 116, 181, 99 host instructions each (`lazy`: 116, 169, 95). Against DOSBox set to the same rate: 1.6, 2.6, 2.4 times, as before | not kept | experiments/2026-11-16-quick-profile.patch |
 | 2026-11-16 | concession | `devices: lazy(<time>)`: a device caught up less than so long ago is not caught up again before an access (a register written that early, a status read that stale); what it raises by itself comes when due. A profile `coarse` on the 386 AT at 10 microseconds | host instructions a guest instruction, the guest's rate the same (2.57, 3.49, 5.37 M a second): Lemmings 116 to 107, Jetpack 169 to 150, One Must Fall 95 to 92; the corpus 128.6, 141.7, 177.4 to 122.2, 134.5, 174.9. DOSBox's dynamic core: 63, 59, 35. From shared states: the same samples and FM output, a frame within 73 cells of 43,200 | kept | 138a43c |
 | 2026-11-16 | measurement | a guest instruction's host instructions by where they are spent, in each game's window under `coarse` (perf by symbol; the dispatcher's counts of steps compiled, replayed, made one at a time: `trace_counts` 8 to 11), and what the segment check costs | 96 to 98% of steps are compiled. Lemmings 107: compiled code 47, the VGA's model 19 and the shims to it 16, dispatcher 8. Jetpack 150: compiled 66, dispatcher 23 (a run is 15 steps), devices 28, interpreter 12. One Must Fall 92: compiled 49, dispatcher 14, devices 10, compiling 9. DOSBox's dynamic core in all: 63, 59, 35. Without the segment check: 104, 142, 87 | kept (the counts); the check's knob not built | c594ee3 |
+| 2026-11-16 | JIT | runs chained in compiled code by a shim: at a run's end, the devices not due, `jit_chain_c` does what the dispatcher does between two runs and answers the next run's code, which is called | over half the entries chained (1.36 M of 2.53 M in Jetpack), the same end under `jit`; host instructions a guest instruction, chained and with the shim answering 0: Lemmings 109.6 and 110.2, Jetpack 158.1 and 161.2, One Must Fall 100.4 and 98.6, where the build without it has 107, 150, 92 | not kept | experiments/2026-11-16-chain-by-shim.patch |
 
 ## Entries
 
@@ -1863,15 +1864,55 @@ bus cycles, the devices caught up to it) and the hops between runs.
   and outside it the dispatcher is the most in two games of three: a
   run that goes to the next without leaving compiled code (open leads).
 
+### 2026-11-16: runs chained by a shim
+
+- Idea: the dispatcher is 23 of Jetpack's 150 host instructions a guest
+  instruction and a run is 15 steps, so some 270 host instructions a
+  trip (the last entry); a run that goes to the next in compiled code
+  saves the loop around the dispatcher and its way in and out.
+- Change: at a run's last step, when the processor runs and no device
+  is due, compiled code calls `jit_chain_c(made)`: the board's key
+  looked at, the link followed (`jit_follow`), the steps left, the next
+  run's code unwritten (`jit_code_ok`), as `jit_burst` and `jit_enter`
+  do; it answers the code's address, which the run calls
+  (`Em::call_code`), adding the steps it made to its own. At most 32
+  deep. `MACHINE_JIT_NO_CHAIN`: the shim answers 0.
+- Measured. It works: in Jetpack to 200 M instructions 1.36 M of the
+  2.53 M entries into compiled code are chained (140 K refused: no
+  link), and under `jit` the memory and the time at the end are the
+  same chained or not (Jetpack to 200 M, One Must Fall to 400 M).
+  Under `coarse` One Must Fall ends otherwise (the devices are caught
+  up where the dispatcher is passed; an approximate profile's runs are
+  not the same runs).
+  But, `coarse`, each game's window, host instructions a guest
+  instruction: chained 109.6, 158.1, 100.4 (Lemmings, Jetpack, One
+  Must Fall); the same build with the shim answering 0: 110.2, 161.2,
+  98.6; the build without any of it: 107.0, 149.7, 92.1. The chain
+  saves 2% in Jetpack and costs 2% in One Must Fall, and having it at
+  every run's end costs 3 to 7% whether it is taken or not (the
+  devices asked, a call that stores all that is owed, more to
+  compile).
+- What was wrong in the idea: `jit_burst`'s 18 host instructions a
+  guest instruction are not 270 a trip. The replay loop and a step's
+  prologue and tail are in line in it, and 3% of Jetpack's steps are
+  replayed at some hundreds of host instructions each: most of
+  `jit_burst` is those, as it was with nothing compiled (2026-11-15).
+  The trip itself is the link followed and the run entered, which the
+  shim does again.
+- Outcome: not kept (`experiments/2026-11-16-chain-by-shim.patch`).
+  The lead is taken back: what is left around compiled code in Jetpack
+  is the steps not compiled (replayed: 3% of them, a sixth of its host
+  instructions with the interpreter's fns), not the going between
+  runs.
+
 ## Open leads
 
-- **Runs chained in compiled code** (2026-11-16, a guest instruction's
-  host instructions): a run's end goes to the next run's code where its
-  link holds (the pc, the address epoch, the key's, no device due, the
-  steps left, the code unwritten), without the dispatcher's 270 host
-  instructions: 23 of Jetpack's 150 a guest instruction, 14 of One Must
-  Fall's 92. A cell a run's end (the code, its slot), made void when a
-  run is replaced or the engine cleared. Exact.
+- **The steps not compiled** (2026-11-16, runs chained by a shim):
+  2 to 3% of the steps in the games' windows are replayed, not
+  compiled, and cost with the interpreter's fns a sixth of Jetpack's
+  host instructions: which runs they are (entered too seldom, or
+  recorded again), and what a replayed step costs (its prologue and
+  tail, the devices asked a step).
 - **Video memory from compiled code** (Lemmings: 35 of 107): the VGA's
   byte write and read behind a shim each; a write mode and a plane mask
   speculated on, as a segment is.

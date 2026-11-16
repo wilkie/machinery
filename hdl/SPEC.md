@@ -2014,6 +2014,19 @@ system PcAt386 {
     core. On the 386 AT the VGA's memory writes qualify: Xmas Lemmings'
     window 19.5% cheaper undrawn and 8% drawn, its frames the same (it
     draws to pages it is not showing).
+  - `devices: lazy(<time>)` is `lazy`, and besides a device that was
+    caught up less than that long ago is not caught up again before a
+    transaction reaches it: the handler finds the device up to that far
+    behind. A register written takes effect up to that early, a status
+    or a counter read is up to that stale, a count loaded starts up to
+    that soon. What the device does by itself is not moved: it is
+    caught up when it is due (an interrupt, a sample), and it ticks
+    every tick. DOSBox applies a register write when it comes and
+    draws by the line. On the 386 AT at 10 microseconds: Xmas Lemmings'
+    window 116 host instructions a guest instruction to 107, Jetpack's
+    170 to 150 (its FM chip, its timer and the VGA each caught up at
+    every access before), One Must Fall's the same; 30 microseconds
+    gains no more.
   - `timing: approximate` charges a compiled step its code fetch as if
     the bus were serial and its cycles in one add, with no prefetch
     overlap: emulated time runs differently (on the 386 board, POST

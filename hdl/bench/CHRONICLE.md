@@ -181,6 +181,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-15 | JIT | a join whose branches left the machine's fields as they found them is made without looking (`enter_pads`: nothing stored, nothing passed) | the same code; building 826 ms to 791 over 230 compiles; One Must Fall to 400 M: 97.59 G host instructions to 97.03 G. The corpus within 0.5% (`lazy` 0.671, 0.457, 0.851; `jit` 0.798, 0.642, 1.255) | kept | e5fb0c9 |
 | 2026-11-16 | time | time in 64 bits: its unit the longest of which the clocks that move it (the processor's, the buses') are whole numbers, not the finest all clocks share; a device's own clock a ratio of it, caught up with a remainder kept | exact (the same pictures, memory and time, the time divided by the unit). The corpus, G host instructions an emulated second (Jetpack, Lemmings, One Must Fall): `lazy` 0.671, 0.457, 0.851 to 0.624, 0.418, 0.791; `jit` 0.798, 0.642, 1.255 to 0.734, 0.576, 1.138. Against DOSBox's dynamic core on the old windows: 1.6, 2.7 and 2.4 times its host instructions | kept | 3491f54 |
 | 2026-11-16 | concession | a profile `quick`: `lazy` with `timing: approximate` (a fetch charged as if every code unit were fetched in turn) | fewer host instructions an emulated second (the windows: 0.30, 0.59, 0.51 G to 0.24, 0.45, 0.33) because fewer guest instructions run in one (2.57, 3.49, 5.37 M to 2.06, 2.52, 3.36): a slower 386, at the same 116, 181, 99 host instructions each (`lazy`: 116, 169, 95). Against DOSBox set to the same rate: 1.6, 2.6, 2.4 times, as before | not kept | experiments/2026-11-16-quick-profile.patch |
+| 2026-11-16 | concession | `devices: lazy(<time>)`: a device caught up less than so long ago is not caught up again before an access (a register written that early, a status read that stale); what it raises by itself comes when due. A profile `coarse` on the 386 AT at 10 microseconds | host instructions a guest instruction, the guest's rate the same (2.57, 3.49, 5.37 M a second): Lemmings 116 to 107, Jetpack 169 to 150, One Must Fall 95 to 92; the corpus 128.6, 141.7, 177.4 to 122.2, 134.5, 174.9. DOSBox's dynamic core: 63, 59, 35. From shared states: the same samples and FM output, a frame within 73 cells of 43,200 | kept | COMMIT |
 
 ## Entries
 
@@ -1769,6 +1770,55 @@ bus cycles, the devices caught up to it) and the hops between runs.
 - Kept from it: `dosbox_bench.py` gives DOSBox copies of the disk
   images. Jetpack writes its floppy under DOSBox, and the built image
   was no longer the bytes the corpus names (its hash said so).
+
+### 2026-11-16: devices up to a time behind
+
+- Why: warm, a quarter of Lemmings and of Jetpack is devices
+  (2026-11-15), and after time went to 64 bits the catch-ups
+  themselves still lead: `catch_up_vga` 10% of Lemmings (every write
+  to a VGA register and every status read brings both dot clocks up to
+  the present first; Lemmings writes a register every few
+  instructions as it draws), `catch_up_opl`, `catch_up_pit` and
+  `catch_up_vga` 5% each of Jetpack. `devices: lazy` skips the
+  catch-up only where the handler and the ticks do not meet (video
+  memory); a register write always meets them. DOSBox applies a
+  register write as it comes and draws by the line.
+- Change: `devices: lazy(<time>)` (SPEC 12): before a transaction, the
+  responder is caught up only if it was last caught up at least so long
+  ago (`sig.now - marks.<its tick mark> >= T`; the mark is when it was
+  last caught up since time went to 64 bits). The board's own sync
+  (what is due) is as it was. A profile `coarse` on the 386 AT: `lazy`
+  with `lazy(10 us)`.
+- Measured (`hg.sh`, then `compare_games.py`: free ROMs, each game's
+  window, not drawing; host instructions a guest instruction, the
+  guest's rate 2.57, 3.49 and 5.37 M a second throughout).
+  By the time allowed: none (`lazy`) 116.0, 169.5, 94.5; 2 us: 110.8,
+  163.1, 99.4; 10 us: 107.0, 149.7, 92.1; 30 us: 106.0, 148.9, 93.7
+  (Lemmings, Jetpack, One Must Fall; One Must Fall's spread is its
+  runs', not the setting's).
+  `coarse` beside `lazy` and DOSBox 0.74-3 (`compare_games.py
+  --profiles coarse,lazy --free-roms --reps 1`): 107, 150, 92 against
+  116, 169, 95; DOSBox normal 116, 113, 105; dynamic 63, 59, 35.
+  Drawing every frame, G host instructions an emulated second: 0.48,
+  0.63, 0.56 against `lazy`'s 0.50, 0.70, 0.58 and the dynamic core's
+  0.39, 0.35, 0.33.
+  The corpus: 128.6, 141.7, 177.4 host instructions a guest
+  instruction to 122.2, 134.5, 174.9 (Lemmings, Jetpack, One Must
+  Fall).
+- What it gives up, from the corpus's 36 states, 2 M steps each,
+  against `lazy`: the same samples and the same FM output; pictures:
+  Lemmings 10 of 487 frames differ, 73 cells of 43,200 at most,
+  Jetpack 3 of 419, 32 cells, One Must Fall none; memory and time
+  differ in some stretches of the first two (a counter read a little
+  stale), not in One Must Fall. `coarse` claims: over a run nothing;
+  from a shared state, `sound: equal; fm: equal; picture: within 96
+  cells shifted 2`.
+  Not tried: a program that waits on a status pulse shorter than the
+  time (horizontal retrace is 10 us or so wide) would see it less
+  surely.
+- Exactness: the exact profiles and `lazy` are untouched (the corpus:
+  every claim kept; the full round, `coarse` among the AT's boots).
+- Outcome: kept (COMMIT).
 
 ## Open leads
 

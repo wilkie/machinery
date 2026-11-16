@@ -626,6 +626,20 @@ system At386Vga {
         keeps of blocks { picture: within 24 rows shifted 1 but 4%; sound: equal; fm: equal; ram: equal; time: equal;
             local { picture: within 64 cells shifted 1 but 3; } } }
 
+    /// As `lazy`, and a device is not brought up to the present before an
+    /// access when it was less than 10 microseconds ago: a register is
+    /// written up to that early, a status or a counter read up to that
+    /// stale (DOSBox applies a write as it comes and renders by the line).
+    /// What a device raises by itself (an interrupt, a sample due) comes
+    /// when it is due.
+    profile coarse { default: model; memory: direct; core: jit; sync: block; events: block; repeat: bulk; devices: lazy(10 us);
+        // A counter read a little stale times a program otherwise, so over
+        // a run it goes its own way. From a state both start in (the
+        // corpus): the same samples and FM output; a frame within 96 cells
+        // of 43,200 (0.2%) of one of `lazy`'s at most two frames away.
+        keeps of lazy { picture: free; sound: free; fm: free; ram: free; time: free;
+            local { picture: within 96 cells shifted 2; sound: equal; fm: equal; } } }
+
     /// What an observer sees of the machine (`machine conform` compares
     /// profiles by these): its memory, the time, the picture, the sound.
     observe {

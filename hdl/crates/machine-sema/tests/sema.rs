@@ -1717,6 +1717,17 @@ fn systems_check() {
     assert_clean(&c);
     assert_eq!(c.hir.systems[0].profiles[0].repeat_bulk, Some(0));
     assert_codes(&system("profile p { default: model; memory: direct; core: trace; repeat: bulk(8); }"), &["E1049"]);
+    // Devices caught up lazily, and up to a time behind.
+    let c = check_src(&system("profile p { default: model; memory: direct; core: jit; devices: lazy(10 us); }"));
+    assert_clean(&c);
+    let p = &c.hir.systems[0].profiles[0];
+    assert!(p.devices_lazy);
+    assert_eq!(p.devices_behind, Some((1, 100_000)));
+    let c = check_src(&system("profile p { default: model; memory: direct; core: jit; devices: lazy; }"));
+    assert_clean(&c);
+    assert_eq!((c.hir.systems[0].profiles[0].devices_lazy, c.hir.systems[0].profiles[0].devices_behind), (true, None));
+    assert_codes(&system("profile p { default: model; memory: direct; core: jit; devices: lazy(4 MHz); }"), &["E1049"]);
+    assert_codes(&system("profile p { default: model; memory: direct; core: jit; devices: exact(1 us); }"), &["E1049"]);
     assert_codes(&system("profile p { default: model; memory: direct; core: jit; sync: quantum(4 MHz); }"), &["E1049"]);
     assert_codes(&system("profile p { default: model; memory: direct; core: jit; sync: quantum; }"), &["E1049"]);
     assert_codes(&system("profile p { default: model; memory: direct; core: jit; events: run; }"), &["E1049"]);

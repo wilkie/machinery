@@ -1078,7 +1078,12 @@ impl<'a> Gen<'a> {
                     ctx_for(ii, "self", Some(from))
                 )
             } else {
-                format!("catch_up_{n}(dev, &mut *self.sig, &mut *self.marks); ")
+                // `devices: lazy(<time>)`: a device caught up less than so
+                // long ago is not caught up again before a transaction.
+                match (self.devices_behind, ticks.iter().find(|t| t.0 == ii)) {
+                    (t, Some(tk)) if t > 0 => format!("if self.sig.now.wrapping_sub(self.marks.{n}_{}) >= {t} {{ catch_up_{n}(dev, &mut *self.sig, &mut *self.marks); }} ", method_tick(insts[ii].comp, tk.1)),
+                    _ => format!("catch_up_{n}(dev, &mut *self.sig, &mut *self.marks); "),
+                }
             }
         };
         // The bus a port is attached to.

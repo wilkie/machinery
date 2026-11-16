@@ -721,3 +721,34 @@ One Must Fall 2097, its main menu (music playing; Enter at 45 s), 160 s to 240 s
 write the disk image; since 2026-11-16 `dosbox_bench.py` gives it a copy.
 `lazy`'s rows came out the same when run again that day; DOSBox's were
 not run again at these rates.)
+
+Then (2026-11-16): `coarse`, `lazy` with `devices: lazy(10 us)` (a device
+not caught up again before an access when it was less than 10
+microseconds ago; CHRONICLE, devices up to a time behind):
+
+Xmas Lemmings, its main menu (a banner scrolling), 40 s to 90 s; DOSBox at `cycles=fixed 2880`:
+
+| | every frame | drawing none | drawing | the rest, a guest instruction | guest instructions an emulated second |
+|---|---|---|---|---|---|
+| ours, `coarse` | 0.48 G | 0.28 G (none) | 0.20 G | 107 | 2.57 M |
+| ours, `lazy` | 0.50 G | 0.30 G (none) | 0.20 G | 116 | 2.57 M |
+| DOSBox 0.74-3, normal | 0.53 G | 0.32 G (1 in 11) | 0.22 G | 116 | 2.61 M |
+| DOSBox 0.74-3, dynamic | 0.39 G | 0.18 G (1 in 11) | 0.23 G | 63 | 2.61 M |
+
+Jetpack, its attract mode (title, demo, high scores), 60 s to 180 s; DOSBox at `cycles=fixed 4730`:
+
+| | every frame | drawing none | drawing | the rest, a guest instruction | guest instructions an emulated second |
+|---|---|---|---|---|---|
+| ours, `coarse` | 0.63 G | 0.52 G (none) | 0.11 G | 150 | 3.49 M |
+| ours, `lazy` | 0.70 G | 0.59 G (none) | 0.11 G | 169 | 3.49 M |
+| DOSBox 0.74-3, normal | 0.54 G | 0.41 G (1 in 11) | 0.15 G | 113 | 3.49 M |
+| DOSBox 0.74-3, dynamic | 0.35 G | 0.22 G (1 in 11) | 0.15 G | 59 | 3.49 M |
+
+One Must Fall 2097, its main menu (music playing; Enter at 45 s), 160 s to 240 s; DOSBox at `cycles=fixed 5590`:
+
+| | every frame | drawing none | drawing | the rest, a guest instruction | guest instructions an emulated second |
+|---|---|---|---|---|---|
+| ours, `coarse` | 0.56 G | 0.49 G (none) | 0.07 G | 92 | 5.37 M |
+| ours, `lazy` | 0.58 G | 0.51 G (none) | 0.07 G | 95 | 5.37 M |
+| DOSBox 0.74-3, normal | 0.69 G | 0.58 G (1 in 11) | 0.13 G | 105 | 5.39 M |
+| DOSBox 0.74-3, dynamic | 0.33 G | 0.20 G (1 in 11) | 0.14 G | 35 | 5.39 M |

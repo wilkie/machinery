@@ -384,6 +384,7 @@ impl Checker<'_> {
                     let mut events_block = false;
                     let mut repeat_bulk = None;
                     let mut devices_lazy = false;
+                    let mut devices_behind = None;
                     for e in &p.entries {
                         let one = |n: &str| e.target.segments.len() == 1 && e.target.segments[0].name == n;
                         if one("repeat") {
@@ -400,10 +401,33 @@ impl Checker<'_> {
                         }
                         if one("devices") {
                             match (e.level.name.as_str(), e.arg.is_some()) {
-                                ("exact", false) => devices_lazy = false,
-                                ("lazy", false) => devices_lazy = true,
+                                ("exact", false) => {
+                                    devices_lazy = false;
+                                    devices_behind = None;
+                                }
+                                ("lazy", false) => {
+                                    devices_lazy = true;
+                                    devices_behind = None;
+                                }
+                                // `lazy(<time>)`: and up to so far behind.
+                                ("lazy", true) => {
+                                    let q = match e.arg.as_ref().map(|a| &a.kind) {
+                                        Some(A::Quantity { text, unit, .. }) if matches!(unit, Unit::Ps | Unit::Ns | Unit::Us | Unit::Ms | Unit::S) => quantity_hz(text, *unit),
+                                        _ => None,
+                                    };
+                                    match q {
+                                        Some(Ratio(n, d)) if n > 0 => {
+                                            devices_lazy = true;
+                                            devices_behind = Some((d, n));
+                                        }
+                                        _ => {
+                                            self.error(module, "E1049", e.span, "`devices: lazy(...)` takes a time: `lazy(10 us)`");
+                                            ok = false;
+                                        }
+                                    }
+                                }
                                 (other, _) => {
-                                    self.error(module, "E1049", e.level.span, format!("unknown devices `{other}` (expected `exact` or `lazy`, no argument)"));
+                                    self.error(module, "E1049", e.level.span, format!("unknown devices `{other}` (expected `exact`, `lazy` or `lazy(<time>)`)"));
                                     ok = false;
                                 }
                             }
@@ -567,6 +591,7 @@ impl Checker<'_> {
                         events_block,
                         repeat_bulk,
                         devices_lazy,
+                        devices_behind,
                         default,
                         overrides,
                     });

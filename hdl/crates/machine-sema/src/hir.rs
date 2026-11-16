@@ -1108,6 +1108,12 @@ pub struct Profile {
     /// write, and what it writes that they read is `mem` alone (video
     /// memory, not registers): the ticks see such writes early.
     pub devices_lazy: bool,
+    /// `devices: lazy(<time>)`: besides, a device caught up less than so
+    /// long ago (seconds, `num / den`) is not caught up again before a
+    /// transaction reaches it: its handler finds it up to that far behind
+    /// (a status read a little stale, a register written a little early).
+    /// What the device raises by itself comes when it is due, as ever.
+    pub devices_behind: Option<(u128, u128)>,
     /// `keeps of <profile> { ... }`: the profile it is measured against
     /// and, per observable named, how it stands to that profile's (those
     /// not named: equal).

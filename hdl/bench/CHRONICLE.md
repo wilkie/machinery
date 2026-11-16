@@ -170,7 +170,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-15 | JIT | a lazy flag read as a call: each field of the lazy view read through a synthesized fn, inlined under its own budget where the record is known, called where not | One Must Fall to 400 M instructions: 107.35 G host instructions without, 106.95 G with (budget 60): 0.4%, 1% of the IR. The flag reads were not where the IR is | not kept | experiments/2026-11-15-lazy-readers.patch |
 | 2026-11-15 | measurement | the IR by the fn that emits it: `MACHINE_JIT_ATTR` counts each lowered fn's and unit's IR instructions (not those of the fns within it), a step's phases, a cold path's stores, and failed trials by their fn | One Must Fall, 2.18 M emitted: `translate` (the segment check) 18%, a cold path's stores of constants 11.5% and of values 4%, failed trials of `interrupt` and `real_interrupt` 12.6%, retiring 7%; Lemmings: failed trials of `real_interrupt` 20%, `translate` 12%, constants 11% | kept (the log only) | 02b6b82 |
 | 2026-11-15 | JIT | a fault found in a step that has stored nothing and called nothing leaves the run as it stood at the step's start, through one block a step, for the interpreter to make the step and find it (`Em::raise_or`); and a fn whose trials of inlining never fit is not tried (`Em::try_inline_of`) | One Must Fall to 400 M: 21% less IR, 24% less code, 107.35 G host instructions to 103.06 G. The corpus, `lazy`: Jetpack 0.699 to 0.693 G, Lemmings 0.480 to 0.468, One Must Fall 0.944 to 0.902 | kept | 02b6b82 |
-| 2026-11-15 | JIT | the gate leaves the run too: the reset line, shut down, halted, and an interrupt at its first call (the acknowledge) leave as a fault does, for the interpreter's prologue to find; and a way out of the run does not store what a step's prologue sets again (the latches, `cycles`, `fetched`, `win_len`, `accesses`...) | One Must Fall to 400 M, the same end each time: `lazy` 103.06 G host instructions to 100.63 G, its IR 934 K to 782 K; `jit` 168.33 G to 146.17 G, its IR 2,398 K to 1,472 K. The corpus, `lazy`: Jetpack 0.693 to 0.682, Lemmings 0.468 to 0.460, One Must Fall 0.902 to 0.881; `jit` now 0.819, 0.662, 1.304 | kept | COMMIT |
+| 2026-11-15 | JIT | the gate leaves the run too: the reset line, shut down, halted, and an interrupt at its first call (the acknowledge) leave as a fault does, for the interpreter's prologue to find; and a way out of the run does not store what a step's prologue sets again (the latches, `cycles`, `fetched`, `win_len`, `accesses`...) | One Must Fall to 400 M, the same end each time: `lazy` 103.06 G host instructions to 100.63 G, its IR 934 K to 782 K; `jit` 168.33 G to 146.17 G, its IR 2,398 K to 1,472 K. The corpus, `lazy`: Jetpack 0.693 to 0.682, Lemmings 0.468 to 0.460, One Must Fall 0.902 to 0.881; `jit` now 0.819, 0.662, 1.304 | kept | ec72a50 |
 
 ## Entries
 
@@ -1528,7 +1528,7 @@ bus cycles, the devices caught up to it) and the hops between runs.
   states, every claim kept; the full round passes (the AT's boots
   under every profile take interrupts, halts and resets through the
   gate; the fault test of the last entry).
-- Outcome: kept (COMMIT).
+- Outcome: kept (ec72a50).
 
 ## Open leads
 

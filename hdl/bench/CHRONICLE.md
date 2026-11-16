@@ -181,7 +181,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-15 | JIT | a join whose branches left the machine's fields as they found them is made without looking (`enter_pads`: nothing stored, nothing passed) | the same code; building 826 ms to 791 over 230 compiles; One Must Fall to 400 M: 97.59 G host instructions to 97.03 G. The corpus within 0.5% (`lazy` 0.671, 0.457, 0.851; `jit` 0.798, 0.642, 1.255) | kept | e5fb0c9 |
 | 2026-11-16 | time | time in 64 bits: its unit the longest of which the clocks that move it (the processor's, the buses') are whole numbers, not the finest all clocks share; a device's own clock a ratio of it, caught up with a remainder kept | exact (the same pictures, memory and time, the time divided by the unit). The corpus, G host instructions an emulated second (Jetpack, Lemmings, One Must Fall): `lazy` 0.671, 0.457, 0.851 to 0.624, 0.418, 0.791; `jit` 0.798, 0.642, 1.255 to 0.734, 0.576, 1.138. Against DOSBox's dynamic core on the old windows: 1.6, 2.7 and 2.4 times its host instructions | kept | 3491f54 |
 | 2026-11-16 | concession | a profile `quick`: `lazy` with `timing: approximate` (a fetch charged as if every code unit were fetched in turn) | fewer host instructions an emulated second (the windows: 0.30, 0.59, 0.51 G to 0.24, 0.45, 0.33) because fewer guest instructions run in one (2.57, 3.49, 5.37 M to 2.06, 2.52, 3.36): a slower 386, at the same 116, 181, 99 host instructions each (`lazy`: 116, 169, 95). Against DOSBox set to the same rate: 1.6, 2.6, 2.4 times, as before | not kept | experiments/2026-11-16-quick-profile.patch |
-| 2026-11-16 | concession | `devices: lazy(<time>)`: a device caught up less than so long ago is not caught up again before an access (a register written that early, a status read that stale); what it raises by itself comes when due. A profile `coarse` on the 386 AT at 10 microseconds | host instructions a guest instruction, the guest's rate the same (2.57, 3.49, 5.37 M a second): Lemmings 116 to 107, Jetpack 169 to 150, One Must Fall 95 to 92; the corpus 128.6, 141.7, 177.4 to 122.2, 134.5, 174.9. DOSBox's dynamic core: 63, 59, 35. From shared states: the same samples and FM output, a frame within 73 cells of 43,200 | kept | COMMIT |
+| 2026-11-16 | concession | `devices: lazy(<time>)`: a device caught up less than so long ago is not caught up again before an access (a register written that early, a status read that stale); what it raises by itself comes when due. A profile `coarse` on the 386 AT at 10 microseconds | host instructions a guest instruction, the guest's rate the same (2.57, 3.49, 5.37 M a second): Lemmings 116 to 107, Jetpack 169 to 150, One Must Fall 95 to 92; the corpus 128.6, 141.7, 177.4 to 122.2, 134.5, 174.9. DOSBox's dynamic core: 63, 59, 35. From shared states: the same samples and FM output, a frame within 73 cells of 43,200 | kept | 138a43c |
 
 ## Entries
 
@@ -1818,7 +1818,7 @@ bus cycles, the devices caught up to it) and the hops between runs.
   surely.
 - Exactness: the exact profiles and `lazy` are untouched (the corpus:
   every claim kept; the full round, `coarse` among the AT's boots).
-- Outcome: kept (COMMIT).
+- Outcome: kept (138a43c).
 
 ## Open leads
 

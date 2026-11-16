@@ -1,0 +1,45 @@
+# Applies to 3ffcefb. A profile `quick` on the 386 AT: `lazy` with `timing: approximate`, its contract, and its place in the AT's tests.
+# Not kept: it runs fewer guest instructions an emulated second, at the same host instructions each (see CHRONICLE.md, 2026-11-16: approximate timing over lazy).
+diff --git a/hdl/crates/machine-model/tests/generate.rs b/hdl/crates/machine-model/tests/generate.rs
+index 85abf2c..efc2eba 100644
+--- a/hdl/crates/machine-model/tests/generate.rs
++++ b/hdl/crates/machine-model/tests/generate.rs
+@@ -643,13 +643,13 @@ fn i386_at_boots_dos() {
+     assert!(!checked.has_errors());
+     // The exact build, and the emulator with the trace core: the same DOS
+     // boots and installs on both.
+-    for (profile, dir) in [("reference", "at386vga"), ("trace", "at386vga-trace"), ("jit", "at386vga-jit"), ("approx", "at386vga-approx"), ("blocks", "at386vga-blocks"), ("quantum", "at386vga-quantum"), ("lazy", "at386vga-lazy")] {
++    for (profile, dir) in [("reference", "at386vga"), ("trace", "at386vga-trace"), ("jit", "at386vga-jit"), ("approx", "at386vga-approx"), ("blocks", "at386vga-blocks"), ("quantum", "at386vga-quantum"), ("lazy", "at386vga-lazy"), ("quick", "at386vga-quick")] {
+         let src = generate_system(&checked, "At386Vga", Some(profile)).unwrap_or_else(|e| panic!("{e}"));
+         // `repeat: bulk(n)`: the memory streams run through kernels; the
+         // port streams do not.
+         for k in ["Movs", "Stos", "Lods", "Scas", "Cmps"] {
+             for w in ["b", "_16", "_32"] {
+-                assert_eq!(src.contains(&format!("pub fn bulk_{k}{w}(")), matches!(profile, "blocks" | "quantum" | "lazy"), "{profile}: bulk_{k}{w}");
++                assert_eq!(src.contains(&format!("pub fn bulk_{k}{w}(")), matches!(profile, "blocks" | "quantum" | "lazy" | "quick"), "{profile}: bulk_{k}{w}");
+             }
+         }
+         assert!(!src.contains("pub fn bulk_Insb(") && !src.contains("pub fn bulk_Outsb("), "a port stream has no kernel");
+diff --git a/hdl/targets/i386/board.machine b/hdl/targets/i386/board.machine
+index ee85637..f0091e1 100644
+--- a/hdl/targets/i386/board.machine
++++ b/hdl/targets/i386/board.machine
+@@ -626,6 +626,18 @@ system At386Vga {
+         keeps of blocks { picture: within 24 rows shifted 1 but 4%; sound: equal; fm: equal; ram: equal; time: equal;
+             local { picture: within 64 cells shifted 1 but 3; } } }
+ 
++    /// As `lazy`, with time as the quick emulators keep it: an instruction's
++    /// fetch is charged as if every code unit were fetched in turn, not by
++    /// what the prefetch buffer holds (`timing: approximate`). A fifth to a
++    /// third fewer host instructions than `lazy`.
++    profile quick { default: model; memory: direct; core: jit; sync: block; events: block; repeat: bulk; devices: lazy; timing: approximate;
++        // Time is another, so over a run everything a program times goes
++        // its own way. From a state both start in (the corpus): the same
++        // samples played; a frame within 800 cells of 43,200 (2%) of one
++        // of `lazy`'s at most two frames away (a banner a dot further on).
++        keeps of lazy { picture: free; sound: free; fm: free; ram: free; time: free;
++            local { picture: within 800 cells shifted 2; sound: equal; fm: free; } } }
++
+     /// What an observer sees of the machine (`machine conform` compares
+     /// profiles by these): its memory, the time, the picture, the sound.
+     observe {

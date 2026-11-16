@@ -716,3 +716,8 @@ One Must Fall 2097, its main menu (music playing; Enter at 45 s), 160 s to 240 s
 | ours, `jit` | 0.83 G | 0.76 G (none) | 0.07 G | 141 | 5.37 M |
 | DOSBox 0.74-3, normal | 0.69 G | 0.59 G (1 in 11) | 0.12 G | 107 | 5.40 M |
 | DOSBox 0.74-3, dynamic | 0.33 G | 0.21 G (1 in 11) | 0.13 G | 36 | 5.40 M |
+
+(The Jetpack rows of the tables above were measured with DOSBox free to
+write the disk image; since 2026-11-16 `dosbox_bench.py` gives it a copy.
+Run again that day with pristine copies, `lazy` and DOSBox came out as
+above to the figure shown.)

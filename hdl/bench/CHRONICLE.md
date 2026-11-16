@@ -180,6 +180,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-15 | JIT | Cranelift's single-pass register allocator (`MACHINE_JIT_REGALLOC=single_pass`, there already) | One Must Fall to 400 M: Cranelift's part of compiling 945 ms to 537, the code 3.99 MB to 7.05, the run 100.13 G host instructions to 109.53 G | not adopted | (a switch: no change) |
 | 2026-11-15 | JIT | a join whose branches left the machine's fields as they found them is made without looking (`enter_pads`: nothing stored, nothing passed) | the same code; building 826 ms to 791 over 230 compiles; One Must Fall to 400 M: 97.59 G host instructions to 97.03 G. The corpus within 0.5% (`lazy` 0.671, 0.457, 0.851; `jit` 0.798, 0.642, 1.255) | kept | e5fb0c9 |
 | 2026-11-16 | time | time in 64 bits: its unit the longest of which the clocks that move it (the processor's, the buses') are whole numbers, not the finest all clocks share; a device's own clock a ratio of it, caught up with a remainder kept | exact (the same pictures, memory and time, the time divided by the unit). The corpus, G host instructions an emulated second (Jetpack, Lemmings, One Must Fall): `lazy` 0.671, 0.457, 0.851 to 0.624, 0.418, 0.791; `jit` 0.798, 0.642, 1.255 to 0.734, 0.576, 1.138. Against DOSBox's dynamic core on the old windows: 1.6, 2.7 and 2.4 times its host instructions | kept | 3491f54 |
+| 2026-11-16 | concession | a profile `quick`: `lazy` with `timing: approximate` (a fetch charged as if every code unit were fetched in turn) | fewer host instructions an emulated second (the windows: 0.30, 0.59, 0.51 G to 0.24, 0.45, 0.33) because fewer guest instructions run in one (2.57, 3.49, 5.37 M to 2.06, 2.52, 3.36): a slower 386, at the same 116, 181, 99 host instructions each (`lazy`: 116, 169, 95). Against DOSBox set to the same rate: 1.6, 2.6, 2.4 times, as before | not kept | experiments/2026-11-16-quick-profile.patch |
 
 ## Entries
 
@@ -1731,6 +1732,43 @@ bus cycles, the devices caught up to it) and the hops between runs.
   derive the same twice; `jit` equals `emulate` from all of them and
   every claim is kept. The full round passes.
 - Outcome: kept (3491f54).
+
+### 2026-11-16: approximate timing over `lazy`
+
+- Idea: `lazy` keeps the fetch's exact timing (which code units the
+  prefetch buffer holds, a step); `timing: approximate`, a knob there
+  already, charges a fetch as if every unit were fetched in turn.
+  DOSBox keeps no such time at all.
+- Change: a profile `quick` on the 386 AT (`lazy` and `timing:
+  approximate`), with a contract against `lazy`, and in the AT's tests.
+- Measured first, by the windows' host instructions an emulated second
+  (AMI's BIOS, undrawn): Lemmings 0.300 G to 0.240, Jetpack 0.592 to
+  0.448, One Must Fall 0.495 to 0.342: a fifth to a third less, which
+  I took for the profile's gain and set beside DOSBox's figures at the
+  old rate.
+- Measured again by `compare_games.py`, which says how many guest
+  instructions an emulated second holds and sets DOSBox's cycles to
+  match: under `quick` 2.06, 2.52 and 3.36 M where `lazy` runs 2.57,
+  3.49 and 5.37 M. A fetch charged in full takes longer, so the
+  machine is a slower 386 and does less in a second. A guest
+  instruction costs what it did: 116, 181, 99 host instructions (not
+  drawing) where `lazy` has 116, 169, 95; over the corpus 164, 132,
+  180 where `lazy` has 142, 129, 177. DOSBox's dynamic core at the same
+  rates: 0.15, 0.17, 0.14 G, so `quick` is 1.6, 2.6 and 2.4 times it,
+  as `lazy` is at its own rate.
+  What it gives up, from the corpus's states (2 M steps each): the
+  same samples; the FM's output equal but for 3 chunks in Jetpack; a
+  frame within 739 cells of 43,200 of one at most two frames away;
+  memory and time other.
+- Outcome: not kept (`experiments/2026-11-16-quick-profile.patch`). The
+  fetch's bookkeeping is not what a step costs. A figure in host
+  instructions an emulated second compares two builds only when both
+  run the same guest instructions in it: host instructions a guest
+  instruction is the figure to chase, and `compare_games.py`'s table
+  (which gives both) the one to read.
+- Kept from it: `dosbox_bench.py` gives DOSBox copies of the disk
+  images. Jetpack writes its floppy under DOSBox, and the built image
+  was no longer the bytes the corpus names (its hash said so).
 
 ## Open leads
 

@@ -47,11 +47,22 @@ def keys_ms(keys):
         out.append(f"{round(float(t) * 1000)}:{code}")
     return ",".join(out)
 
+# DOSBox writes to the images it mounts (a game saving its settings): it is
+# given copies, so the built media stay the bytes their hashes name.
+import atexit, shutil, tempfile
+COPIES = tempfile.mkdtemp(prefix="dosbox-bench-")
+atexit.register(shutil.rmtree, COPIES, True)
+
+def copy(path):
+    dest = os.path.join(COPIES, os.path.basename(path))
+    shutil.copyfile(path, dest)
+    return dest
+
 def conf():
     boot = []
     if a.hd:
-        boot.append(f"imgmount 2 {os.path.abspath(a.hd)} -size 512,17,4,615 -t hdd -fs none")
-    boot.append(f"boot {os.path.abspath(a.img)} -l a")
+        boot.append(f"imgmount 2 {copy(a.hd)} -size 512,17,4,615 -t hdd -fs none")
+    boot.append(f"boot {copy(a.img)} -l a")
     captures = f"captures={os.path.abspath(a.shots)}\n" if a.shots else ""
     return f"""[sdl]
 output=surface

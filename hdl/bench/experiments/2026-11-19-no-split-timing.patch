@@ -1,0 +1,16 @@
+# Applies to c14e64f. An access that crosses a dword boundary costs no more clocks (`split => 0`): what a
+# timing concession for aligned accesses would save at most.
+# Not kept: 1.4 to 2.1% (see CHRONICLE.md, 2026-11-19: what the split's timing costs).
+diff --git a/hdl/targets/i386/timing.machine b/hdl/targets/i386/timing.machine
+index 41f12c2..f6e7958 100644
+--- a/hdl/targets/i386/timing.machine
++++ b/hdl/targets/i386/timing.machine
+@@ -290,7 +290,7 @@ timing on I386 {
+     Xchg_rm_r<16> => if a.is_mem { 3 + a.ea } else { 3 };
+     Xchg_rm_r<32> => if a.is_mem { 3 + a.ea } else { 3 };
+     Xlat => 3;
+-    split => if (address & 3) + width > 4 { 4 } else { 0 };
++    split => 0;
+     fault => match vector { 0 => 54, 5 => 39, 6 => 42, 12 => 61, 13 => 60, _ => 60 };
+     interrupt => 27;
+ }

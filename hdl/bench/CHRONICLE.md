@@ -186,6 +186,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-16 | JIT | runs chained in compiled code by a shim: at a run's end, the devices not due, `jit_chain_c` does what the dispatcher does between two runs and answers the next run's code, which is called | over half the entries chained (1.36 M of 2.53 M in Jetpack), the same end under `jit`; host instructions a guest instruction, chained and with the shim answering 0: Lemmings 109.6 and 110.2, Jetpack 158.1 and 161.2, One Must Fall 100.4 and 98.6, where the build without it has 107, 150, 92 | not kept | experiments/2026-11-16-chain-by-shim.patch |
 | 2026-11-16 | measurement | the steps replayed by run (`trace_report`), and compiled code's host instructions by a step's part (`Em::part`, `bench/jit_parts.py`) | Jetpack to 180 s: 29.1 M steps replayed in the runs kept, 9.7 M in runs since compiled, 1.0 M in runs recorded again; a loop of seven instructions under `jit`: 45.9 host instructions a guest instruction (retiring 13.6, timing and semantics 12.6, no tag 10.7, gate 8.4) | kept | 8f8d084 |
 | 2026-11-16 | JIT | what is computed and never used taken out before Cranelift (`sink::dce`) | the loop: 691 of 2552 IR instructions gone, 14560 to 13912 bytes, 46.3 to 45.9 host instructions a guest instruction; the corpus, `coarse`: 134.5, 122.2, 174.9 to 134.3, 122.2, 174.7 | kept | 8f8d084 |
+| 2026-11-19 | measurement | what a split access's timing costs: `split => 0` in the 386's timing, `coarse`; and the dispatcher's function by region | host instructions a guest instruction, the windows: Lemmings 106.7 to 105.2, Jetpack 149.2 to 146.0, One Must Fall 92.0 to 90.3, the guest's rate as it was (2.57, 3.49, 5.37 to 5.41 M/s); half of `jit_burst`'s samples are in its head (the key, the link, the run entered), not the replay loop | not kept | experiments/2026-11-19-no-split-timing.patch |
 
 ## Entries
 
@@ -1958,6 +1959,34 @@ bus cycles, the devices caught up to it) and the hops between runs.
   `lazy`, `coarse`, and the round passes.
 - Outcome: kept, for a tenth of a percent in the games: what was dead
   was mostly not on the path that runs.
+
+### 2026-11-19: what the split's timing costs; the dispatcher by region
+
+- Idea: Jetpack's hottest compiled run, the host instructions that run
+  (`perf record`, `MACHINE_JIT_BIN`): 931 for 21 steps, and among them
+  at each memory access the clocks of an access that crosses a dword
+  (`split` in `timing.machine`: the address's low bits, the width, a
+  compare, a select), the segment's limit, the region of memory, and
+  at each store the bitmap of code written. A concession could say
+  accesses are aligned; what it would save at most.
+- Change (not kept): `split => 0`.
+- Measured (`bench/i386/window.sh`, `coarse`, free ROMs, not drawing;
+  both builds the same day): Lemmings 106.7 to 105.2 host instructions
+  a guest instruction, Jetpack 149.2 to 146.0, One Must Fall 92.0 to
+  90.3; guest instructions an emulated second 2.57, 3.49 the same,
+  5.37 to 5.41 M.
+- Also measured: `jit_burst` is 21.6% of Jetpack's host instructions
+  from power-on to 180 s; by region of its code, half of its samples
+  are in its first 190 instructions (what is done a trip: the board's
+  key, the link, the run's code checked and entered), the rest spread
+  over the replay loop and what a step calls. So the entry of
+  2026-11-16 took back too much: a trip is some 130 host instructions
+  of the 270, and Jetpack makes one every 15 steps.
+- Exactness: not exact (time differs where an access is split).
+- Outcome: not kept, 1.4 to 2.1% (`experiments/2026-11-19-no-split-timing.patch`).
+  With the segment check (3 to 5%, 2026-11-16) the checks compiled
+  code makes a memory access are worth some 5 to 7% together; no one
+  of them is a knob's worth alone.
 
 ## Open leads
 

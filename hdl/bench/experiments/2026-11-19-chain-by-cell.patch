@@ -1,0 +1,328 @@
+# Applies to ced31de. A run's end goes on to the next run in compiled code with no shim: the dispatcher
+# leaves where it went in a cell of the run it came from (`machine_jit::Cell`), and the run's end checks the cell in line and calls the code.
+# Not kept: slower (see CHRONICLE.md, 2026-11-19: runs chained by a cell).
+diff --git a/hdl/crates/machine-jit/src/emit.rs b/hdl/crates/machine-jit/src/emit.rs
+index 6a85046..8f90f8f 100644
+--- a/hdl/crates/machine-jit/src/emit.rs
++++ b/hdl/crates/machine-jit/src/emit.rs
+@@ -2695,6 +2695,39 @@ impl<'a, 'f> Em<'a, 'f> {
+         self.call_with(f, args, ret, pure, None)
+     }
+ 
++    /// Another run's compiled code (`code`: its address, a host value),
++    /// entered at its first step: the machine holds everything the code
++    /// owes and the time, and nothing is known after. The steps it made.
++    pub fn call_code(&mut self, code: V) -> V {
++        if !self.live {
++            return V::K(0);
++        }
++        let sig = match self.sigs.get(&(usize::MAX, true)) {
++            Some(s) => *s,
++            None => {
++                let mut s = Signature::new(self.cc);
++                s.params.push(AbiParam::new(self.ptr));
++                s.params.push(AbiParam::new(types::I32));
++                s.returns.push(AbiParam::new(types::I32));
++                let r = self.b.import_signature(s);
++                self.sigs.insert((usize::MAX, true), r);
++                r
++            }
++        };
++        self.clock_settle();
++        self.flush();
++        self.code_calls += 1;
++        let fp = self.val(code, N::U64);
++        let m = self.base();
++        let zero = self.b.ins().iconst(types::I32, 0);
++        let call = self.b.ins().call_indirect(sig, fp, &[m, zero]);
++        let r = self.b.inst_results(call)[0];
++        self.regs.clear();
++        self.pieces.clear();
++        self.clock_budget();
++        V::D(r)
++    }
++
+     /// A call the code leaves the run right after (`exit`): the ticks left
+     /// are not worked out again (no one reads them).
+     pub fn call_leaving(&mut self, f: usize, args: &[(V, N)], ret: N) -> V {
+diff --git a/hdl/crates/machine-jit/src/lib.rs b/hdl/crates/machine-jit/src/lib.rs
+index 3789b0b..062551d 100644
+--- a/hdl/crates/machine-jit/src/lib.rs
++++ b/hdl/crates/machine-jit/src/lib.rs
+@@ -40,6 +40,43 @@ pub struct Call {
+ #[derive(Default, Debug)]
+ pub struct Code(usize);
+ 
++/// Where a run's end led, for compiled code to go there itself: at pc
++/// `pc`, the run in `slot` (`len` steps, its code at `code`), found by
++/// the dispatcher when the runs' generation was `gen`, the machine's
++/// epochs `ep`, `aep` and `kep`, and code memory's write total `w`.
++/// While all of them are as they were the dispatcher would find the
++/// same run and enter it. `exec_at`: where the steps made in that run by
++/// way of a cell are counted.
++#[repr(C)]
++#[derive(Clone, Copy, Debug, Default)]
++pub struct Cell {
++    pub pc: u64,
++    pub code: u64,
++    pub gen: u64,
++    pub ep: u64,
++    pub aep: u64,
++    pub kep: u64,
++    pub w: u64,
++    pub exec_at: u64,
++    pub len: u32,
++    pub slot: u32,
++}
++
++/// The cells of a machine's runs, two a slot, and each slot's count of
++/// steps made by way of a cell. A copy of a machine has none (they name
++/// compiled code, which a copy does not have).
++#[derive(Debug, Default)]
++pub struct Cells {
++    pub cells: Vec<[Cell; 2]>,
++    pub execs: Vec<u64>,
++}
++
++impl Clone for Cells {
++    fn clone(&self) -> Self {
++        Cells::default()
++    }
++}
++
+ impl Clone for Code {
+     fn clone(&self) -> Self {
+         Code(0)
+diff --git a/hdl/crates/machine-model/src/gen/jit.rs b/hdl/crates/machine-model/src/gen/jit.rs
+index 245ec70..f5c9d91 100644
+--- a/hdl/crates/machine-model/src/gen/jit.rs
++++ b/hdl/crates/machine-model/src/gen/jit.rs
+@@ -52,14 +52,14 @@ impl Gen<'_> {
+         if !self.jit {
+             return "";
+         }
+-        "    /// The JIT core: the code generator, whether the step's prologue left\n    /// the step to the instruction, and a fault to return.\n    pub jit: machine_jit::Engine,\n    pub jit_go: bool,\n    pub jit_err: Option<Fault>,\n    /// The instruction of the last step compiled code made and retired\n    /// itself (a pointer into its run), 0 when none since: `last` is set\n    /// from it when the code returns.\n    pub jit_last: u64,\n    /// The board's direct memory pointers (`Bus::jit_mem_ptrs`), as of\n    /// entering compiled code.\n    pub jit_ptrs: [usize; 8],\n    /// A fn compiled code called raised a fault, delivered: the run ends.\n    pub jit_pending: bool,\n    /// A compiled run's entry guard failed (the speculated registers\n    /// differ from what it was compiled for).\n    pub jit_guard_failed: bool,\n    /// The steps compiled code may make before it returns (a run whose\n    /// end leads to its start goes round while they last).\n    pub jit_left: u64,\n    /// A fault an outlined fn raised, for `jit_deliver_c` to deliver.\n    pub jit_fault: Option<Fault>,\n    /// `sync: quantum(...)`: when the devices are next caught up.\n    pub jit_sync_at: u64,\n    /// `repeat: bulk(n)`: the time as an element ended, a period of elements\n    /// before a kernel runs (its low half); the time the kernel's elements\n    /// took.\n    pub jit_bulk_mark: u64,\n    pub jit_bulk_dt: u64,\n    /// A kernel's dry code: it stopped (a path no kernel takes), and its\n    /// accesses (the kind, the bits, the address, a write's value).\n    pub probe_bad: bool,\n    pub probe_n: u8,\n    pub probe_acc: [(u8, u32, u64, u128); 4],\n"
++        "    /// The JIT core: the code generator, whether the step's prologue left\n    /// the step to the instruction, and a fault to return.\n    pub jit: machine_jit::Engine,\n    pub jit_go: bool,\n    pub jit_err: Option<Fault>,\n    /// The instruction of the last step compiled code made and retired\n    /// itself (a pointer into its run), 0 when none since: `last` is set\n    /// from it when the code returns.\n    pub jit_last: u64,\n    /// The board's direct memory pointers (`Bus::jit_mem_ptrs`), as of\n    /// entering compiled code.\n    pub jit_ptrs: [usize; 8],\n    /// A fn compiled code called raised a fault, delivered: the run ends.\n    pub jit_pending: bool,\n    /// A compiled run's entry guard failed (the speculated registers\n    /// differ from what it was compiled for).\n    pub jit_guard_failed: bool,\n    /// The steps compiled code may make before it returns (a run whose\n    /// end leads to its start goes round while they last).\n    pub jit_left: u64,\n    /// Where each run's end led (`machine_jit::Cell`): compiled code goes\n    /// on to the next run by them. Their address for compiled code, the\n    /// runs' generation (a run replaced, compiled or dropped: the cells\n    /// before it no longer hold), the run the dispatcher last came from,\n    /// and how deep compiled code has gone from run to run.\n    pub jit_cells: machine_jit::Cells,\n    pub jit_cells_at: u64,\n    pub jit_gen: u64,\n    pub jit_from: u32,\n    pub jit_depth: u32,\n    /// A fault an outlined fn raised, for `jit_deliver_c` to deliver.\n    pub jit_fault: Option<Fault>,\n    /// `sync: quantum(...)`: when the devices are next caught up.\n    pub jit_sync_at: u64,\n    /// `repeat: bulk(n)`: the time as an element ended, a period of elements\n    /// before a kernel runs (its low half); the time the kernel's elements\n    /// took.\n    pub jit_bulk_mark: u64,\n    pub jit_bulk_dt: u64,\n    /// A kernel's dry code: it stopped (a path no kernel takes), and its\n    /// accesses (the kind, the bits, the address, a write's value).\n    pub probe_bad: bool,\n    pub probe_n: u8,\n    pub probe_acc: [(u8, u32, u64, u128); 4],\n"
+     }
+ 
+     pub(crate) fn jit_init(&self) -> &'static str {
+         if !self.jit {
+             return "";
+         }
+-        "            jit: machine_jit::Engine::default(),\n            jit_go: false,\n            jit_err: None,\n            jit_last: 0,\n            jit_ptrs: [0; 8],\n            jit_pending: false,\n            jit_guard_failed: false,\n            jit_left: 0,\n            jit_fault: None,\n            jit_sync_at: 0,\n            jit_bulk_mark: 0,\n            jit_bulk_dt: 0,\n            probe_bad: false,\n            probe_n: 0,\n            probe_acc: [(0, 0, 0, 0); 4],\n"
++        "            jit: machine_jit::Engine::default(),\n            jit_go: false,\n            jit_err: None,\n            jit_last: 0,\n            jit_ptrs: [0; 8],\n            jit_pending: false,\n            jit_guard_failed: false,\n            jit_left: 0,\n            jit_cells: machine_jit::Cells::default(),\n            jit_cells_at: 0,\n            jit_gen: 1,\n            jit_from: u32::MAX,\n            jit_depth: 0,\n            jit_fault: None,\n            jit_sync_at: 0,\n            jit_bulk_mark: 0,\n            jit_bulk_dt: 0,\n            probe_bad: false,\n            probe_n: 0,\n            probe_acc: [(0, 0, 0, 0); 4],\n"
+     }
+ 
+     /// The trace's fields for compiled code (inside `Trace`).
+@@ -162,6 +162,7 @@ impl Gen<'_> {
+         if self.jit.count() >= machine_jit::LIMIT {{
+             self.jit.clear();
+             for t in self.traces.iter_mut().flatten() {{ t.code = machine_jit::Code::default(); }}
++            self.jit_gen = self.jit_gen.wrapping_add(1);
+         }}
+         let calls: Vec<machine_jit::Call> = match self.traces[slot].as_mut() {{
+             Some(t) => {{
+@@ -236,6 +237,7 @@ impl Gen<'_> {
+         if let Some(t) = self.traces[slot].as_mut() {{
+             t.code = machine_jit::Code::new(code);
+         }}
++        self.jit_gen = self.jit_gen.wrapping_add(1);
+     }}
+     /// Entries into a run before it is compiled (`HOT` in the generator;
+     /// `MACHINE_JIT_HOT` overrides it, for tuning).
+@@ -251,6 +253,10 @@ impl Gen<'_> {
+     }}
+     /// Runs `c`, compiled code of this machine's current run, from step
+     /// `from`; the steps it made.
++    fn jit_no_chain() -> bool {{
++        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++        *OFF.get_or_init(|| std::env::var_os("MACHINE_JIT_NO_CHAIN").is_some())
++    }}
+     fn jit_enter(&mut self, c: usize, from: u32) -> u32 {{
+         // The run's code, as its next step's check would see it.
+         let (page, stamp) = match self.traces[self.tr_cur as usize].as_ref() {{
+@@ -260,6 +266,28 @@ impl Gen<'_> {
+         if !self.jit_code_ok(page, stamp) {{
+             return 0;
+         }}
++        self.jit_depth = 0;
++        // The cells: one a slot's two, where compiled code finds them.
++        if self.jit_cells.cells.len() != self.traces.len() {{
++            self.jit_cells.cells = vec![[machine_jit::Cell::default(); 2]; self.traces.len()];
++            self.jit_cells.execs = vec![0; self.traces.len()];
++        }}
++        self.jit_cells_at = self.jit_cells.cells.as_ptr() as u64;
++        // Where the run the dispatcher came from led: this run, at this
++        // pc, while the runs, the epochs and code memory are as they are
++        // now (the key held, the link or the table said so, and the code's
++        // page was just checked). `MACHINE_JIT_NO_CHAIN`: no cell is made.
++        if from == 0 && self.jit_from != u32::MAX && (self.jit_from as usize) < self.jit_cells.cells.len() && !Self::jit_no_chain() {{
++            let cur = self.tr_cur;
++            if let Some(len) = self.traces[cur as usize].as_ref().map(|t| t.steps.len() as u32) {{
++                let pc = self.r.{pc0n} as u64;
++                let gen = self.jit_gen;
++                let exec_at = &mut self.jit_cells.execs[cur as usize] as *mut u64 as u64;
++                let cell = machine_jit::Cell {{ pc, code: c as u64, gen, ep: self.tr_epoch, aep: self.tr_aepoch, kep: self.tr_kepoch, w: self.tr_w, exec_at, len, slot: cur }};
++                let cs = &mut self.jit_cells.cells[self.jit_from as usize];
++                if cs[0].pc == pc || cs[0].gen != gen {{ cs[0] = cell; }} else {{ cs[1] = cell; }}
++            }}
++        }}
+         self.bus.jit_mem_ptrs(&mut self.jit_ptrs);
+         // `sync: quantum`: no later than an urgent device is due. Steps made
+         // outside compiled code catch the devices up as the board does, not
+@@ -282,6 +310,7 @@ impl Gen<'_> {
+                 t.guard_fails += 1;
+                 if t.guard_fails >= 8 {{
+                     t.code = machine_jit::Code::default();
++                    self.jit_gen = self.jit_gen.wrapping_add(1);
+                     t.hits = 0;
+                     t.guard_fails = 0;
+                     self.tr_stat[7] += 1;
+@@ -372,6 +401,7 @@ impl Gen<'_> {
+             // (The board's address key, looked at before a run is entered:
+             // a change since makes links and entries look at the key.)
+             self.tr_bus();
++            self.jit_from = self.tr_prev;
+             let found = if self.tr_prev != u32::MAX {{ self.jit_follow() }} else {{ None }};
+             let found = match found {{
+                 Some(f) => Some(f),
+@@ -392,7 +422,9 @@ impl Gen<'_> {
+                     // at the optimised tier.
+                     let again = match self.traces.get_mut(slot).and_then(|t| t.as_mut()) {{
+                         Some(t) if t.tier == 0 && t.code.addr() == Some(c) => {{
+-                            t.exec = t.exec.saturating_add(n);
++                            // (With the steps made in it by way of a cell.)
++                            let by_cell = self.jit_cells.execs.get_mut(slot).map_or(0, std::mem::take);
++                            t.exec = t.exec.saturating_add(n).saturating_add(by_cell);
+                             if t.exec >= Self::jit_hot2().saturating_mul(t.steps.len() as u64) {{
+                                 t.tier = 1;
+                                 true
+@@ -1432,10 +1464,13 @@ impl Gen<'_> {
+             let c = e.op(machine_jit::Op::And, c, more, machine_jit::N::Bool);
+             e.repeat_tail(head, c);
+         }}
++        // (Whether the devices were due here: the chain below asks.)
++        let mut was_due = None;
+         if !{sync_run} && {quantum}u64 == 0 && (!{sync_block} || j.last) {{
+             // (`sync: block`: at the run's last step only, where it goes
+             // round or returns.)
+             let need = need(e);
++            was_due = Some(need);
+             e.cold(need, |e| {{
+                 let _ = e.call_aside(Self::jit_idle_c as *const () as usize, &[], machine_jit::N::U64);
+                 code_check(e);
+@@ -1498,6 +1533,94 @@ impl Gen<'_> {
+                 e.store(std::mem::offset_of!(Self, tr_idx), machine_jit::N::U32, machine_jit::V::K(0));
+             }});
+         }}
++        // The run's end, leading elsewhere: on to the run it led to
++        // before, in compiled code, by the run's cell (`jit_enter` makes
++        // it): the pc the cell's, and the runs, the epochs and code
++        // memory's writes as they were when the dispatcher went that way
++        // (so it would go that way again, the key holding and the code
++        // unwritten); the processor running, no device due here, the
++        // steps allowed enough for the run. The steps it makes are this
++        // run's to answer.
++        if let (true, Some(due)) = (j.last && !{sync_run} && {quantum}u64 == 0, was_due) {{
++            use machine_jit::{{N, Op, V, Cell}};
++            let o = |f: usize| V::K(f as u128);
++            let stay = e.op(Op::Or, h, due, N::Bool);
++            let go = e.not(stay, N::Bool);
++            e.if_(go, |e| {{
++                let base = e.load(std::mem::offset_of!(Self, jit_cells_at), N::U64);
++                let c0 = e.op(Op::Add, base, o(j.slot as usize * 2 * std::mem::size_of::<Cell>()), N::U64);
++                let c1 = e.op(Op::Add, c0, o(std::mem::size_of::<Cell>()), N::U64);
++                let pc = e.read(&machine_jit::Place::Mem {{ off: std::mem::offset_of!(Self, r.{pc0n}), n: {pc_n}, bump: 0 }});
++                let pc = e.cast(pc, {pc_n}, N::U64);
++                let p0 = e.load_at(c0, N::U64);
++                let first = e.op(Op::Eq, p0, pc, N::U64);
++                let c = e.select(first, c0, c1, N::U64);
++                let at = |e: &mut machine_jit::Em, f: usize, n: N| {{ let a = e.op(Op::Add, c, o(f), N::U64); e.load_at(a, n) }};
++                let mut ok = {{ let x = at(e, std::mem::offset_of!(Cell, pc), N::U64); e.op(Op::Eq, x, pc, N::U64) }};
++                for (f, m) in [
++                    (std::mem::offset_of!(Cell, gen), std::mem::offset_of!(Self, jit_gen)),
++                    (std::mem::offset_of!(Cell, ep), std::mem::offset_of!(Self, tr_epoch)),
++                    (std::mem::offset_of!(Cell, aep), std::mem::offset_of!(Self, tr_aepoch)),
++                    (std::mem::offset_of!(Cell, kep), std::mem::offset_of!(Self, tr_kepoch)),
++                ] {{
++                    let x = at(e, f, N::U64);
++                    let y = e.load(m, N::U64);
++                    let same = e.op(Op::Eq, x, y, N::U64);
++                    ok = e.op(Op::And, ok, same, N::Bool);
++                }}
++                // Code memory's writes (the board's key among them).
++                let mut w = V::K(0);
++                for off in b.writes {{
++                    let x = e.load(bus + off, N::U64);
++                    w = e.op(Op::Add, w, x, N::U64);
++                }}
++                let cw = at(e, std::mem::offset_of!(Cell, w), N::U64);
++                let same = e.op(Op::Eq, cw, w, N::U64);
++                ok = e.op(Op::And, ok, same, N::Bool);
++                let made = e.made_through();
++                let made = e.cast(made, N::U32, N::U64);
++                let len = at(e, std::mem::offset_of!(Cell, len), N::U32);
++                let len = e.cast(len, N::U32, N::U64);
++                let want = e.op(Op::Add, made, len, N::U64);
++                let left = e.load(std::mem::offset_of!(Self, jit_left), N::U64);
++                let fits = e.op(Op::Le, want, left, N::U64);
++                ok = e.op(Op::And, ok, fits, N::Bool);
++                let depth = e.load(std::mem::offset_of!(Self, jit_depth), N::U32);
++                let shallow = e.op(Op::Lt, depth, V::K(32), N::U32);
++                ok = e.op(Op::And, ok, shallow, N::Bool);
++                for f in [std::mem::offset_of!(Self, in_reset), std::mem::offset_of!(Self, jit_pending), std::mem::offset_of!(Self, jit_guard_failed)] {{
++                    let x = e.load(f, N::Bool);
++                    let x = e.not(x, N::Bool);
++                    ok = e.op(Op::And, ok, x, N::Bool);
++                }}
++                e.if_(ok, |e| {{
++                    // As `jit_follow` makes the run the current one.
++                    let slot = at(e, std::mem::offset_of!(Cell, slot), N::U32);
++                    let ep = e.load(std::mem::offset_of!(Self, tr_epoch), N::U64);
++                    e.store(std::mem::offset_of!(Self, tr_on), N::Bool, V::K(1));
++                    e.store(std::mem::offset_of!(Self, tr_cur), N::U32, slot);
++                    e.store(std::mem::offset_of!(Self, tr_idx), N::U32, V::K(0));
++                    e.store(std::mem::offset_of!(Self, tr_ep0), N::U64, ep);
++                    let l = e.op(Op::Sub, left, made, N::U64);
++                    e.store(std::mem::offset_of!(Self, jit_left), N::U64, l);
++                    let d = e.op(Op::Add, depth, V::K(1), N::U32);
++                    e.store(std::mem::offset_of!(Self, jit_depth), N::U32, d);
++                    let st = std::mem::offset_of!(Self, tr_stat) + 9 * 8;
++                    let n = e.load(st, N::U64);
++                    let n = e.op(Op::Add, n, V::K(1), N::U64);
++                    e.store(st, N::U64, n);
++                    let code = at(e, std::mem::offset_of!(Cell, code), N::U64);
++                    let ex = at(e, std::mem::offset_of!(Cell, exec_at), N::U64);
++                    let r = e.call_code(code);
++                    // (The steps it made, for its tier.)
++                    let r64 = e.cast(r, N::U32, N::U64);
++                    let n = e.load_at(ex, N::U64);
++                    let n = e.op(Op::Add, n, r64, N::U64);
++                    e.store_at(ex, N::U64, n);
++                    e.add_made(r);
++                }}, |_| {{}});
++            }}, |_| {{}});
++        }}
+         let on = e.read(&machine_jit::Place::Mem {{ off: std::mem::offset_of!(Self, tr_on), n: machine_jit::N::Bool, bump: 0 }});
+         let off = e.not(on, machine_jit::N::Bool);
+         let stop = e.op(machine_jit::Op::Or, h, off, machine_jit::N::Bool);
+diff --git a/hdl/crates/machine-model/src/gen/trace.rs b/hdl/crates/machine-model/src/gen/trace.rs
+index fc551de..5118980 100644
+--- a/hdl/crates/machine-model/src/gen/trace.rs
++++ b/hdl/crates/machine-model/src/gen/trace.rs
+@@ -588,6 +588,7 @@ impl Gen<'_> {
+         // The pc as a number (the run's `pc`), and its registers saved and
+         // restored.
+         let pc0 = ident(&self.regs[&p.pc[0]].1.name);
++        let gen_bump = if self.jit { "                self.jit_gen = self.jit_gen.wrapping_add(1);\n" } else { "" };
+         let had_code = if self.jit { "o.code.addr().is_some()" } else { "false" };
+         // (The JIT core's counts of a run, kept when it is recorded again.)
+         let keep_seen = if self.jit { "                if let Some(o) = self.traces[slot].as_ref().filter(|_| k == 1 || k == 2) { t.seen = o.seen; t.again = o.again + 1; t.replayed = o.replayed; }\n" } else { "" };
+@@ -928,6 +929,7 @@ impl Gen<'_> {
+                 }};
+                 self.tr_stat[k] += 1;
+ {keep_seen}                self.traces[slot] = Some(t);
++{gen_bump}
+             }}
+         }}
+     }}

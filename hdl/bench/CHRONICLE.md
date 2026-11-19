@@ -187,6 +187,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-16 | measurement | the steps replayed by run (`trace_report`), and compiled code's host instructions by a step's part (`Em::part`, `bench/jit_parts.py`) | Jetpack to 180 s: 29.1 M steps replayed in the runs kept, 9.7 M in runs since compiled, 1.0 M in runs recorded again; a loop of seven instructions under `jit`: 45.9 host instructions a guest instruction (retiring 13.6, timing and semantics 12.6, no tag 10.7, gate 8.4) | kept | 8f8d084 |
 | 2026-11-16 | JIT | what is computed and never used taken out before Cranelift (`sink::dce`) | the loop: 691 of 2552 IR instructions gone, 14560 to 13912 bytes, 46.3 to 45.9 host instructions a guest instruction; the corpus, `coarse`: 134.5, 122.2, 174.9 to 134.3, 122.2, 174.7 | kept | 8f8d084 |
 | 2026-11-19 | measurement | what a split access's timing costs: `split => 0` in the 386's timing, `coarse`; and the dispatcher's function by region | host instructions a guest instruction, the windows: Lemmings 106.7 to 105.2, Jetpack 149.2 to 146.0, One Must Fall 92.0 to 90.3, the guest's rate as it was (2.57, 3.49, 5.37 to 5.41 M/s); half of `jit_burst`'s samples are in its head (the key, the link, the run entered), not the replay loop | not kept | experiments/2026-11-19-no-split-timing.patch |
+| 2026-11-19 | JIT | runs chained in compiled code by a cell: the dispatcher leaves where it went (pc, code, the runs' generation, the three epochs, code memory's writes) with the run it came from; the run's end checks it in line and calls the code | the same end under `jit` and `coarse` chained or not (Jetpack to 200 M); host instructions a guest instruction, `coarse`, chained and with no cell made: Lemmings 110.3 and 110.9, Jetpack 162.1 and 158.3, One Must Fall 99.7 and 97.6, where the build without it has 106.7, 149.2, 92.0 | not kept | experiments/2026-11-19-chain-by-cell.patch |
 
 ## Entries
 
@@ -1987,6 +1988,40 @@ bus cycles, the devices caught up to it) and the hops between runs.
   With the segment check (3 to 5%, 2026-11-16) the checks compiled
   code makes a memory access are worth some 5 to 7% together; no one
   of them is a knob's worth alone.
+
+### 2026-11-19: runs chained by a cell
+
+- Idea: a trip through the dispatcher is some 130 host instructions
+  (above) and the shim of 2026-11-16 did the same work over; with what
+  the dispatcher found kept, the run's end can check it in line and go.
+- Change (not kept): `machine_jit::Cell`, two a slot: when the
+  dispatcher enters a run from another's end (`jit_enter`), the pc, the
+  run's slot, length and code, and what it held under: the runs'
+  generation (`jit_gen`: a run replaced, compiled, dropped), `tr_epoch`,
+  `tr_aepoch`, `tr_kepoch`, code memory's write total. A run's last
+  step, the processor running and no device due: the cell at this pc,
+  each of those as it was, the steps left enough, less than 32 deep,
+  not in reset, nothing pending; then the run made current as
+  `jit_follow` makes it and its code called (`Em::call_code`), its
+  steps counted for its tier. `MACHINE_JIT_NO_CHAIN`: no cell is made.
+- Measured. Exact where it must be: Jetpack to 200 M instructions, the
+  memory, the frame and the time at the end the same chained or not,
+  under `jit` and under `coarse`. But (`bench/i386/window.sh`,
+  `coarse`), host instructions a guest instruction, chained: 110.3,
+  162.1, 99.7 (Lemmings, Jetpack, One Must Fall); no cell made: 110.9,
+  158.3, 97.6; the build without it, the same day: 106.7, 149.2, 92.0.
+- Why: the check is what a trip is. Eleven conditions over some
+  twenty-five loads, compiled by the first tier a condition at a time,
+  come to about the 130 host instructions the dispatcher spends (9 a
+  guest instruction more in Jetpack, a run's end every 15 steps); a
+  chain taken then adds a frame and the stores on top, and is slower
+  than the dispatcher's way (Jetpack 162.1 against 158.3).
+- Outcome: not kept (`experiments/2026-11-19-chain-by-cell.patch`).
+  A run goes on cheaply only if one comparison says it may: what
+  makes a link stale (an epoch moved, code written, a run replaced)
+  would have to unmake the links when it happens, not be asked at each
+  use; that is another way of keeping runs, not an addition to this
+  one.
 
 ## Open leads
 

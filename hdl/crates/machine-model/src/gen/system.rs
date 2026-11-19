@@ -2124,11 +2124,20 @@ impl<'a> Gen<'a> {
                         let _ = write!(ctx, ", {hn}: Some(&mut self.{hn})");
                     }
                     ctx.push_str(" }");
+                    // By the address's place in a bus word, each place its own
+                    // copy of the path (the same code, the address's low bits
+                    // constants in it): a bus's lanes and what it does a lane
+                    // fold to the one lane's, where the path taken whole asks
+                    // each lane in turn.
+                    let places = |one: &dyn Fn(u32) -> String| -> String {
+                        let arms: Vec<String> = (0..4u32).map(|k| format!("{} => {}", if k == 3 { "_".to_string() } else { k.to_string() }, one(k))).collect();
+                        format!("match a & 3 {{ {} }}", arms.join(", "))
+                    };
                     let call = if write {
                         let (_, vty) = native(*bits, false);
-                        format!("self.{cpu_name}.{n}_write_u{bits}(&mut ctx, (addr & {amask}) as {aty}, value as {vty}); return;")
+                        format!("let a = (addr & {amask}) as {aty}; {}; return;", places(&|k| format!("self.{cpu_name}.{n}_write_u{bits}(&mut ctx, (a & !3) | {k}, value as {vty})")))
                     } else {
-                        format!("return self.{cpu_name}.{n}_read_u{bits}(&mut ctx, (addr & {amask}) as {aty}) as u128;")
+                        format!("let a = (addr & {amask}) as {aty}; return ({}) as u128;", places(&|k| format!("self.{cpu_name}.{n}_read_u{bits}(&mut ctx, (a & !3) | {k})")))
                     };
                     let line = format!("        if bits == {bits} && (addr & {amask}) >= {lo:#x} && (addr & {amask}) <= {hi:#x}{guard} {{ let mut ctx = {ctx}; {call} }}\n");
                     hook.push_str(&line);

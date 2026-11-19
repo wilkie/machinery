@@ -188,6 +188,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-16 | JIT | what is computed and never used taken out before Cranelift (`sink::dce`) | the loop: 691 of 2552 IR instructions gone, 14560 to 13912 bytes, 46.3 to 45.9 host instructions a guest instruction; the corpus, `coarse`: 134.5, 122.2, 174.9 to 134.3, 122.2, 174.7 | kept | 8f8d084 |
 | 2026-11-19 | measurement | what a split access's timing costs: `split => 0` in the 386's timing, `coarse`; and the dispatcher's function by region | host instructions a guest instruction, the windows: Lemmings 106.7 to 105.2, Jetpack 149.2 to 146.0, One Must Fall 92.0 to 90.3, the guest's rate as it was (2.57, 3.49, 5.37 to 5.41 M/s); half of `jit_burst`'s samples are in its head (the key, the link, the run entered), not the replay loop | not kept | experiments/2026-11-19-no-split-timing.patch |
 | 2026-11-19 | JIT | runs chained in compiled code by a cell: the dispatcher leaves where it went (pc, code, the runs' generation, the three epochs, code memory's writes) with the run it came from; the run's end checks it in line and calls the code | the same end under `jit` and `coarse` chained or not (Jetpack to 200 M); host instructions a guest instruction, `coarse`, chained and with no cell made: Lemmings 110.3 and 110.9, Jetpack 162.1 and 158.3, One Must Fall 99.7 and 97.6, where the build without it has 106.7, 149.2, 92.0 | not kept | experiments/2026-11-19-chain-by-cell.patch |
+| 2026-11-19 | generator | a flattened access to a device dispatched once by the address's place in a bus word (`match a & 3`), each place its own copy of the path with the low bits constant | exact; the windows, `coarse`, host instructions a guest instruction: Lemmings 106.7 to 98.9, Jetpack 149.2 to 147.2, One Must Fall 92.0 to 92.0, the guest's rate unchanged; the corpus, `coarse`: 134.3, 122.2, 174.7 to 133.4, 116.6, 174.1; `jit`: 166.8, 177.5, 254.9 to 165.9, 172.5, 254.3 | kept | THIS |
 
 ## Entries
 
@@ -2022,6 +2023,49 @@ bus cycles, the devices caught up to it) and the hops between runs.
   would have to unmake the links when it happens, not be asked at each
   use; that is another way of keeping runs, not an addition to this
   one.
+
+### 2026-11-19: a flattened access by its place in a bus word
+
+- Why: Lemmings' window under `coarse` is 106.7 host instructions a
+  guest instruction, and by symbol (a 90 s run's samples less a 40 s
+  run's) some 36% of it is video memory and the VGA's ports reached
+  through shims.
+- Measured first (counters in a copy of the generated crate, the
+  window's 128.6 M guest instructions): 10.65 M byte reads and
+  10.65 M byte writes of video memory (8.3% of instructions each), no
+  other caller of the VGA's `read_byte` and `write_byte`; 7.45 M byte
+  port reads (5.8%). By the samples (a fifth of them lost to
+  throttling, so roughly): a write some 195 host instructions (the
+  VGA's `write_byte` 140, the shim and the bus 50), a read 135 (the
+  shim 76), a port read 145.
+- Two ceilings, by hand in copies of the generated crate (neither
+  exact): `set_planes` storing the planes only, no chunky word derived
+  and no memo stamp: 106.7 to 102.1 (4.3%). Not built: the bench does
+  not draw, and a chunky word derived when read would be checked at
+  every read of a drawn frame. A byte access handed straight to the
+  VGA with a fixed time: 106.7 to 97.9 (8.2%), the guest's rate 2.57
+  to 2.67 M/s (the time too little, so somewhat less than 8.2%).
+- Idea: the flattened path (`FlatCpu_atbus_vga_port`) is the model
+  inlined whole: the 386's lanes (`Lanes(addr, n)`), the AT bus's two
+  pairs, each asked whether its lane is the one, the waits. All of it
+  depends on the address's low two bits, which are not known; with
+  them constant the three lanes not used fold away.
+- Change: where the board's `<space>_read`/`_write` and `_far` hand an
+  access to a flattened variant, `match a & 3` and in each arm the
+  same call with `(a & !3) | k`: four copies of the path, each with
+  its lane known. Every flattened route and width; no `unsafe`.
+- Measured (`bench/i386/window.sh`, `coarse`, free ROMs, not drawing,
+  the same day): Lemmings 106.7 to 98.9 (7.3%), Jetpack 149.2 to 147.2,
+  One Must Fall 92.0 to 92.0; guest instructions an emulated second
+  2.57, 3.49, 5.37 M before and after. By hand for the byte routes
+  only: 100.7. The corpus (`corpus_bench.py`, host instructions a
+  guest instruction, Jetpack, Lemmings, One Must Fall): `coarse` 134.3,
+  122.2, 174.7 to 133.4, 116.6, 174.1; `jit` 166.8, 177.5, 254.9 to
+  165.9, 172.5, 254.3.
+- Exactness: exact (the same path, the same time); the corpus
+  contracts hold for `jit`, `blocks`, `lazy`, `coarse`, the states
+  `reference` derives are those recorded, and the round passes.
+- Outcome: kept.
 
 ## Open leads
 

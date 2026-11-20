@@ -192,6 +192,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-19 | generator | a port read's host instructions: counted by port, a ceiling by hand, then a flattened access to a range of fewer than 64 addresses dispatched by the address, each its own copy of the path | the status port 0x3DA is 5.8% of Lemmings' guest instructions and 5.1% of Jetpack's (the timer's 0x40 2.0%); straight to the VGA by hand: 98.9 to 95.4 and 147.2 to 144.3; by the address: 99.5, 146.5, 92.0 (98.9, 147.2, 92.0 without), the generated crate 5 minutes to build | not kept | experiments/2026-11-19-flat-by-port.patch |
 | 2026-11-19 | concession | `conceded("<name>")` in a description and `concede: <name>;` in a profile; `segment_limits` and `aligned_time` on the 386; profile `loose` (`coarse` with both) | the windows, host instructions a guest instruction, `coarse` to `loose`: Lemmings 98.9 to 95.0, Jetpack 147.2 to 136.7, One Must Fall 92.0 to 84.6 (the guest's rate 2.57, 3.49, 5.37 to 5.41 M/s); the corpus: 133.4, 116.6, 174.1 to 125.4, 112.3, 155.7 | kept | 16cd80a |
 | 2026-11-19 | measurement | what a route straight to a device could still save (by hand in copies of the generated crate), and each flattened port route a fn of its own | straight to the VGA, video memory's bytes and the status port: Lemmings 98.9 to 90.2 with the guest's rate 2.57 to 2.67 M/s (the time 2 units short an access: not a fair figure), Jetpack 147.2 to 144.0; the status port alone (above) 3.5% and 2.0%; routes outlined (exact): 99.0 and 147.6 | not kept | — |
+| 2026-11-19 | concession | profile `trusting`: `coarse` with `segment_limits` alone (`loose` is now `trusting` with `aligned_time`) | the windows, `coarse`, `trusting`, `loose`: Lemmings 98.9, 96.7, 95.0; Jetpack 147.2, 139.2, 136.7; One Must Fall 92.0, 86.4, 84.6 (the guest's rate the same under `trusting`); the corpus, `trusting`: 127.5, 113.6, 159.4 (`coarse` 133.4, 116.6, 174.1); every frame, sample and FM entry `coarse`'s, the memory and time at the end in 34 stretches of 36 | kept | THIS |
 
 ## Entries
 
@@ -2171,6 +2172,35 @@ bus cycles, the devices caught up to it) and the hops between runs.
   `write_byte` 11.9 host instructions a guest instruction (some 143 a
   write, a third of it the chunky word derived at each write), its
   `read_byte` 4.7, a status read and the catch-up before it 4.7.
+
+### 2026-11-19: the segment check alone
+
+- Why: `loose` makes two concessions and its claim is the weaker of
+  the two's; which costs what, and what each keeps.
+- Change: profile `trusting`: `coarse` with `concede: segment_limits;`
+  only. `loose` is `trusting` with `aligned_time`, its claim against
+  `trusting`.
+- Measured (`bench/i386/window.sh`), `coarse`, `trusting`, `loose`:
+  Lemmings 98.9, 96.7, 95.0 host instructions a guest instruction;
+  Jetpack 147.2, 139.2, 136.7; One Must Fall 92.0, 86.4, 84.6. Guest
+  instructions an emulated second under `trusting` as under `coarse`
+  (2.57, 3.49, 5.37 M). The corpus from power-on (Jetpack, Lemmings,
+  One Must Fall): `trusting` 127.5, 113.6, 159.4 (`coarse` 133.4,
+  116.6, 174.1; `loose` 125.4, 112.3, 155.7). So the check is some
+  two thirds of what `loose` gains.
+- Exactness, against `coarse` over the corpus's 36 stretches: every
+  frame, every sample and every FM entry equal. The memory and the
+  time at a stretch's end equal in all of Lemmings' and Jetpack's and
+  in 10 of One Must Fall's 12. In the two others the builds stop at
+  other instructions (2,008,248 and 2,015,176 of a count of
+  2,000,000; 2,000,083 and 2,000,375); no #GP or #SS is taken in
+  either, in the interpreter or from compiled code, and no kernel of
+  a repeated string instruction stops for one; the generated crates
+  differ in the check alone. Why the stop moves is not found (where
+  the count of steps cuts a repeated instruction, or runs that end
+  elsewhere), so the memory and the time are not claimed.
+- Outcome: kept. The round passes with `trusting` among the AT's
+  profiles.
 
 ## Open leads
 

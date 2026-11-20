@@ -640,12 +640,24 @@ system At386Vga {
         keeps of lazy { picture: free; sound: free; fm: free; ram: free; time: free;
             local { picture: within 96 cells shifted 2; sound: equal; fm: equal; } } }
 
-    /// As `coarse`, with what the quick emulators leave out of the
-    /// processor: no access is checked against its segment
-    /// (`segment_limits`: a program that counts on the fault does not
-    /// get it), and an access that crosses a dword costs no more clocks
-    /// (`aligned_time`: time runs a little short where a program's data
-    /// is unaligned).
+    /// As `coarse`, trusting the program to keep within its segments: no
+    /// access is checked against its segment (`segment_limits`), as the
+    /// quick emulators do not. A program that never runs into a limit
+    /// (or a segment's rights) runs as under `coarse`, to the instruction
+    /// and the tick; one that counts on the fault does not get it.
+    profile trusting { default: model; memory: direct; core: jit; sync: block; events: block; repeat: bulk; devices: lazy(10 us);
+        concede: segment_limits;
+        // Over the corpus: every frame, sample and FM entry `coarse`'s, and
+        // in 34 stretches of 36 the memory and the time at the end too. In
+        // two (One Must Fall) a stretch ends some thousands of
+        // instructions further on (a repeated string instruction is cut
+        // elsewhere by the count of steps), with no fault taken in either
+        // build: the memory and the time are not claimed.
+        keeps of coarse { picture: equal; sound: equal; fm: equal; ram: free; time: free; } }
+
+    /// As `trusting`, and an access that crosses a dword costs no more
+    /// clocks (`aligned_time`: time runs a little short where a program's
+    /// data is unaligned).
     profile loose { default: model; memory: direct; core: jit; sync: block; events: block; repeat: bulk; devices: lazy(10 us);
         concede: segment_limits; concede: aligned_time;
         // Time is a little other, so a program that times itself goes its
@@ -653,8 +665,8 @@ system At386Vga {
         // same samples; the FM chip's output the same but for a few
         // moments of a stretch (Jetpack, which reads the timer: three of
         // 1,775); a frame within 160 cells of 43,200 (0.4%) of one of
-        // `coarse`'s at most two frames away.
-        keeps of coarse { picture: free; sound: free; fm: free; ram: free; time: free;
+        // `trusting`'s at most two frames away.
+        keeps of trusting { picture: free; sound: free; fm: free; ram: free; time: free;
             local { picture: within 160 cells shifted 2; sound: equal; fm: equal but 4; } } }
 
     /// What an observer sees of the machine (`machine conform` compares

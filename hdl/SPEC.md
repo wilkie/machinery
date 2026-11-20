@@ -2044,12 +2044,14 @@ system PcAt386 {
     The description says what may be left out and where, the profile
     whether it is, and the profile's `keeps of` what is claimed of the
     result. A profile that concedes a name no description asks about
-    does not build. Any core. On the 386 AT, `loose` is `coarse` with
-    `segment_limits` (no access checked against its segment: a program
-    that counts on the fault does not get it) and `aligned_time` (an
-    access that crosses a dword costs no more clocks): Xmas Lemmings'
-    window 98.9 host instructions a guest instruction to 95.0,
-    Jetpack's 147.2 to 136.7, One Must Fall's 92.0 to 84.6.
+    does not build. Any core. On the 386 AT, `trusting` is `coarse`
+    with `segment_limits` (no access checked against its segment: a
+    program that counts on the fault does not get it): Xmas Lemmings'
+    window 98.9 host instructions a guest instruction to 96.7,
+    Jetpack's 147.2 to 139.2, One Must Fall's 92.0 to 86.4, every
+    frame, sample and FM entry of the corpus `coarse`'s. `loose` is
+    `trusting` with `aligned_time` (an access that crosses a dword
+    costs no more clocks): 95.0, 136.7 and 84.6.
   - `timing: approximate` charges a compiled step its code fetch as if
     the bus were serial and its cycles in one add, with no prefetch
     overlap: emulated time runs differently (on the 386 board, POST

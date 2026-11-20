@@ -385,8 +385,20 @@ impl Checker<'_> {
                     let mut repeat_bulk = None;
                     let mut devices_lazy = false;
                     let mut devices_behind = None;
+                    let mut concede: Vec<String> = Vec::new();
                     for e in &p.entries {
                         let one = |n: &str| e.target.segments.len() == 1 && e.target.segments[0].name == n;
+                        // `concede: <name>;`: a concession a description names
+                        // (`conceded("<name>")`), made by this profile.
+                        if one("concede") {
+                            if e.arg.is_some() {
+                                self.error(module, "E1049", e.span, "`concede:` takes a concession's name: `concede: segment_limits;`");
+                                ok = false;
+                            } else if !concede.contains(&e.level.name) {
+                                concede.push(e.level.name.clone());
+                            }
+                            continue;
+                        }
                         if one("repeat") {
                             match (e.level.name.as_str(), e.arg.as_ref().map(|a| &a.kind)) {
                                 ("iteration", None) => repeat_bulk = None,
@@ -592,6 +604,7 @@ impl Checker<'_> {
                         repeat_bulk,
                         devices_lazy,
                         devices_behind,
+                        concede,
                         default,
                         overrides,
                     });

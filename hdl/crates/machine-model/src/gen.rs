@@ -173,6 +173,10 @@ pub struct Gen<'a> {
     devices_lazy: bool,
     /// `devices: lazy(<time>)`, in time units (0: none).
     devices_behind: u64,
+    /// The concessions the profile makes (`concede:`), and those a
+    /// description asked about while it was emitted (`conceded(...)`).
+    concede: Vec<String>,
+    conceded_asked: std::cell::RefCell<std::collections::BTreeSet<String>>,
     /// `repeat: bulk(n)`: n, or 0 (`repeat: bulk`: unbounded).
     repeat_bulk: u32,
     /// `repeat: bulk` (no count): a batch ends where a device is due or an
@@ -235,6 +239,7 @@ pub fn generate_system(
     let prof = profile.and_then(|n| sys.profiles.iter().find(|p| p.name == n));
     (g.time_unit, g.time_periods) = system::time_unit(sys, proc_idx)?;
     g.devices_lazy = prof.is_some_and(|p| p.devices_lazy);
+    g.concede = prof.map(|p| p.concede.clone()).unwrap_or_default();
     g.devices_behind = prof.and_then(|p| p.devices_behind).map_or(0, |(n, d)| {
         let (un, ud) = g.time_unit;
         (n.saturating_mul(ud) / d.saturating_mul(un).max(1)).min(u64::MAX as u128) as u64
@@ -266,6 +271,10 @@ pub fn generate_system(
     g.plan_observe(sys)?;
     g.plan_media(sys)?;
     g.emit_system(sys, proc_idx, profile)?;
+    // A concession no description asks about is a name mistaken.
+    if let Some(n) = g.concede.iter().find(|n| !g.conceded_asked.borrow().contains(*n)) {
+        return Err(GenError::new(format!("profile `{}` concedes `{n}`, which no description asks about (`conceded(\"{n}\")`)", profile.unwrap_or(""))));
+    }
     Ok(g.out)
 }
 
@@ -348,6 +357,8 @@ impl<'a> Gen<'a> {
             events_block: false,
             devices_lazy: false,
             devices_behind: 0,
+            concede: Vec::new(),
+            conceded_asked: Default::default(),
             repeat_bulk: 0,
             repeat_due: false,
             bulk_kernels: Vec::new(),
@@ -1052,7 +1063,18 @@ impl<'a> Gen<'a> {
             Builtin::Restarted => format!("{}.restarted", cx.recv),
             Builtin::Repeats => format!("{}.repeats_now()", cx.recv),
             Builtin::Schedule => return Err(GenError::new("`schedule` is lowered by sema")),
+            Builtin::Conceded => self.conceded(args)?.to_string(),
         })
+    }
+    /// `conceded("<name>")` in this build.
+    pub(crate) fn conceded(&self, args: &[Expr]) -> R<bool> {
+        match args.first().map(|a| &a.kind) {
+            Some(hir::ExprKind::Str(n)) => {
+                self.conceded_asked.borrow_mut().insert(n.clone());
+                Ok(self.concede.contains(n))
+            }
+            _ => Err(GenError::new("`conceded` without a name")),
+        }
     }
 
     fn patterns(&self, pats: &[Pat], scrut_ty: &Ty) -> R<String> {

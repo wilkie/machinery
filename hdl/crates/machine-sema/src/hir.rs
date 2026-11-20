@@ -1114,6 +1114,10 @@ pub struct Profile {
     /// (a status read a little stale, a register written a little early).
     /// What the device raises by itself comes when it is due, as ever.
     pub devices_behind: Option<(u128, u128)>,
+    /// `concede: <name>;` (one an entry): the concessions the
+    /// descriptions name that this profile makes: `conceded("<name>")`
+    /// is true in its build.
+    pub concede: Vec<String>,
     /// `keeps of <profile> { ... }`: the profile it is measured against
     /// and, per observable named, how it stands to that profile's (those
     /// not named: equal).

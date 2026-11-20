@@ -2027,6 +2027,29 @@ system PcAt386 {
     170 to 150 (its FM chip, its timer and the VGA each caught up at
     every access before), One Must Fall's the same; 30 microseconds
     gains no more.
+  - `concede: <name>;` (one an entry, as many as wanted) makes a
+    concession a description names. A description asks with
+    `conceded("<name>")`, a bool that is a constant of the build: true
+    where the profile concedes the name, false in every other build
+    (the reference among them). What it guards is left out of a build
+    that concedes it, in the interpreter and in compiled code alike:
+
+        fn translate(seg: Segment, off: u32, size: u8, access: Access) -> u32 {
+            if !conceded("segment_limits") {
+                if !in_segment(seg, off, size, access) { raise GP(0); }
+            }
+            return seg.base + off;
+        }
+
+    The description says what may be left out and where, the profile
+    whether it is, and the profile's `keeps of` what is claimed of the
+    result. A profile that concedes a name no description asks about
+    does not build. Any core. On the 386 AT, `loose` is `coarse` with
+    `segment_limits` (no access checked against its segment: a program
+    that counts on the fault does not get it) and `aligned_time` (an
+    access that crosses a dword costs no more clocks): Xmas Lemmings'
+    window 98.9 host instructions a guest instruction to 95.0,
+    Jetpack's 147.2 to 136.7, One Must Fall's 92.0 to 84.6.
   - `timing: approximate` charges a compiled step its code fetch as if
     the bus were serial and its cycles in one add, with no prefetch
     overlap: emulated time runs differently (on the 386 board, POST

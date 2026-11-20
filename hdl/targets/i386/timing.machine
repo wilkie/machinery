@@ -290,7 +290,8 @@ timing on I386 {
     Xchg_rm_r<16> => if a.is_mem { 3 + a.ea } else { 3 };
     Xchg_rm_r<32> => if a.is_mem { 3 + a.ea } else { 3 };
     Xlat => 3;
-    split => if (address & 3) + width > 4 { 4 } else { 0 };
+    // (`aligned_time` conceded: an access that crosses costs no more.)
+    split => if conceded("aligned_time") { 0 } else if (address & 3) + width > 4 { 4 } else { 0 };
     fault => match vector { 0 => 54, 5 => 39, 6 => 42, 12 => 61, 13 => 60, _ => 60 };
     interrupt => 27;
 }

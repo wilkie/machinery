@@ -32,6 +32,11 @@ pub enum Builtin {
     /// `schedule(w0, step, w1, ...) -> Schedule` in a timing expression
     /// (SPEC 11.2c).
     Schedule,
+    /// `conceded("<name>") -> bool`: whether the profile being built
+    /// concedes `<name>` (`concede: <name>;` in the profile, SPEC 12):
+    /// a constant of the build, false where no profile says so. What it
+    /// guards is left out of a build that concedes it.
+    Conceded,
 }
 
 impl Builtin {
@@ -49,6 +54,7 @@ impl Builtin {
             "restarted" => Builtin::Restarted,
             "repeats" => Builtin::Repeats,
             "schedule" => Builtin::Schedule,
+            "conceded" => Builtin::Conceded,
             _ => return None,
         })
     }
@@ -67,6 +73,7 @@ impl Builtin {
             Builtin::Restarted => "restarted",
             Builtin::Repeats => "repeats",
             Builtin::Schedule => "schedule",
+            Builtin::Conceded => "conceded",
         }
     }
 }

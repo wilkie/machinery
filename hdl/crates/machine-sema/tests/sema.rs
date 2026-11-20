@@ -1728,6 +1728,11 @@ fn systems_check() {
     assert_eq!((c.hir.systems[0].profiles[0].devices_lazy, c.hir.systems[0].profiles[0].devices_behind), (true, None));
     assert_codes(&system("profile p { default: model; memory: direct; core: jit; devices: lazy(4 MHz); }"), &["E1049"]);
     assert_codes(&system("profile p { default: model; memory: direct; core: jit; devices: exact(1 us); }"), &["E1049"]);
+    // Concessions the descriptions name, one an entry.
+    let c = check_src(&system("profile p { default: model; concede: segment_limits; concede: aligned_time; concede: segment_limits; }"));
+    assert_clean(&c);
+    assert_eq!(c.hir.systems[0].profiles[0].concede, ["segment_limits", "aligned_time"]);
+    assert_codes(&system("profile p { default: model; concede: segment_limits(2); }"), &["E1049"]);
     assert_codes(&system("profile p { default: model; memory: direct; core: jit; sync: quantum(4 MHz); }"), &["E1049"]);
     assert_codes(&system("profile p { default: model; memory: direct; core: jit; sync: quantum; }"), &["E1049"]);
     assert_codes(&system("profile p { default: model; memory: direct; core: jit; events: run; }"), &["E1049"]);

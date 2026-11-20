@@ -807,6 +807,7 @@ impl Gen<'_> {
     fn jbuiltin(&self, cx: &Lx, b: Builtin, args: &[Expr], ty: &Ty) -> R<String> {
         match b {
             Builtin::Unreachable => return Ok("{ e.trap(); machine_jit::V::K(0) }".to_string()),
+            Builtin::Conceded => return Ok(format!("machine_jit::V::K({})", u8::from(self.conceded(args)?))),
             Builtin::Assert => {
                 return Ok(format!("{{ let c = {}; let bad = e.not(c, machine_jit::N::Bool); e.if_(bad, |e| e.trap(), |_| {{}}); machine_jit::V::K(0) }}", self.jexpr(cx, &args[0])?))
             }

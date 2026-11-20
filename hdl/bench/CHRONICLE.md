@@ -190,6 +190,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-19 | JIT | runs chained in compiled code by a cell: the dispatcher leaves where it went (pc, code, the runs' generation, the three epochs, code memory's writes) with the run it came from; the run's end checks it in line and calls the code | the same end under `jit` and `coarse` chained or not (Jetpack to 200 M); host instructions a guest instruction, `coarse`, chained and with no cell made: Lemmings 110.3 and 110.9, Jetpack 162.1 and 158.3, One Must Fall 99.7 and 97.6, where the build without it has 106.7, 149.2, 92.0 | not kept | experiments/2026-11-19-chain-by-cell.patch |
 | 2026-11-19 | generator | a flattened access to a device dispatched once by the address's place in a bus word (`match a & 3`), each place its own copy of the path with the low bits constant | exact; the windows, `coarse`, host instructions a guest instruction: Lemmings 106.7 to 98.9, Jetpack 149.2 to 147.2, One Must Fall 92.0 to 92.0, the guest's rate unchanged; the corpus, `coarse`: 134.3, 122.2, 174.7 to 133.4, 116.6, 174.1; `jit`: 166.8, 177.5, 254.9 to 165.9, 172.5, 254.3 | kept | be9c3ae |
 | 2026-11-19 | generator | a port read's host instructions: counted by port, a ceiling by hand, then a flattened access to a range of fewer than 64 addresses dispatched by the address, each its own copy of the path | the status port 0x3DA is 5.8% of Lemmings' guest instructions and 5.1% of Jetpack's (the timer's 0x40 2.0%); straight to the VGA by hand: 98.9 to 95.4 and 147.2 to 144.3; by the address: 99.5, 146.5, 92.0 (98.9, 147.2, 92.0 without), the generated crate 5 minutes to build | not kept | experiments/2026-11-19-flat-by-port.patch |
+| 2026-11-19 | concession | `conceded("<name>")` in a description and `concede: <name>;` in a profile; `segment_limits` and `aligned_time` on the 386; profile `loose` (`coarse` with both) | the windows, host instructions a guest instruction, `coarse` to `loose`: Lemmings 98.9 to 95.0, Jetpack 147.2 to 136.7, One Must Fall 92.0 to 84.6 (the guest's rate 2.57, 3.49, 5.37 to 5.41 M/s); the corpus: 133.4, 116.6, 174.1 to 125.4, 112.3, 155.7 | kept | THIS |
 
 ## Entries
 
@@ -2104,6 +2105,41 @@ bus cycles, the devices caught up to it) and the hops between runs.
   What a status read costs beyond the shim is the VGA's own (its
   status worked out from the beam, and the VGA brought up to the time
   every seventh read or so, some 320 host instructions each).
+
+### 2026-11-19: concessions a description names
+
+- Why: what the quick emulators leave out is in the descriptions (a
+  segment's limit checked at every access, the clocks of an access
+  that crosses a dword), not in the generator: by hand in copies they
+  were worth 3 to 5% and 1.4 to 2.1% (2026-11-16, above). A profile
+  had no way to say a description's check may go.
+- Change: `conceded("<name>")`, a bool that is a constant of the
+  build (`Builtin::Conceded`: `true` or `false` in the generated Rust,
+  a known value in lowered code, so what it guards is not emitted);
+  `concede: <name>;` in a profile (`Profile.concede`); a profile that
+  concedes a name nothing asks about does not build. On the 386:
+  `translate` checks the segment unless `segment_limits`; `split` is 0
+  under `aligned_time`. Profile `loose`: `coarse` with both.
+- Measured (`bench/i386/window.sh`, free ROMs, not drawing), `coarse`
+  to `loose`: Lemmings 98.9 to 95.0 host instructions a guest
+  instruction (3.9%), Jetpack 147.2 to 136.7 (7.1%), One Must Fall
+  92.0 to 84.6 (8.0%); guest instructions an emulated second 2.57 and
+  3.49 M the same, 5.37 to 5.41. The corpus (`corpus_bench.py`, from
+  power-on; Jetpack, Lemmings, One Must Fall): 133.4, 116.6, 174.1 to
+  125.4, 112.3, 155.7.
+- Exactness: `conceded` is false in every profile that does not name
+  it: the corpus contracts hold as before for `jit`, `blocks`, `lazy`
+  and `coarse`, the states `reference` derives are those recorded, the
+  round passes. `loose` is not exact. The claim first written for it
+  (as `coarse`'s own: a frame within 96 cells, the FM output equal)
+  did not hold in Jetpack (a frame 130 cells off in one stretch, three
+  FM entries of 1,775 other); what is claimed and holds over the
+  corpus: a frame within 160 cells of one of `coarse`'s at most two
+  away, the samples equal, the FM output equal but for 4 entries of a
+  stretch. Which of the two concessions moves Jetpack is not measured
+  apart.
+- Outcome: kept. Against DOSBox's dynamic core (63, 59, 35) `loose`
+  is 1.5, 2.3 and 2.4 times.
 
 ## Open leads
 

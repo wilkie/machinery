@@ -196,10 +196,17 @@ isa I386 {
     /// for the access: not null, no write to code or read-only data, no
     /// read of execute-only code. Real and virtual-8086 mode check only
     /// the limit. A failure is #GP(0), or #SS(0) through SS.
+    ///
+    /// `segment_limits` conceded: no access is checked against its
+    /// segment (the quick emulators' way: a program that keeps within its
+    /// segments runs the same; one that counts on the fault does not get
+    /// it).
     fn translate(seg: Segment, off: u32, size: u8, access: Access) -> u32 {
-        if !in_segment(seg, off, size, access) {
-            if seg.stack { raise StackFault(0); }
-            raise GP(0);
+        if !conceded("segment_limits") {
+            if !in_segment(seg, off, size, access) {
+                if seg.stack { raise StackFault(0); }
+                raise GP(0);
+            }
         }
         return seg.base + off;
     }

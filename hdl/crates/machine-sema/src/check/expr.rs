@@ -2061,6 +2061,20 @@ impl Checker<'_> {
                 }
                 mk(H::Builtin(b, Vec::new()), Ty::Bool, span)
             }
+            Builtin::Conceded => {
+                if args.len() != 1 {
+                    return arity_err(self, "1");
+                }
+                let name = self.check_expr(cx, &args[0].value, None);
+                match &name.kind {
+                    H::Str(s) if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => {}
+                    _ => {
+                        self.error(cx.module, "E1020", span, "`conceded` takes a concession's name, a string: `conceded(\"segment_limits\")`");
+                        return err(span);
+                    }
+                }
+                mk(H::Builtin(b, vec![name]), Ty::Bool, span)
+            }
         }
     }
 

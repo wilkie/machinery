@@ -1835,9 +1835,9 @@ impl<'a> Gen<'a> {
         let ctx_cpu = |b: &str| ctx_for(proc_idx, b, None);
 
         // The board.
-        let mut fields = String::from("        pub sig: Signals,\n        pub marks: Marks,\n        /// Time the current instruction spent fetching code (overlapped\n        /// with its execution at retire).\n        pub code_time: clock::Time,\n        /// The bus unit code was last fetched from directly (`memory: direct`).\n        pub direct_code: u64,\n");
+        let mut fields = String::from("        pub sig: Signals,\n        pub marks: Marks,\n        /// The edges being delivered (`board_deliver`): the buffer is kept\n        /// from one delivery to the next.\n        pub delivering: Vec<Event>,\n        /// Time the current instruction spent fetching code (overlapped\n        /// with its execution at retire).\n        pub code_time: clock::Time,\n        /// The bus unit code was last fetched from directly (`memory: direct`).\n        pub direct_code: u64,\n");
         let mut init = String::from(
-            "            sig: Signals::new(),\n            marks: Marks::default(),\n            code_time: 0,\n            direct_code: u64::MAX,\n",
+            "            sig: Signals::new(),\n            marks: Marks::default(),\n            delivering: Vec::new(),\n            code_time: 0,\n            direct_code: u64::MAX,\n",
         );
         for i in &insts {
             let _ = writeln!(
@@ -2738,9 +2738,17 @@ impl<'a> Gen<'a> {
             while !b.sig.events.is_empty() {{
                 rounds += 1;
                 assert!(rounds < 1000, "signal edges did not settle");
-                for e in std::mem::take(&mut b.sig.events) {{
+                // (The edges raised so far, in a buffer of the board's: the
+                // ones their delivery raises wait for the next round, in the
+                // buffer this round's were raised in. Neither is freed.)
+                let mut batch = std::mem::take(&mut b.delivering);
+                std::mem::swap(&mut batch, &mut b.sig.events);
+                for e in batch.drain(..) {{
                     match e {{
 {deliver}                    }}
+                }}
+                if b.delivering.capacity() == 0 {{
+                    b.delivering = batch;
                 }}
             }}
             b.sig.pending = false;

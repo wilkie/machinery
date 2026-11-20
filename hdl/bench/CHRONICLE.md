@@ -191,6 +191,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-19 | generator | a flattened access to a device dispatched once by the address's place in a bus word (`match a & 3`), each place its own copy of the path with the low bits constant | exact; the windows, `coarse`, host instructions a guest instruction: Lemmings 106.7 to 98.9, Jetpack 149.2 to 147.2, One Must Fall 92.0 to 92.0, the guest's rate unchanged; the corpus, `coarse`: 134.3, 122.2, 174.7 to 133.4, 116.6, 174.1; `jit`: 166.8, 177.5, 254.9 to 165.9, 172.5, 254.3 | kept | be9c3ae |
 | 2026-11-19 | generator | a port read's host instructions: counted by port, a ceiling by hand, then a flattened access to a range of fewer than 64 addresses dispatched by the address, each its own copy of the path | the status port 0x3DA is 5.8% of Lemmings' guest instructions and 5.1% of Jetpack's (the timer's 0x40 2.0%); straight to the VGA by hand: 98.9 to 95.4 and 147.2 to 144.3; by the address: 99.5, 146.5, 92.0 (98.9, 147.2, 92.0 without), the generated crate 5 minutes to build | not kept | experiments/2026-11-19-flat-by-port.patch |
 | 2026-11-19 | concession | `conceded("<name>")` in a description and `concede: <name>;` in a profile; `segment_limits` and `aligned_time` on the 386; profile `loose` (`coarse` with both) | the windows, host instructions a guest instruction, `coarse` to `loose`: Lemmings 98.9 to 95.0, Jetpack 147.2 to 136.7, One Must Fall 92.0 to 84.6 (the guest's rate 2.57, 3.49, 5.37 to 5.41 M/s); the corpus: 133.4, 116.6, 174.1 to 125.4, 112.3, 155.7 | kept | 16cd80a |
+| 2026-11-19 | measurement | what a route straight to a device could still save (by hand in copies of the generated crate), and each flattened port route a fn of its own | straight to the VGA, video memory's bytes and the status port: Lemmings 98.9 to 90.2 with the guest's rate 2.57 to 2.67 M/s (the time 2 units short an access: not a fair figure), Jetpack 147.2 to 144.0; the status port alone (above) 3.5% and 2.0%; routes outlined (exact): 99.0 and 147.6 | not kept | — |
 
 ## Entries
 
@@ -2140,6 +2141,36 @@ bus cycles, the devices caught up to it) and the hops between runs.
   apart.
 - Outcome: kept. Against DOSBox's dynamic core (63, 59, 35) `loose`
   is 1.5, 2.3 and 2.4 times.
+
+### 2026-11-19: what a route straight to a device could still save
+
+- Why: a concession for the device path (the quick emulators hand an
+  access to the device's handler; here it goes by the processor's
+  bus, the bridge and the ISA bus, each as described).
+- Measured, the shims as they are (`perf annotate`, Lemmings): a byte
+  of video memory written runs some 22 instructions of
+  `jit_sp_mem_write8` and one read 18 of `jit_sp_mem_read8` (one lane's
+  path each, since the entry of a flattened access by its place); the
+  time an access takes is 23 units. A byte port read runs 60 of
+  `jit_sp_io_read8`.
+- A ceiling by hand (not exact), both together on today's `coarse`:
+  bytes of video memory and reads of 0x3DA straight to the VGA, a
+  fixed time each: Lemmings 98.9 to 90.2, but the guest's rate 2.57 to
+  2.67 M/s (21 units charged a memory access where the path charges
+  23), so less time passes a guest instruction and the figure
+  flatters; Jetpack 147.2 to 144.0, its rate the same. With the status
+  port alone, the rate kept (above): 3.5% and 2.0%. What is left to a
+  straight route is the port's part.
+- Tried, exact: each flattened port route a fn of its own
+  (`#[inline(never)]`), so the status port's path saves only its own
+  registers: Lemmings 99.0, Jetpack 147.6 (98.9 and 147.2): nothing.
+- Outcome: nothing kept. The buses' own share of a device access is
+  now small where it is exact, and a route outside the model would
+  give 3.5% and 2% for a time that is no longer the model's. What the
+  device path costs now is the device: in Lemmings the VGA's
+  `write_byte` 11.9 host instructions a guest instruction (some 143 a
+  write, a third of it the chunky word derived at each write), its
+  `read_byte` 4.7, a status read and the catch-up before it 4.7.
 
 ## Open leads
 

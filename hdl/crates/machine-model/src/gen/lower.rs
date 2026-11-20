@@ -905,11 +905,19 @@ impl Gen<'_> {
                 self.jn(ty)?
             ));
         }
+        // By the bus, as a memory access that is not direct: the shim counts
+        // the access and its split cycles, and what it reaches is the
+        // board's; what the code owes and knows of the processor stays so.
+        let tn = self.jn(ty)?;
+        let call = if pure {
+            format!("e.call(Self::jit_sp_{sp}_read{bits} as *const () as usize, &[(a, machine_jit::N::U64)], {tn}, true)")
+        } else {
+            format!("e.call_reading(Self::jit_sp_{sp}_read{bits} as *const () as usize, &[(a, machine_jit::N::U64)], {tn}, &[(std::mem::offset_of!(Self, cycles), 4), (std::mem::offset_of!(Self, accesses), 1)])")
+        };
         Ok(format!(
-            "{{ let a = {}; let a = e.cast(a, {}, machine_jit::N::U64); e.call(Self::jit_sp_{sp}_read{bits} as *const () as usize, &[(a, machine_jit::N::U64)], {}, {pure}) }}",
+            "{{ let a = {}; let a = e.cast(a, {}, machine_jit::N::U64); {call} }}",
             self.jexpr(cx, addr)?,
-            self.jn(&addr.ty)?,
-            self.jn(ty)?
+            self.jn(&addr.ty)?
         ))
     }
 
@@ -931,8 +939,13 @@ impl Gen<'_> {
                 bits / 8
             ));
         }
+        let wcall = if pure {
+            format!("let _ = e.call(Self::jit_sp_{sp}_write{bits} as *const () as usize, &[(a, machine_jit::N::U64), (v, machine_jit::N::U64)], machine_jit::N::U64, true);")
+        } else {
+            format!("let _ = e.call_touching(Self::jit_sp_{sp}_write{bits} as *const () as usize, &[(a, machine_jit::N::U64), (v, machine_jit::N::U64)], machine_jit::N::U64, &[(std::mem::offset_of!(Self, cycles), 4), (std::mem::offset_of!(Self, accesses), 1)]);")
+        };
         Ok(format!(
-            "let a = {}; let a = e.cast(a, {}, machine_jit::N::U64); let v = {}; let v = e.cast(v, {}, machine_jit::N::U64); let _ = e.call(Self::jit_sp_{sp}_write{bits} as *const () as usize, &[(a, machine_jit::N::U64), (v, machine_jit::N::U64)], machine_jit::N::U64, {pure});",
+            "let a = {}; let a = e.cast(a, {}, machine_jit::N::U64); let v = {}; let v = e.cast(v, {}, machine_jit::N::U64); {wcall}",
             self.jexpr(cx, addr)?,
             self.jn(&addr.ty)?,
             self.jexpr(cx, v)?,

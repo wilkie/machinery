@@ -1,0 +1,38 @@
+# Applies to 0d86d0f. A flattened access to a range of fewer than 64 addresses (a device's ports) dispatched by the address,
+# each address its own copy of the path with the address constant.
+# Not kept: no gain (see CHRONICLE.md, 2026-11-19: a port read's host instructions).
+diff --git a/hdl/crates/machine-model/src/gen/system.rs b/hdl/crates/machine-model/src/gen/system.rs
+index 7ae27ec..ab38857 100644
+--- a/hdl/crates/machine-model/src/gen/system.rs
++++ b/hdl/crates/machine-model/src/gen/system.rs
+@@ -2129,15 +2129,25 @@ impl<'a> Gen<'a> {
+                     // constants in it): a bus's lanes and what it does a lane
+                     // fold to the one lane's, where the path taken whole asks
+                     // each lane in turn.
+-                    let places = |one: &dyn Fn(u32) -> String| -> String {
+-                        let arms: Vec<String> = (0..4u32).map(|k| format!("{} => {}", if k == 3 { "_".to_string() } else { k.to_string() }, one(k))).collect();
+-                        format!("match a & 3 {{ {} }}", arms.join(", "))
++                    // A range of a few addresses (a device's ports): each
++                    // address its own copy, the address a constant in it, so
++                    // what the buses and the device ask of the address (whose
++                    // range, which register) folds to the one answer.
++                    let few = *hi - *lo < 64;
++                    let places = |one: &dyn Fn(String) -> String| -> String {
++                        if few {
++                            let arms: Vec<String> = (*lo..=*hi).map(|k| format!("{} => {}", if k == *hi { "_".to_string() } else { format!("{k:#x}") }, one(format!("{k:#x}")))).collect();
++                            format!("match a {{ {} }}", arms.join(", "))
++                        } else {
++                            let arms: Vec<String> = (0..4u32).map(|k| format!("{} => {}", if k == 3 { "_".to_string() } else { k.to_string() }, one(format!("(a & !3) | {k}")))).collect();
++                            format!("match a & 3 {{ {} }}", arms.join(", "))
++                        }
+                     };
+                     let call = if write {
+                         let (_, vty) = native(*bits, false);
+-                        format!("let a = (addr & {amask}) as {aty}; {}; return;", places(&|k| format!("self.{cpu_name}.{n}_write_u{bits}(&mut ctx, (a & !3) | {k}, value as {vty})")))
++                        format!("let a = (addr & {amask}) as {aty}; {}; return;", places(&|k| format!("self.{cpu_name}.{n}_write_u{bits}(&mut ctx, {k}, value as {vty})")))
+                     } else {
+-                        format!("let a = (addr & {amask}) as {aty}; return ({}) as u128;", places(&|k| format!("self.{cpu_name}.{n}_read_u{bits}(&mut ctx, (a & !3) | {k})")))
++                        format!("let a = (addr & {amask}) as {aty}; return ({}) as u128;", places(&|k| format!("self.{cpu_name}.{n}_read_u{bits}(&mut ctx, {k})")))
+                     };
+                     let line = format!("        if bits == {bits} && (addr & {amask}) >= {lo:#x} && (addr & {amask}) <= {hi:#x}{guard} {{ let mut ctx = {ctx}; {call} }}\n");
+                     hook.push_str(&line);

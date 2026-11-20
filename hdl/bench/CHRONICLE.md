@@ -189,6 +189,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-19 | measurement | what a split access's timing costs: `split => 0` in the 386's timing, `coarse`; and the dispatcher's function by region | host instructions a guest instruction, the windows: Lemmings 106.7 to 105.2, Jetpack 149.2 to 146.0, One Must Fall 92.0 to 90.3, the guest's rate as it was (2.57, 3.49, 5.37 to 5.41 M/s); half of `jit_burst`'s samples are in its head (the key, the link, the run entered), not the replay loop | not kept | experiments/2026-11-19-no-split-timing.patch |
 | 2026-11-19 | JIT | runs chained in compiled code by a cell: the dispatcher leaves where it went (pc, code, the runs' generation, the three epochs, code memory's writes) with the run it came from; the run's end checks it in line and calls the code | the same end under `jit` and `coarse` chained or not (Jetpack to 200 M); host instructions a guest instruction, `coarse`, chained and with no cell made: Lemmings 110.3 and 110.9, Jetpack 162.1 and 158.3, One Must Fall 99.7 and 97.6, where the build without it has 106.7, 149.2, 92.0 | not kept | experiments/2026-11-19-chain-by-cell.patch |
 | 2026-11-19 | generator | a flattened access to a device dispatched once by the address's place in a bus word (`match a & 3`), each place its own copy of the path with the low bits constant | exact; the windows, `coarse`, host instructions a guest instruction: Lemmings 106.7 to 98.9, Jetpack 149.2 to 147.2, One Must Fall 92.0 to 92.0, the guest's rate unchanged; the corpus, `coarse`: 134.3, 122.2, 174.7 to 133.4, 116.6, 174.1; `jit`: 166.8, 177.5, 254.9 to 165.9, 172.5, 254.3 | kept | be9c3ae |
+| 2026-11-19 | generator | a port read's host instructions: counted by port, a ceiling by hand, then a flattened access to a range of fewer than 64 addresses dispatched by the address, each its own copy of the path | the status port 0x3DA is 5.8% of Lemmings' guest instructions and 5.1% of Jetpack's (the timer's 0x40 2.0%); straight to the VGA by hand: 98.9 to 95.4 and 147.2 to 144.3; by the address: 99.5, 146.5, 92.0 (98.9, 147.2, 92.0 without), the generated crate 5 minutes to build | not kept | experiments/2026-11-19-flat-by-port.patch |
 
 ## Entries
 
@@ -2066,6 +2067,43 @@ bus cycles, the devices caught up to it) and the hops between runs.
   contracts hold for `jit`, `blocks`, `lazy`, `coarse`, the states
   `reference` derives are those recorded, and the round passes.
 - Outcome: kept.
+
+### 2026-11-19: a port read's host instructions
+
+- Why: after the entry above, ports read through shims are the next
+  of Lemmings' device paths, and Jetpack has them too.
+- Measured first (counters by port in a copy of the generated crate,
+  each game's window): Lemmings 7.45 M byte reads, all of 0x3DA (the
+  VGA's status: 5.8% of its guest instructions); Jetpack 21.2 M of
+  0x3DA (5.1%), 8.3 M of 0x40 (the timer's counter, 2.0%) and 4.1 M
+  writes of 0x43 (its latch). By symbol (`perf record` at one sample
+  in 2,000,003, a run to the window's end less a run to its start;
+  the totals 100.0 and 147.5 against the 98.9 and 147.2 `perf stat`
+  gives), Lemmings: `jit_sp_io_read8` 5.0 host instructions a guest
+  instruction, `Vga::fn_read_io` 2.0, `catch_up_vga` and `fn_advance`
+  2.7: some 167 a read.
+- A ceiling, by hand in a copy (not exact: a fixed time): a byte read
+  of 0x3DA straight to the VGA, caught up by the same rule: Lemmings
+  98.9 to 95.4 (3.5%), Jetpack 147.2 to 144.3 (2.0%), the guest's rate
+  2.57 to 2.56 and 3.49 to 3.48 M/s.
+- Idea (wrong): the shim's instructions are the buses and the device
+  asking whose range the address is in and which register; with the
+  address a constant they fold.
+- Change (not kept): a flattened access to a range of fewer than 64
+  addresses is `match a { ... }`, each address its own copy of the
+  path.
+- Measured: Lemmings 99.5, Jetpack 146.5, One Must Fall 92.0 (98.9,
+  147.2, 92.0 without); the generated crate takes 5 minutes to build.
+- Why: `perf annotate` of the shim as it is: 60 instructions run a
+  read, already one path (five registers saved and restored, the
+  devices' ranges before the VGA's, the times of the DMA's ticks, the
+  VGA 10 us behind or not, the time added): no chain of questions an
+  address answers. The ceiling's 3.5% is the path not taken at all,
+  which only a route outside the model gives.
+- Outcome: not kept (`experiments/2026-11-19-flat-by-port.patch`).
+  What a status read costs beyond the shim is the VGA's own (its
+  status worked out from the beam, and the VGA brought up to the time
+  every seventh read or so, some 320 host instructions each).
 
 ## Open leads
 

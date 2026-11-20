@@ -195,6 +195,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-19 | concession | profile `trusting`: `coarse` with `segment_limits` alone (`loose` is now `trusting` with `aligned_time`) | the windows, `coarse`, `trusting`, `loose`: Lemmings 98.9, 96.7, 95.0; Jetpack 147.2, 139.2, 136.7; One Must Fall 92.0, 86.4, 84.6 (the guest's rate the same under `trusting`); the corpus, `trusting`: 127.5, 113.6, 159.4 (`coarse` 133.4, 116.6, 174.1); every frame, sample and FM entry `coarse`'s, the memory and time at the end in 34 stretches of 36 | kept | c0262b9 |
 | 2026-11-19 | JIT | a store's code check: the page's word first (the block only where the page holds recorded code), and the hit shim a call that touches nothing of the processor | exact; the windows, host instructions a guest instruction: `coarse` 98.9, 147.2, 92.0 to 98.1, 144.3, 90.3; `loose` 95.0, 136.7, 84.6 to 94.3, 130.9, 82.5 (with no check at all: 93.4, 127.7, 79.8); the corpus: `coarse` 133.4, 116.6, 174.1 to 131.7, 115.9, 171.8; `loose` 125.4, 112.3, 155.7 to 120.9, 111.6, 153.4; `jit` 165.9, 172.5, 254.3 to 164.8, 172.4, 256.1 | kept | 48e5b70 |
 | 2026-11-19 | JIT | a step whose only writes are direct stores asks a flag the hit shim raises, not code memory's write counts | `loose`: 94.7, 134.7, 83.0 with it, 94.7, 134.6, 83.0 without | not kept | experiments/2026-11-19-store-hit-flag.patch |
+| 2026-11-20 | JIT | the calls compiled code makes on paths that go on, looked over; a port access's shim called as one that touches the access count and the cycles alone (as a memory access by the bus is) | exact; the windows, host instructions a guest instruction: `coarse` 98.1, 144.3, 90.3 to 94.2, 139.7, 90.3; `loose` 94.3, 130.9, 82.5 to 90.4, 126.3, 82.5; the corpus: `jit` 164.8, 172.4, 256.1 to 162.6, 169.3, 255.8; `coarse` 131.7, 115.9, 171.8 to 129.4, 113.1, 171.5; `loose` 120.9, 111.6, 153.4 to 118.6, 108.8, 153.0 | kept | 1886fea |
 
 ## Entries
 
@@ -2252,6 +2253,40 @@ bus cycles, the devices caught up to it) and the hops between runs.
   `coarse` alone pass under a 4 GB cap in 16 s).
 - Outcome: kept (48e5b70). Against DOSBox's dynamic core (63, 59, 35)
   `loose` is 1.5, 2.2 and 2.4 times.
+
+### 2026-11-20: the calls compiled code makes, looked over
+
+- Why: the store's hit shim (above) cost 2 to 4% for being an ordinary
+  call (`Em::call`: all the code owes stored and the time settled
+  before it, all it knows forgotten after) on a path that goes on.
+  Which other calls are.
+- Looked over (the generator's calls, and the generated crate's): the
+  memory accesses by the bus, the code checks, the devices at a run's
+  end and 39 outlined fns of the processor say what they touch
+  (`call_touching`, `call_reading`, `call_aside`, `call_fx`); the
+  faults, the interrupt's path and a step not lowered leave the run;
+  a kernel of a repeated instruction needs all of it. Ordinary and
+  going on: eight outlined fns with no ranges (`scas`, `lods`,
+  `bit_test`, each width: in no game's profile); three of the
+  board's (`intr`, `reset_line`, `acknowledge`: pure); and a port
+  read or written (`jit_sp_io_read*`, `jit_sp_io_write*`): 5.8% of
+  Lemmings' guest instructions and some 7% of Jetpack's.
+- Change: a port's shim is called as a memory access's by the bus is:
+  `call_reading` (a read) and `call_touching` (a write: the run's code
+  is still checked after it, the A20 gate among what a port may move)
+  with the access count and the cycles. What it reaches is the
+  board's; the processor's fields the code owes and knows stay so.
+- Measured (`bench/i386/window.sh`): `coarse` 98.1, 144.3, 90.3 to
+  94.2, 139.7, 90.3 host instructions a guest instruction (Lemmings,
+  Jetpack, One Must Fall); `loose` 94.3, 130.9, 82.5 to 90.4, 126.3,
+  82.5; the guest's rate the same. The corpus (`corpus_bench.py`;
+  Jetpack, Lemmings, One Must Fall): `jit` 164.8, 172.4, 256.1 to
+  162.6, 169.3, 255.8; `coarse` 131.7, 115.9, 171.8 to 129.4, 113.1,
+  171.5; `loose` 120.9, 111.6, 153.4 to 118.6, 108.8, 153.0.
+- Exactness: exact; the corpus contracts hold for the six profiles,
+  the states `reference` derives are those recorded, the round passes.
+- Outcome: kept. Against DOSBox's dynamic core (63, 59, 35) `loose`
+  is 1.4, 2.1 and 2.4 times.
 
 ## Open leads
 

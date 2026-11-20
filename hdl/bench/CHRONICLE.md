@@ -196,6 +196,9 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-19 | JIT | a store's code check: the page's word first (the block only where the page holds recorded code), and the hit shim a call that touches nothing of the processor | exact; the windows, host instructions a guest instruction: `coarse` 98.9, 147.2, 92.0 to 98.1, 144.3, 90.3; `loose` 95.0, 136.7, 84.6 to 94.3, 130.9, 82.5 (with no check at all: 93.4, 127.7, 79.8); the corpus: `coarse` 133.4, 116.6, 174.1 to 131.7, 115.9, 171.8; `loose` 125.4, 112.3, 155.7 to 120.9, 111.6, 153.4; `jit` 165.9, 172.5, 254.3 to 164.8, 172.4, 256.1 | kept | 48e5b70 |
 | 2026-11-19 | JIT | a step whose only writes are direct stores asks a flag the hit shim raises, not code memory's write counts | `loose`: 94.7, 134.7, 83.0 with it, 94.7, 134.6, 83.0 without | not kept | experiments/2026-11-19-store-hit-flag.patch |
 | 2026-11-20 | JIT | the calls compiled code makes on paths that go on, looked over; a port access's shim called as one that touches the access count and the cycles alone (as a memory access by the bus is) | exact; the windows, host instructions a guest instruction: `coarse` 98.1, 144.3, 90.3 to 94.2, 139.7, 90.3; `loose` 94.3, 130.9, 82.5 to 90.4, 126.3, 82.5; the corpus: `jit` 164.8, 172.4, 256.1 to 162.6, 169.3, 255.8; `coarse` 131.7, 115.9, 171.8 to 129.4, 113.1, 171.5; `loose` 120.9, 111.6, 153.4 to 118.6, 108.8, 153.0 | kept | 1886fea |
+| 2026-11-20 | measurement | where One Must Fall's host instructions go (`loose`), and why its runs end; the board's edges delivered from a buffer that is kept | 432.8 M guest instructions in 20.7 M entries; 82% of entries are to another run of the same page (a branch that went the other way), 16% to another page; the buffer: `coarse` 90.3 to 88.8, `loose` 82.5 to 81.0 (Jetpack and Lemmings the same) | kept | 8b0b8c5 |
+| 2026-11-20 | JIT | runs chained by a stamp: a run's end names the next by a cell, one comparison (the epochs, the runs' generation, code memory's writes added up, and the pc); the dispatcher's side enters it when the run returns | the same end under `jit` and `loose`, 68% of One Must Fall's run ends name a run; `loose`, chained, no cell made, without: One Must Fall 88.3, 84.6, 81.0; Jetpack 132.7, 131.4, 126.3; Lemmings 90.7, 92.1, 90.4 | not kept | experiments/2026-11-20-chain-by-stamp.patch |
+| 2026-11-20 | measurement | what a step not compiled costs, and the threshold swept again | One Must Fall with nothing compiled: 513 host instructions a guest instruction (178 of them the replay loop's own); 2.2 to 3.4% of the windows' steps are not compiled: an eighth of each game's host instructions. `MACHINE_JIT_HOT` 16384, 4096, 1024, 256, from power-on: One Must Fall 122.5, 119.7, 137.0, 169.8; Jetpack 121.6, 128.1, 140.1, 165.5; Lemmings 112.6, 117.0, 127.7, 157.7: a compile costs some 30 M host instructions | — | — |
 
 ## Entries
 
@@ -2287,6 +2290,118 @@ bus cycles, the devices caught up to it) and the hops between runs.
   the states `reference` derives are those recorded, the round passes.
 - Outcome: kept. Against DOSBox's dynamic core (63, 59, 35) `loose`
   is 1.4, 2.1 and 2.4 times.
+
+### 2026-11-20: where One Must Fall's host instructions go
+
+- Why: under `coarse` it had hardly moved (92 to 90.3) and is the
+  furthest from DOSBox (35).
+- Measured (`loose`, its window, `perf record` at one sample in
+  2,000,003, a run to the window's end less a run to its start: 83.2
+  by samples, 82.5 by `perf stat`): compiled code 42.0 host
+  instructions a guest instruction; `jit_burst` 12.6; `catch_up_dma`
+  3.9; `board_sync_due` and `board_deliver` 3.5; malloc and free some
+  2.5; `jit_code_ok` 1.4; `catch_up_sb` 1.3. Steps: 432.8 M, 423.4 M
+  of them compiled in 20.7 M entries (20 a run), 8.2 M replayed, 1.2 M
+  one at a time.
+- Why its runs end (a count in a copy of the generated crate, at each
+  entry: the run before's page and the run's): 82% of entries are to
+  another run of the same page, 16% to a run of another page, 2% to
+  the same run. A run is one recorded path; a branch that goes the
+  other way leaves it. (`trace_report` now names a run's last
+  instruction.)
+- The allocations: `board_deliver` took the board's edges out of
+  their buffer (`mem::take`) and dropped it: a buffer freed a round and
+  one allocated at the next edge. One Must Fall plays samples by DMA
+  (1.6 M in the window), an edge or two each.
+- Change: the round's edges are delivered from a buffer of the
+  board's (`delivering`), swapped with the one they were raised in.
+- Measured (`bench/i386/window.sh`): `coarse` One Must Fall 90.3 to
+  88.8, `loose` 82.5 to 81.0; Jetpack and Lemmings the same (139.7 and
+  94.2; 126.3 and 90.4).
+- Exactness: exact (the same edges in the same order).
+- Outcome: kept.
+
+### 2026-11-20: runs chained by a stamp
+
+- Idea: the two chains before asked at each use what makes a link
+  stale; each of those is a count that only goes on (the three
+  epochs, code memory's write total, and a generation for the runs
+  replaced or compiled), so their sum is another whenever one is: one
+  comparison. And no call from run to run: the run names the next and
+  returns, and `jit_enter` enters it (the steps left, reset, a fault
+  pending looked at there, in Rust).
+- Change (not kept): `machine_jit::Cell` {pc, code, sum, len, slot},
+  two a slot, made by `jit_enter` for the run the dispatcher came
+  from. A run's last step, the processor running and no device due:
+  the sum made (seven loads), the cell at this pc, the pc and the sum
+  compared at once; then the run made current as `jit_follow` makes
+  it and `jit_next` its code. `MACHINE_JIT_NO_CHAIN`: no cell is made.
+- Measured. Exact: Jetpack to 200 M and One Must Fall to 400 M
+  instructions, the memory, the frame, the time and the counts at the
+  end the same chained or not, under `jit` and under `loose`. In One
+  Must Fall 47.5 M of 70 M returns from compiled code name a run
+  (68%), none refused for the steps left.
+  `loose`, the windows, host instructions a guest instruction,
+  chained; no cell made; the build without it: One Must Fall 88.3,
+  84.6, 81.0; Jetpack 132.7, 131.4, 126.3; Lemmings 90.7, 92.1, 90.4.
+- Why, measured: One Must Fall from power-on, by symbol, chained and
+  not: `jit_burst` 25.4 and 26.9 host instructions a guest
+  instruction, `jit_code_ok` 0.5 and 1.0, compiled code 44.0 and 42.5.
+  47.5 M chains save the dispatcher some 2.0 a guest instruction: 50
+  host instructions a chain. So a trip is some 80, not the 130 said on
+  2026-11-19 (nor the 270 before): most of `jit_burst` is the steps
+  replayed. And the check at a run's end is 110 IR instructions more
+  a run (2,087 to 2,197; the branches and what the code owes on each
+  side of them), some 75 host instructions run whether a cell is
+  there or not. At 68% chained it would have to be under 34.
+- Outcome: not kept (`experiments/2026-11-20-chain-by-stamp.patch`).
+  Chaining is closed for runs kept this way: a trip is 4 to 7% of
+  steps at 80 host instructions, 4 to 5 a guest instruction in all,
+  and any check at every run's end spends most of it.
+
+### 2026-11-20: what a step not compiled costs
+
+- Why: `jit_burst` is mostly the replay loop (above); what a step
+  costs there, and whether compiling sooner pays now.
+- Measured, One Must Fall, `loose`, nothing compiled
+  (`MACHINE_JIT_HOT=4000000000`), 160 s to 170 s by samples: 513 host
+  instructions a guest instruction: `jit_burst` 178 (the replay loop:
+  the prologue, the decode state restored, the fetch charged, the
+  tail, the devices after each step), `fn_effective_address_rest` 37,
+  `finish` 27, `trace_go` 22, `run_instr` 22, the board's `mem_write`
+  and `mem_read` 28, memmove 12, the instructions' own fns the rest.
+  A compiled step is some 45.
+- So, in the windows as they run (the steps replayed and made one at
+  a time: 9.4 M of One Must Fall's 432.8 M, 14.2 M of Jetpack's
+  417 M, 2.8 M of Lemmings' 128.6 M; at 513 each, which is One Must
+  Fall's figure): some 11 of 81, 17 of 126 and 11 of 90 host
+  instructions a guest instruction: an eighth of each.
+- The threshold again (`MACHINE_JIT_HOT`, `loose`, `perf stat`; the
+  window, and the whole run from power-on to the window's end with
+  its compiles):
+  16384: One Must Fall 81.0 and 122.5 (369 compiles); Jetpack 126.3
+  and 121.6 (119); Lemmings 90.4 and 112.6 (74).
+  4096: 77.6 and 119.7 (657); 131.0 and 128.1 (284); 100.2 and 117.0
+  (156).
+  1024: 75.6 and 137.0 (1,269); 141.7 and 140.1 (560); 90.1 and 127.7
+  (238).
+  256: 67.5 and 169.8 (3,233); 154.7 and 165.5 (903); 86.0 and 157.7
+  (400).
+  From 4096 to 1024 One Must Fall compiles 612 runs more and spends
+  20.9 G host instructions more: a compile costs some 30 M host
+  instructions (Jetpack 16384 to 4096: 165 more, 4.7 G more: 28 M).
+  A run of 20 steps saves some 9,000 an entry compiled, so it pays
+  after some 3,000 entries: the threshold is about where it should be
+  for this compiler.
+- Outcome: nothing changed. What it says: the cost is not the
+  threshold but that there are only two ways to run a step, one at
+  513 host instructions and one that costs 30 M to make. DOSBox
+  translates a block when it first runs, for some hundreds of host
+  instructions an instruction, and never interprets. The leads: a
+  replay that takes the profile's own concessions (under `sync:
+  block` and `events: block` the replay loop still asks for
+  interrupts and syncs the devices at every step), and a compile that
+  costs a tenth.
 
 ## Open leads
 

@@ -193,6 +193,8 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-19 | concession | `conceded("<name>")` in a description and `concede: <name>;` in a profile; `segment_limits` and `aligned_time` on the 386; profile `loose` (`coarse` with both) | the windows, host instructions a guest instruction, `coarse` to `loose`: Lemmings 98.9 to 95.0, Jetpack 147.2 to 136.7, One Must Fall 92.0 to 84.6 (the guest's rate 2.57, 3.49, 5.37 to 5.41 M/s); the corpus: 133.4, 116.6, 174.1 to 125.4, 112.3, 155.7 | kept | 16cd80a |
 | 2026-11-19 | measurement | what a route straight to a device could still save (by hand in copies of the generated crate), and each flattened port route a fn of its own | straight to the VGA, video memory's bytes and the status port: Lemmings 98.9 to 90.2 with the guest's rate 2.57 to 2.67 M/s (the time 2 units short an access: not a fair figure), Jetpack 147.2 to 144.0; the status port alone (above) 3.5% and 2.0%; routes outlined (exact): 99.0 and 147.6 | not kept | — |
 | 2026-11-19 | concession | profile `trusting`: `coarse` with `segment_limits` alone (`loose` is now `trusting` with `aligned_time`) | the windows, `coarse`, `trusting`, `loose`: Lemmings 98.9, 96.7, 95.0; Jetpack 147.2, 139.2, 136.7; One Must Fall 92.0, 86.4, 84.6 (the guest's rate the same under `trusting`); the corpus, `trusting`: 127.5, 113.6, 159.4 (`coarse` 133.4, 116.6, 174.1); every frame, sample and FM entry `coarse`'s, the memory and time at the end in 34 stretches of 36 | kept | c0262b9 |
+| 2026-11-19 | JIT | a store's code check: the page's word first (the block only where the page holds recorded code), and the hit shim a call that touches nothing of the processor | exact; the windows, host instructions a guest instruction: `coarse` 98.9, 147.2, 92.0 to 98.1, 144.3, 90.3; `loose` 95.0, 136.7, 84.6 to 94.3, 130.9, 82.5 (with no check at all: 93.4, 127.7, 79.8); the corpus: `coarse` 133.4, 116.6, 174.1 to 131.7, 115.9, 171.8; `loose` 125.4, 112.3, 155.7 to 120.9, 111.6, 153.4; `jit` 165.9, 172.5, 254.3 to 164.8, 172.4, 256.1 | kept | 48e5b70 |
+| 2026-11-19 | JIT | a step whose only writes are direct stores asks a flag the hit shim raises, not code memory's write counts | `loose`: 94.7, 134.7, 83.0 with it, 94.7, 134.6, 83.0 without | not kept | experiments/2026-11-19-store-hit-flag.patch |
 
 ## Entries
 
@@ -2201,6 +2203,55 @@ bus cycles, the devices caught up to it) and the hops between runs.
   elsewhere), so the memory and the time are not claimed.
 - Outcome: kept. The round passes with `trusting` among the AT's
   profiles.
+
+### 2026-11-19: a store's code check
+
+- Why: what compiled code does at a memory access beyond the range
+  test (which chooses RAM or the bus): at a store, whether recorded
+  code is written.
+- A ceiling (not exact: `MACHINE_JIT_X1`, a switch in the emitter for
+  the measurement, taken out): no check at a store. `loose`, the
+  windows: Lemmings 95.0 to 93.4 host instructions a guest
+  instruction, Jetpack 136.7 to 127.7, One Must Fall 84.6 to 79.8; the
+  guest's rate the same. (A second switch, the bus units an access
+  spans taken as the fewer, changed the time an access is charged: the
+  guest's rate fell to 3.10 and 4.11 M/s; its figures are void.)
+- Change 1: the page's word of blocks is loaded and compared with 0
+  (and, for a store of more than a byte, whether it can reach the next
+  page); only then, aside, which block each end is in and its bit.
+  `loose`: 94.7, 134.6, 83.0.
+- Tried: the step's end asks a flag (`jit_hit`, which the hit shim
+  raises) and not the write counts, when its only writes are direct
+  stores: 94.7, 134.7, 83.0: nothing, not kept
+  (`experiments/2026-11-19-store-hit-flag.patch`). The guess (the
+  counts compared at each storing step) was made from the emitter's
+  text, not measured.
+- Then measured, by switches in the emitter (Jetpack, `loose`): the
+  hit's call left out, the tests kept: 129.4; the aside path never
+  taken: 127.7; no note for the step's end: 134.6. So the call. Counted
+  (a copy of the generated crate): 4.16 M stores of Jetpack's window
+  (1% of its guest instructions) are into a 128-byte block that holds
+  recorded code, and 2 of them write a recorded byte: the shim nearly
+  always does nothing. What cost was that it was an ordinary call
+  (`Em::call`): before it everything the code owes is stored and the
+  time settled, at every store, hit or not.
+- Change 2: the shim is called as one that touches nothing of the
+  processor's (`call_reading` with no fields): what the code owes and
+  knows stays so across it.
+- Measured (`bench/i386/window.sh`), before and after both: `coarse`
+  98.9, 147.2, 92.0 to 98.1, 144.3, 90.3; `loose` 95.0, 136.7, 84.6 to
+  94.3, 130.9, 82.5; the guest's rate the same. The corpus
+  (`corpus_bench.py`; Jetpack, Lemmings, One Must Fall): `coarse`
+  133.4, 116.6, 174.1 to 131.7, 115.9, 171.8; `loose` 125.4, 112.3,
+  155.7 to 120.9, 111.6, 153.4; `jit` 165.9, 172.5, 254.3 to 164.8,
+  172.4, 256.1 (One Must Fall 0.7% more: not looked into).
+- Exactness: exact. The corpus contracts hold for `jit`, `blocks`,
+  `lazy`, `coarse`, `trusting`, `loose`; the round passes (run a step
+  at a time with four build jobs, after the machine went down twice in
+  its first step, which now builds nine AT crates; the AT's tests for
+  `coarse` alone pass under a 4 GB cap in 16 s).
+- Outcome: kept (48e5b70). Against DOSBox's dynamic core (63, 59, 35)
+  `loose` is 1.5, 2.2 and 2.4 times.
 
 ## Open leads
 

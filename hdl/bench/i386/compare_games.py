@@ -5,6 +5,7 @@ an emulated second over a window of each game, and prints a table per game
 
     compare_games.py [--games lemm,jetpack,omf] [--profiles jit,blocks]
                      [--reps 3] [--no-dosbox] [--shots DIR] [--free-roms]
+                     [--window GAME=T1:T2]...
 
 Before: media/fetch.sh (FreeDOS and the games), media/build.sh
 (the disks), build_dosbox.sh (the patched DOSBox), and the board's ROMs in
@@ -56,7 +57,14 @@ p.add_argument("--free-roms", action="store_true",
 p.add_argument("--shots", help="a directory: first, an unmeasured run of each game on ours (the first "
                "profile) and DOSBox, with screenshots every 10 s to the window's end, to check the windows")
 p.add_argument("--dosbox", default=os.path.join(HDL, "target", "dosbox-bench", "dosbox"))
+p.add_argument("--window", action="append", default=[], metavar="GAME=T1:T2",
+               help="another window for a game, in emulated seconds (a longer one: check it with --shots)")
 a = p.parse_args()
+for w in a.window:
+    m = re.fullmatch(r"(\w+)=(\d+):(\d+)", w)
+    if not m or m.group(1) not in GAMES or int(m.group(2)) >= int(m.group(3)):
+        sys.exit(f"--window {w}: GAME=T1:T2, a game of {', '.join(GAMES)}")
+    GAMES[m.group(1)].update(t1=int(m.group(2)), t2=int(m.group(3)))
 PERF = perfbin.find()
 # The board's ROMs: AMI's BIOS and IBM's VGA BIOS from ~/roms, or the free
 # ones media/build_bios.sh makes in media/built (`--free-roms`).

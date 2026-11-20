@@ -199,6 +199,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-20 | measurement | where One Must Fall's host instructions go (`loose`), and why its runs end; the board's edges delivered from a buffer that is kept | 432.8 M guest instructions in 20.7 M entries; 82% of entries are to another run of the same page (a branch that went the other way), 16% to another page; the buffer: `coarse` 90.3 to 88.8, `loose` 82.5 to 81.0 (Jetpack and Lemmings the same) | kept | 8b0b8c5 |
 | 2026-11-20 | JIT | runs chained by a stamp: a run's end names the next by a cell, one comparison (the epochs, the runs' generation, code memory's writes added up, and the pc); the dispatcher's side enters it when the run returns | the same end under `jit` and `loose`, 68% of One Must Fall's run ends name a run; `loose`, chained, no cell made, without: One Must Fall 88.3, 84.6, 81.0; Jetpack 132.7, 131.4, 126.3; Lemmings 90.7, 92.1, 90.4 | not kept | experiments/2026-11-20-chain-by-stamp.patch |
 | 2026-11-20 | measurement | what a step not compiled costs, and the threshold swept again | One Must Fall with nothing compiled: 513 host instructions a guest instruction (178 of them the replay loop's own); 2.2 to 3.4% of the windows' steps are not compiled: an eighth of each game's host instructions. `MACHINE_JIT_HOT` 16384, 4096, 1024, 256, from power-on: One Must Fall 122.5, 119.7, 137.0, 169.8; Jetpack 121.6, 128.1, 140.1, 165.5; Lemmings 112.6, 117.0, 127.7, 157.7: a compile costs some 30 M host instructions | — | — |
+| 2026-11-20 | measurement | ours and DOSBox over five-minute windows (`compare_games.py --window`); the techniques side by side (`research/versus-dosbox/README.md`) | not drawing, host instructions a guest instruction (Lemmings, Jetpack, One Must Fall): `jit` 163, 188, 134; `coarse` 92, 129, 84; `loose` 88, 119, 77; DOSBox dynamic 63, 58, 36; normal 116, 112, 105. Drawing every frame, G an emulated second: `loose` 0.43, 0.53, 0.49; DOSBox dynamic 0.39, 0.35, 0.33 | — | — |
 
 ## Entries
 
@@ -2402,6 +2403,37 @@ bus cycles, the devices caught up to it) and the hops between runs.
   block` and `events: block` the replay loop still asks for
   interrupts and syncs the devices at every step), and a compile that
   costs a tenth.
+
+### 2026-11-20: ours and DOSBox over five minutes
+
+- Why: the windows are 50 to 120 emulated seconds; whether what they
+  say holds over a longer run, and where the whole of it stands
+  against DOSBox with the techniques side by side.
+- Change: `compare_games.py --window GAME=T1:T2` (another window for a
+  game). `research/versus-dosbox/README.md`: DOSBox's dynamic core's
+  techniques (read in its source, 0.74-3: a block translated when it
+  first runs, blocks linked and unlinked, cycles a block, memory by a
+  call, a write map a code page) against ours, each with what it
+  measured here.
+- Measured (`compare_games.py --profiles jit,coarse,loose --free-roms
+  --reps 1`, Lemmings 40 s to 340 s, Jetpack 60 s to 420 s, One Must
+  Fall 160 s to 460 s; DOSBox's cycles matched to our guest
+  instructions an emulated second: 2900, 4810, 5600; screenshots of
+  both every 10 s: the same menus and attract loop to the end).
+  Not drawing, host instructions a guest instruction: `jit` 163, 188,
+  134; `coarse` 92, 129, 84; `loose` 88, 119, 77; DOSBox dynamic 63,
+  58, 36; DOSBox normal 116, 112, 105.
+  Drawing every frame, G host instructions an emulated second: `jit`
+  0.63, 0.78, 0.79; `coarse` 0.44, 0.57, 0.52; `loose` 0.43, 0.53,
+  0.49; DOSBox dynamic 0.39, 0.35, 0.33; normal 0.53, 0.55, 0.69. The
+  drawing itself: ours 0.20, 0.11, 0.07; DOSBox's 0.22, 0.15, 0.13
+  (from one frame in 11).
+- What it says: over five minutes `loose` is 2 to 5% under its short
+  windows (90.4, 126.3, 81.0), so the short windows do not flatter;
+  1.4, 2.1 and 2.1 times DOSBox's dynamic core not drawing, 1.10, 1.51
+  and 1.48 times drawing every frame. One run each: no spread is
+  known for these figures.
+- Outcome: the option and the note kept.
 
 ## Open leads
 

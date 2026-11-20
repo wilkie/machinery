@@ -833,27 +833,47 @@ impl Gen<'_> {
                     // Recorded code written (its first or last byte's block):
                     // its page's stamp moves on.
                     if let Some(c) = m.code {{
-                        let cb = e.read(&machine_jit::Place::Mem {{ off: std::mem::offset_of!(Self, jit_ptrs) + 8 * c, n: machine_jit::N::U64, bump: 0 }});
-                        let mut ends = vec![i];
+                        use machine_jit::{{N, Op, V}};
+                        let cb = e.read(&machine_jit::Place::Mem {{ off: std::mem::offset_of!(Self, jit_ptrs) + 8 * c, n: N::U64, bump: 0 }});
+                        // First whether the page holds recorded code at all
+                        // (its word of blocks not 0), or the access may reach
+                        // into the next page: seldom, and only then which
+                        // blocks its first and last bytes are in.
+                        let pg = e.op(Op::Shr, i, V::K(12), N::U64);
+                        let off = e.op(Op::Shl, pg, V::K(2), N::U64);
+                        let wp = e.op(Op::Add, cb, off, N::U64);
+                        let word = e.load_at(wp, N::U32);
+                        let mut may = e.op(Op::Ne, word, V::K(0), N::U32);
                         if n > 1 {{
-                            ends.push(e.op(machine_jit::Op::Add, i, machine_jit::V::K((n - 1) as u128), machine_jit::N::U64));
+                            let inpg = e.op(Op::And, i, V::K(0xFFF), N::U64);
+                            let over = e.op(Op::Gt, inpg, V::K((0x1000 - n as u64) as u128), N::U64);
+                            may = e.op(Op::Or, may, over, N::Bool);
                         }}
-                        for k in ends {{
-                            let pg = e.op(machine_jit::Op::Shr, k, machine_jit::V::K(12), machine_jit::N::U64);
-                            let off = e.op(machine_jit::Op::Shl, pg, machine_jit::V::K(2), machine_jit::N::U64);
-                            let wp = e.op(machine_jit::Op::Add, cb, off, machine_jit::N::U64);
-                            let word = e.load_at(wp, machine_jit::N::U32);
-                            let blk = e.op(machine_jit::Op::Shr, k, machine_jit::V::K(7), machine_jit::N::U64);
-                            let blk = e.op(machine_jit::Op::And, blk, machine_jit::V::K(31), machine_jit::N::U64);
-                            let blk = e.cast(blk, machine_jit::N::U64, machine_jit::N::U32);
-                            let bit = e.op(machine_jit::Op::Shl, machine_jit::V::K(1), blk, machine_jit::N::U32);
-                            let hit = e.op(machine_jit::Op::And, word, bit, machine_jit::N::U32);
-                            let hit = e.op(machine_jit::Op::Ne, hit, machine_jit::V::K(0), machine_jit::N::U32);
-                            e.cold(hit, |e| {{
-                                let _ = e.call(Self::jit_code_hit_c as *const () as usize, &[(machine_jit::V::K(m.mem as u128), machine_jit::N::U64), (k, machine_jit::N::U64)], machine_jit::N::U64, true);
-                            }});
-                            e.note_code_write();
-                        }}
+                        e.cold(may, |e| {{
+                            let mut ends = vec![i];
+                            if n > 1 {{
+                                ends.push(e.op(Op::Add, i, V::K((n - 1) as u128), N::U64));
+                            }}
+                            for k in ends {{
+                                let pg = e.op(Op::Shr, k, V::K(12), N::U64);
+                                let off = e.op(Op::Shl, pg, V::K(2), N::U64);
+                                let wp = e.op(Op::Add, cb, off, N::U64);
+                                let word = e.load_at(wp, N::U32);
+                                let blk = e.op(Op::Shr, k, V::K(7), N::U64);
+                                let blk = e.op(Op::And, blk, V::K(31), N::U64);
+                                let blk = e.cast(blk, N::U64, N::U32);
+                                let bit = e.op(Op::Shl, V::K(1), blk, N::U32);
+                                let hit = e.op(Op::And, word, bit, N::U32);
+                                let hit = e.op(Op::Ne, hit, V::K(0), N::U32);
+                                e.cold(hit, |e| {{
+                                    // (It touches the memory's code marks and
+                                    // nothing of the processor's: what the code
+                                    // owes and knows stays so.)
+                                    let _ = e.call_reading(Self::jit_code_hit_c as *const () as usize, &[(V::K(m.mem as u128), N::U64), (k, N::U64)], N::U64, &[]);
+                                }});
+                            }}
+                        }});
+                        e.note_code_write();
                     }}
                     (machine_jit::V::K(0), m.write.unwrap_or(0))
                 }}

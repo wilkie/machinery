@@ -11,11 +11,14 @@
 //! zero-extended; `I64` is `i64`; `I128` is not written (a run that needs
 //! one is not compiled: `finish` answers None).
 //!
-//! Control: every block is an arm of one `br_table` in a loop (a jump
-//! sets the label and goes round). That is any control flow at all,
-//! written without knowing its shape; it is the first form, to be
-//! replaced by nested blocks and loops made from the shape (the
-//! emitter's control flow is reducible).
+//! Control: the blocks are written as nested `block`s, `loop`s and
+//! `if`s made from the control flow's shape (its dominator tree, as
+//! Ramsey's "Beyond Relooper" has it): a block whose only way in is one
+//! jump is written where that jump is; one reached by several is written
+//! after a `block` they `br` out of; one jumped back to heads a `loop`.
+//! That needs the flow to be reducible, which the emitter's is; if it
+//! were not, every block becomes an arm of one `br_table` in a loop (a
+//! jump sets the label and goes round), which is any flow at all.
 
 use crate::back::{Back, Blk, Cc, Sig, Val, Var, T};
 
@@ -152,6 +155,12 @@ impl Wasm {
         d
     }
 
+    /// Whether its control flow has a shape (is reducible): written as
+    /// nested blocks and loops; else by a label.
+    pub fn shaped(&self) -> bool {
+        Shape::of(self).is_some()
+    }
+
     /// Whether the function calls out (a shim, by the table).
     pub fn calls(&self) -> bool {
         self.blocks.iter().any(|b| b.insts.iter().any(|(_, i)| matches!(i, Inst::Call(..))))
@@ -216,6 +225,142 @@ fn vt(t: T) -> u8 {
         I64
     } else {
         I32
+    }
+}
+
+/// What is around the code being written: a branch's label is its
+/// place from the innermost.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Ctx {
+    If,
+    /// A `loop` headed by a block: a jump back to it branches here.
+    Loop(u32),
+    /// A `block` a block follows: a jump to it branches here.
+    Block(u32),
+}
+
+/// The control flow's shape.
+struct Shape {
+    /// A block's place in reverse postorder (`u32::MAX`: not reached).
+    rpo: Vec<u32>,
+    /// The blocks a block immediately dominates, in reverse postorder.
+    kids: Vec<Vec<u32>>,
+    /// Reached by several forward jumps.
+    merge: Vec<bool>,
+    /// Jumped back to.
+    head: Vec<bool>,
+    /// The blocks it dominates, itself among them.
+    size: Vec<u32>,
+}
+
+impl Shape {
+    fn succs(b: &Block) -> Vec<u32> {
+        match &b.term {
+            Some(Term::Jump(d, _)) => vec![d.0],
+            Some(Term::Brif(_, t, _, f, _)) => vec![t.0, f.0],
+            Some(Term::Switch(_, arms, d)) => arms.iter().map(|a| a.1 .0).chain([d.0]).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// None if the flow is not reducible (a jump back to a block that
+    /// does not dominate where it comes from).
+    fn of(w: &Wasm) -> Option<Shape> {
+        let n = w.blocks.len();
+        let succs: Vec<Vec<u32>> = w.blocks.iter().map(Self::succs).collect();
+        // Postorder from the entry, without recursion.
+        let mut post: Vec<u32> = Vec::with_capacity(n);
+        let mut seen = vec![false; n];
+        let mut stack: Vec<(u32, usize)> = vec![(0, 0)];
+        seen[0] = true;
+        while let Some((b, i)) = stack.last().copied() {
+            if let Some(s) = succs[b as usize].get(i).copied() {
+                stack.last_mut().unwrap().1 += 1;
+                if !seen[s as usize] {
+                    seen[s as usize] = true;
+                    stack.push((s, 0));
+                }
+            } else {
+                post.push(b);
+                stack.pop();
+            }
+        }
+        let order: Vec<u32> = post.iter().rev().copied().collect();
+        let mut rpo = vec![u32::MAX; n];
+        for (k, b) in order.iter().enumerate() {
+            rpo[*b as usize] = k as u32;
+        }
+        let mut preds: Vec<Vec<u32>> = vec![Vec::new(); n];
+        for b in &order {
+            for s in &succs[*b as usize] {
+                preds[*s as usize].push(*b);
+            }
+        }
+        // Immediate dominators (Cooper, Harvey and Kennedy).
+        let mut idom = vec![u32::MAX; n];
+        idom[0] = 0;
+        let meet = |idom: &[u32], mut a: u32, mut b: u32| {
+            while a != b {
+                while rpo[a as usize] > rpo[b as usize] {
+                    a = idom[a as usize];
+                }
+                while rpo[b as usize] > rpo[a as usize] {
+                    b = idom[b as usize];
+                }
+            }
+            a
+        };
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for b in order.iter().skip(1) {
+                let mut d = u32::MAX;
+                for p in &preds[*b as usize] {
+                    if idom[*p as usize] == u32::MAX {
+                        continue;
+                    }
+                    d = if d == u32::MAX { *p } else { meet(&idom, d, *p) };
+                }
+                if d != idom[*b as usize] {
+                    idom[*b as usize] = d;
+                    changed = true;
+                }
+            }
+        }
+        let dominates = |a: u32, mut b: u32| loop {
+            if a == b {
+                return true;
+            }
+            if b == 0 {
+                return false;
+            }
+            b = idom[b as usize];
+        };
+        let mut merge = vec![false; n];
+        let mut head = vec![false; n];
+        for b in &order {
+            let mut forward = 0;
+            for p in &preds[*b as usize] {
+                if rpo[*p as usize] >= rpo[*b as usize] {
+                    if !dominates(*b, *p) {
+                        return None;
+                    }
+                    head[*b as usize] = true;
+                } else {
+                    forward += 1;
+                }
+            }
+            merge[*b as usize] = forward >= 2;
+        }
+        let mut kids: Vec<Vec<u32>> = vec![Vec::new(); n];
+        let mut size = vec![1u32; n];
+        for b in order.iter().skip(1) {
+            kids[idom[*b as usize] as usize].push(*b);
+        }
+        for b in order.iter().skip(1).rev() {
+            size[idom[*b as usize] as usize] += size[*b as usize];
+        }
+        Some(Shape { rpo, kids, merge, head, size })
     }
 }
 
@@ -635,6 +780,147 @@ impl<'a> Writer<'a> {
     }
 
     fn func(&mut self) {
+        match Shape::of(self.w) {
+            Some(shape) => {
+                let mut ctx = Vec::new();
+                self.tree(&shape, 0, &mut ctx);
+                // (Not reached: every way ends in a branch or a return.)
+                self.op(0x00);
+                self.op(0x0b);
+            }
+            None => self.func_by_label(),
+        }
+    }
+
+    /// `b`'s parameters set from `args` (all read before any is set).
+    fn pass(&mut self, b: u32, args: &[Val]) {
+        for a in args {
+            self.get(*a);
+        }
+        let params = self.w.blocks[b as usize].params.clone();
+        for p in params.iter().take(args.len()).rev() {
+            self.set(*p);
+        }
+    }
+
+    /// The label a jump from `src` to `to` branches to, if it is a
+    /// branch (back to a loop's head, or out to a block reached by
+    /// several); None: `to` is written in place.
+    fn label(shape: &Shape, src: u32, to: u32, ctx: &[Ctx]) -> Option<u32> {
+        let want = if shape.rpo[to as usize] <= shape.rpo[src as usize] {
+            Ctx::Loop(to)
+        } else if shape.merge[to as usize] {
+            Ctx::Block(to)
+        } else {
+            return None;
+        };
+        let at = ctx.iter().rposition(|c| *c == want).expect("its label is around it");
+        Some((ctx.len() - 1 - at) as u32)
+    }
+
+    /// A jump from `src` to `to`, written: the parameters, then a branch
+    /// or `to`'s tree in place.
+    fn jump(&mut self, shape: &Shape, src: u32, to: u32, args: &[Val], ctx: &mut Vec<Ctx>) {
+        self.pass(to, args);
+        match Self::label(shape, src, to, ctx) {
+            Some(l) => {
+                self.op(0x0c);
+                leb_u(&mut self.code, l as u64);
+            }
+            None => self.tree(shape, to, ctx),
+        }
+    }
+
+    /// `if` (the condition on the stack) a jump to `to`, and what
+    /// follows after its `end`: a `br_if` where nothing is passed and
+    /// the jump is a branch.
+    fn jump_if(&mut self, shape: &Shape, src: u32, to: u32, args: &[Val], ctx: &mut Vec<Ctx>) {
+        if args.is_empty() {
+            if let Some(l) = Self::label(shape, src, to, ctx) {
+                self.op(0x0d);
+                leb_u(&mut self.code, l as u64);
+                return;
+            }
+        }
+        self.op(0x04);
+        self.op(0x40);
+        ctx.push(Ctx::If);
+        self.jump(shape, src, to, args, ctx);
+        ctx.pop();
+        self.op(0x0b);
+    }
+
+    /// Block `x` and all it dominates.
+    fn tree(&mut self, shape: &Shape, x: u32, ctx: &mut Vec<Ctx>) {
+        let head = shape.head[x as usize];
+        if head {
+            self.op(0x03);
+            self.op(0x40);
+            ctx.push(Ctx::Loop(x));
+        }
+        // The blocks it dominates that several jumps reach: each after a
+        // `block`, the later (in reverse postorder) the further out.
+        let merges: Vec<u32> = shape.kids[x as usize].iter().copied().filter(|k| shape.merge[*k as usize]).collect();
+        for y in merges.iter().rev() {
+            self.op(0x02);
+            self.op(0x40);
+            ctx.push(Ctx::Block(*y));
+        }
+        let blk = &self.w.blocks[x as usize];
+        let insts: Vec<Inst> = blk.insts.iter().map(|(_, i)| i.clone()).collect();
+        let term = blk.term.clone().unwrap_or(Term::Trap);
+        for i in &insts {
+            self.inst(i);
+        }
+        match term {
+            Term::Trap => self.op(0x00),
+            Term::Ret(v) => {
+                self.get(v);
+                self.op(0x0f);
+            }
+            Term::Jump(b, args) => self.jump(shape, x, b.0, &args, ctx),
+            Term::Brif(c, t, ta, f, fa) => {
+                // The arm written within the `if` is the smaller (the
+                // other follows its `end`, no deeper).
+                let small_t = shape.size[t.0 as usize] <= shape.size[f.0 as usize] || Self::label(shape, x, t.0, ctx).is_some();
+                let small_t = small_t && !(Self::label(shape, x, f.0, ctx).is_some() && fa.is_empty() && Self::label(shape, x, t.0, ctx).is_none());
+                self.get(c);
+                if wide(self.ty(c)) {
+                    self.op(0x50);
+                    self.op(0x45);
+                }
+                if small_t {
+                    self.jump_if(shape, x, t.0, &ta, ctx);
+                    self.jump(shape, x, f.0, &fa, ctx);
+                } else {
+                    self.op(0x45);
+                    self.jump_if(shape, x, f.0, &fa, ctx);
+                    self.jump(shape, x, t.0, &ta, ctx);
+                }
+            }
+            Term::Switch(v, arms, default) => {
+                for (key, b) in &arms {
+                    self.get(v);
+                    self.const_of(self.ty(v), *key as i64);
+                    self.op(if wide(self.ty(v)) { 0x51 } else { 0x46 });
+                    self.jump_if(shape, x, b.0, &[], ctx);
+                }
+                self.jump(shape, x, default.0, &[], ctx);
+            }
+        }
+        for y in &merges {
+            self.op(0x0b);
+            ctx.pop();
+            self.tree(shape, *y, ctx);
+        }
+        if head {
+            self.op(0x0b);
+            ctx.pop();
+        }
+    }
+
+    /// Any flow at all: every block an arm of one `br_table` in a loop.
+    fn func_by_label(&mut self) {
         let n = self.w.blocks.len() as u32;
         // loop; block*n; br_table.
         self.op(0x03);

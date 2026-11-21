@@ -209,6 +209,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-21 | measurement | what entering a run costs: runs capped at 8, 4 and 1 instructions (a switch in the generator, in a worktree, not kept) | `loose`, Lemmings' window, host instructions a guest instruction at 127, 9.5, 6.3 and 1.0 steps an entry: 89.7, 121.2, 141.1, 404.5: some 320 host instructions an entry and 87 a step; at one step an entry: `jit_burst` 159, compiled code 169 (the step's own 29, its gate 29, its retiring 59, entry and ways out 44). As the games run (30, 13 and 127 steps an entry): some 11 of One Must Fall's 74, 25 of Jetpack's 128, 2.5 of Lemmings' 90 | — | — |
 | 2026-11-21 | measurement | an entry's parts looked at for what could go (the host code of runs of one instruction; `jit_follow` looking at the run before once); `MACHINE_GEN_STEPS` kept, a switch of the generator | `jit_follow` rewritten: Lemmings capped at 1 404.6 host instructions a guest instruction for 404.5, the windows the same: taken back | not kept | — |
 | 2026-11-21 | wasm | a WebAssembly backend under the emitter (`machine-jit/src/wasm.rs`): a run recorded as blocks and written as a module; every block an arm of one `br_table` in a loop | the emitter's own tests made by both backends: 25 of their 28 runs as WebAssembly too (validated, run in an interpreter), the steps made and the machine after as Cranelift's; the other 3 call out. No speed measured: nothing runs it yet | kept | e098d9b |
+| 2026-11-21 | wasm | the WebAssembly backend writes control flow by its shape: nested `block`s, `loop`s and `if`s from the dominator tree (Ramsey's way); the one `br_table` in a loop kept for a flow that has none | the emitter's tests: every run's flow has a shape; the 25 runs compared are valid and as Cranelift's, as before. No speed measured: nothing runs it yet | kept | THIS |
 
 ## Entries
 
@@ -2742,6 +2743,26 @@ bus cycles, the devices caught up to it) and the hops between runs.
   makes a module of the bytes and puts its function in the table).
   No figure of speed means anything before the first of these.
 - Outcome: kept, as the base to build on.
+
+### 2026-11-21: the WebAssembly backend's control flow, by its shape
+
+- Why: the first form (every block an arm of one `br_table` in a
+  loop) is right for any flow and poor for all: a branch a block, and
+  a block nested in every block after it.
+- Change (`wasm.rs`, `Shape`, `Writer::tree`): the blocks' reverse
+  postorder, immediate dominators (Cooper, Harvey and Kennedy), which
+  blocks several forward jumps reach and which are jumped back to.
+  Written as Ramsey's "Beyond Relooper" writes it: a block and what it
+  dominates; a block reached by one jump where that jump is; one
+  reached by several after a `block` they `br` out of (the later in
+  reverse postorder the further out); one jumped back to within a
+  `loop`. A conditional jump is a `br_if` where it is a branch that
+  passes nothing, else an `if` around the smaller arm with the other
+  after its `end`, so the nesting does not grow along the path that
+  runs. A flow that is not reducible is written by a label, as before.
+- Tested: `run_t` asserts every run's flow has a shape; the 25 runs
+  compared are valid and give Cranelift's steps and machine.
+- Outcome: kept.
 
 ## Open leads
 

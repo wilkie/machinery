@@ -395,8 +395,9 @@ pub(crate) fn build_in(
 /// what `Engine::compile_with` makes with Cranelift, by the same emitter
 /// (built again with what it knows going round, when it goes round). None
 /// when the run needs what the backend does not write. Whether it calls
-/// out (a shim, by the table).
-pub fn compile_wasm(steps: usize, entries: usize, clock: Option<Clock>, mut emit: impl FnMut(&mut Em, usize)) -> Option<(Vec<u8>, bool)> {
+/// out (a shim, by the table), and whether its control flow had a shape
+/// to write it by (it always should).
+pub fn compile_wasm(steps: usize, entries: usize, clock: Option<Clock>, mut emit: impl FnMut(&mut Em, usize)) -> Option<(Vec<u8>, bool, bool)> {
     let (mut w, machine, from) = wasm::Wasm::new();
     let (seen, repeats) = build_in(&mut w, machine, from, steps, entries, clock, &mut emit, None, Vec::new());
     let plan = seen.filter(|p| !p.is_empty());
@@ -405,8 +406,8 @@ pub fn compile_wasm(steps: usize, entries: usize, clock: Option<Clock>, mut emit
         let _ = build_in(&mut w2, machine, from, steps, entries, clock, &mut emit, plan, repeats);
         w = w2;
     }
-    let calls = w.calls();
-    Some((w.finish()?, calls))
+    let (calls, shaped) = (w.calls(), w.shaped());
+    Some((w.finish()?, calls, shaped))
 }
 
 #[cfg(test)]
@@ -489,8 +490,11 @@ mod tests {
         // written whole.
         let before: Vec<u8> = unsafe { std::slice::from_raw_parts(t as *const T as *const u8, size) }.to_vec();
         let wasm = match compile_wasm(1, 1, None, &mut emit) {
-            Some((bytes, false)) => run_wasm(&bytes, &before),
-            _ => None,
+            Some((bytes, calls, shaped)) => {
+                assert!(shaped, "the emitter's control flow is reducible");
+                if calls { None } else { run_wasm(&bytes, &before) }
+            }
+            None => None,
         };
         let mut e = Engine::default();
         let f = e.compile_with(1, 1, &mut emit).expect("compiled");

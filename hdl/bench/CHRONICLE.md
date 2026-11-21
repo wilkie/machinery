@@ -210,6 +210,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-21 | measurement | an entry's parts looked at for what could go (the host code of runs of one instruction; `jit_follow` looking at the run before once); `MACHINE_GEN_STEPS` kept, a switch of the generator | `jit_follow` rewritten: Lemmings capped at 1 404.6 host instructions a guest instruction for 404.5, the windows the same: taken back | not kept | — |
 | 2026-11-21 | wasm | a WebAssembly backend under the emitter (`machine-jit/src/wasm.rs`): a run recorded as blocks and written as a module; every block an arm of one `br_table` in a loop | the emitter's own tests made by both backends: 25 of their 28 runs as WebAssembly too (validated, run in an interpreter), the steps made and the machine after as Cranelift's; the other 3 call out. No speed measured: nothing runs it yet | kept | e098d9b |
 | 2026-11-21 | wasm | the WebAssembly backend writes control flow by its shape: nested `block`s, `loop`s and `if`s from the dominator tree (Ramsey's way); the one `br_table` in a loop kept for a flow that has none | the emitter's tests: every run's flow has a shape; the 25 runs compared are valid and as Cranelift's, as before. No speed measured: nothing runs it yet | kept | 6fe8d3e |
+| 2026-11-21 | wasm | the 386 AT built for `wasm32` and run under Node (`targets/i386/at386_wasm.rs`, `bench/wasm/build.sh`, `bench/wasm/run.mjs`): the `reference` profile, the interpreter alone | Lemmings' disk from power-on, 20 M and 100 M instructions: the time and the saved state's hash the native program's; 100 M in 3.0 s under Node 22 (33 M instructions a second) and 2.0 s natively (50 M) | kept | THIS |
 
 ## Entries
 
@@ -2763,6 +2764,33 @@ bus cycles, the devices caught up to it) and the hops between runs.
 - Tested: `run_t` asserts every run's flow has a shape; the 25 runs
   compared are valid and give Cranelift's steps and machine.
 - Outcome: kept.
+
+### 2026-11-21: the 386 AT under Node
+
+- Why: the WebAssembly backend makes modules nothing runs; first the
+  machine itself has to run there, the interpreter alone.
+- Change: the `wasm32-unknown-unknown` target installed for the
+  toolchain (1.90). `targets/i386/at386_wasm.rs`: the AT without a
+  harness of the host's: the ROMs and disks handed over as bytes, so
+  many instructions run, the instructions made, the time and a hash
+  of `System::save_state` answered; for `wasm32` through exports
+  (`at_alloc`, `at_new`, `at_run`, `at_now`, `at_state_hash`), natively
+  as a program printing the same line. `bench/wasm/build.sh PROFILE`
+  generates the crate and builds both; `bench/wasm/run.mjs` drives the
+  module under Node. (The exports take addresses in the module's
+  memory: `unsafe`, in a harness as in a test.)
+- Measured: `reference` builds for `wasm32` as generated, nothing
+  changed. The free ROMs, Lemmings' disk, from power-on: at 20 M
+  instructions the time 69448184 and the state 31fd4ecdf7cd145d by
+  both; at 100 M 261857286 and 21e1f27d0a4b88c1 by both. Wall time
+  for 100 M: 3.0 s under Node 22 (33 M instructions a second), 2.0 s
+  natively (50 M): the module at two thirds of native.
+- Exactness: the saved state is every register, memory and device:
+  the same hash is the same machine.
+- Outcome: kept. Next: a profile with the JIT core for `wasm32`
+  (`machine-jit` without Cranelift there, the pointers' width in the
+  lowering, a host that makes a module of a run's bytes and puts its
+  function in the table).
 
 ## Open leads
 

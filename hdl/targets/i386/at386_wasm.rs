@@ -1,0 +1,136 @@
+//! The 386 AT run without a harness of the host's: built for `wasm32` it
+//! is a module a host (Node, a page) drives through a few exports; built
+//! natively it is a program that does the same and prints the same line,
+//! to compare (`bench/wasm/build.sh`, `bench/wasm/run.mjs`).
+//!
+//! The host hands over the ROMs and the disks as bytes, asks for so many
+//! instructions, and is told the instructions made, the time, and a
+//! hash of the machine's saved state (`System::save_state`): two builds
+//! that agree on it ran the same machine.
+
+use machine_at386_vga::system::System;
+
+/// The CMOS a configured AT has (as `at386_test.rs`).
+fn cmos(disk_type: u8) -> [u8; 64] {
+    let mut c = [0u8; 64];
+    c[0..10].copy_from_slice(&[0x00, 0, 0x30, 0, 0x12, 0, 0x03, 0x02, 0x11, 0x26]);
+    c[10] = 0x26;
+    c[11] = 0x02;
+    c[13] = 0x80;
+    c[0x10] = 0x20;
+    c[0x12] = disk_type << 4;
+    c[0x14] = 0x01;
+    c[0x15] = 0x80;
+    c[0x16] = 0x02;
+    c[0x17] = 0x00;
+    c[0x18] = 0x0C;
+    let sum: u16 = c[0x10..=0x2D].iter().map(|&b| b as u16).sum();
+    c[0x2E] = (sum >> 8) as u8;
+    c[0x2F] = sum as u8;
+    c[0x32] = 0x20;
+    // (The Bochs BIOS: the diskette, then the fixed disk; the extended
+    // memory from 30h-31h.)
+    c[0x3D] = 0x21;
+    c[0x30] = c[0x17];
+    c[0x31] = c[0x18];
+    c
+}
+
+/// The AT with the free ROMs, a diskette in drive A and (not empty) a
+/// fixed disk of type 2, after reset; not drawing.
+pub fn machine(bios: &[u8], vga: &[u8], disk: &[u8], hd: &[u8]) -> System {
+    let mut sys = System::new();
+    sys.board().rom.cells = bios.to_vec();
+    sys.board().vga.bios[..vga.len()].copy_from_slice(vga);
+    sys.board().rtc.cmos.copy_from_slice(&cmos(if hd.is_empty() { 0 } else { 2 }));
+    if !hd.is_empty() {
+        let h = &mut sys.board().hdc;
+        h.present = true;
+        h.cylinders = 615;
+        h.heads = 4;
+        h.sectors = 17;
+        h.image[..hd.len()].copy_from_slice(hd);
+    }
+    sys.reset();
+    if !disk.is_empty() {
+        let spt = u16::from_le_bytes([disk[24], disk[25]]) as u32;
+        let heads = u16::from_le_bytes([disk[26], disk[27]]) as u32;
+        let total = u16::from_le_bytes([disk[19], disk[20]]) as u32;
+        let f = &mut sys.board().fdc;
+        f.image[..disk.len()].copy_from_slice(disk);
+        f.present = true;
+        f.sectors = spt;
+        f.heads = heads;
+        f.cylinders = total / (spt * heads);
+        f.rate = if spt >= 15 { 0 } else { 1 };
+        f.changed = true;
+    }
+    sys.board().vga.draw_every = 0;
+    sys
+}
+
+/// So many instructions more (fewer if the machine stops): those made.
+pub fn run(sys: &mut System, steps: u64) -> u64 {
+    let mut made = 0;
+    while made < steps {
+        match sys.run_until(steps - made, |_| false) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => made += n,
+        }
+    }
+    made
+}
+
+/// FNV-1a of the machine's saved state.
+pub fn state_hash(sys: &mut System) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for b in sys.save_state() {
+        h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// The exports, for a host that holds the module's memory. One machine a
+/// module. (`unsafe`: the host's bytes are in this module's memory at the
+/// addresses it gives; this file is a harness, as a test is.)
+#[cfg(target_arch = "wasm32")]
+mod exports {
+    use super::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static SYS: RefCell<Option<System>> = const { RefCell::new(None) };
+    }
+
+    /// So many bytes for the host to fill.
+    #[no_mangle]
+    pub extern "C" fn at_alloc(len: usize) -> *mut u8 {
+        let mut v = vec![0u8; len];
+        let p = v.as_mut_ptr();
+        std::mem::forget(v);
+        p
+    }
+
+    #[no_mangle]
+    pub extern "C" fn at_new(bios: *const u8, bios_len: usize, vga: *const u8, vga_len: usize, disk: *const u8, disk_len: usize, hd: *const u8, hd_len: usize) {
+        // SAFETY: the host filled these with `at_alloc`'s bytes.
+        let s = |p: *const u8, n: usize| if n == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(p, n) } };
+        let sys = machine(s(bios, bios_len), s(vga, vga_len), s(disk, disk_len), s(hd, hd_len));
+        SYS.with(|c| *c.borrow_mut() = Some(sys));
+    }
+
+    #[no_mangle]
+    pub extern "C" fn at_run(steps: u64) -> u64 {
+        SYS.with(|c| c.borrow_mut().as_mut().map_or(0, |s| run(s, steps)))
+    }
+
+    #[no_mangle]
+    pub extern "C" fn at_now() -> u64 {
+        SYS.with(|c| c.borrow().as_ref().map_or(0, |s| s.now() as u64))
+    }
+
+    #[no_mangle]
+    pub extern "C" fn at_state_hash() -> u64 {
+        SYS.with(|c| c.borrow_mut().as_mut().map_or(0, state_hash))
+    }
+}

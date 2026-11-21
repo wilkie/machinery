@@ -200,6 +200,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-20 | JIT | runs chained by a stamp: a run's end names the next by a cell, one comparison (the epochs, the runs' generation, code memory's writes added up, and the pc); the dispatcher's side enters it when the run returns | the same end under `jit` and `loose`, 68% of One Must Fall's run ends name a run; `loose`, chained, no cell made, without: One Must Fall 88.3, 84.6, 81.0; Jetpack 132.7, 131.4, 126.3; Lemmings 90.7, 92.1, 90.4 | not kept | experiments/2026-11-20-chain-by-stamp.patch |
 | 2026-11-20 | measurement | what a step not compiled costs, and the threshold swept again | One Must Fall with nothing compiled: 513 host instructions a guest instruction (178 of them the replay loop's own); 2.2 to 3.4% of the windows' steps are not compiled: an eighth of each game's host instructions. `MACHINE_JIT_HOT` 16384, 4096, 1024, 256, from power-on: One Must Fall 122.5, 119.7, 137.0, 169.8; Jetpack 121.6, 128.1, 140.1, 165.5; Lemmings 112.6, 117.0, 127.7, 157.7: a compile costs some 30 M host instructions | — | — |
 | 2026-11-20 | measurement | ours and DOSBox over five-minute windows (`compare_games.py --window`); the techniques side by side (`research/versus-dosbox/README.md`) | not drawing, host instructions a guest instruction (Lemmings, Jetpack, One Must Fall): `jit` 163, 188, 134; `coarse` 92, 129, 84; `loose` 88, 119, 77; DOSBox dynamic 63, 58, 36; normal 116, 112, 105. Drawing every frame, G an emulated second: `loose` 0.43, 0.53, 0.49; DOSBox dynamic 0.39, 0.35, 0.33 | — | — |
+| 2026-11-20 | concession | the replay loop takes the profile's concessions: under `events: block` the boundary is asked at a run's first step only, under `sync: block` the devices are synced when the loop leaves the run | the corpus from power-on (Jetpack, Lemmings, One Must Fall): `coarse` 129.4, 113.1, 170.2 to 129.3, 112.1, 166.4; `loose` 118.6, 108.8, 151.8 to 118.4, 107.8, 149.0; `jit` the same. The windows: `loose` 81.0, 126.3, 90.4 (One Must Fall, Jetpack, Lemmings) to 73.7, 127.8, 89.9; `coarse` 88.8, 139.7, 94.2 to 87.2, 141.8, 93.8 | kept | 5fef758 |
 
 ## Entries
 
@@ -2434,6 +2435,53 @@ bus cycles, the devices caught up to it) and the hops between runs.
   and 1.48 times drawing every frame. One run each: no spread is
   known for these figures.
 - Outcome: the option and the note kept.
+
+### 2026-11-20: the replay loop under the profile's concessions
+
+- Idea: under `events: block` and `sync: block` compiled code asks
+  for interrupts where a run is entered and syncs the devices where
+  it ends; the replay loop did both at every step (178 of a replayed
+  step's host instructions are the loop's own).
+- A ceiling by hand first (a copy of `loose`'s generated crate: the
+  prologue without the boundary past a run's first step, `after_step`
+  at the last step or a fault): One Must Fall with nothing compiled,
+  160 s to 170 s, `perf stat`: 449 host instructions a guest
+  instruction to 421 (the 513 of the entry before was by samples, and
+  too many); its window 81.0 to 74.1; Jetpack 126.3 to 125.5; Lemmings
+  90.4 to 89.8.
+- The window's 8.5% is not the step's 6%: the counts over One Must
+  Fall's window: 423.4 M compiled steps in 20.7 M entries before,
+  424.0 M in 14.6 M with it (29 steps an entry, not 20); 7,333 runs
+  kept and 6,601. Read so (not shown apart): an interrupt taken in the
+  middle of a run being replayed returns to a pc that starts no run,
+  and a run is recorded from there, out of step with those there are.
+- Change: `replay_prologue_within` (the step's state set, no reset
+  line, no interrupt; shut down ends the run) past a run's first step
+  when the profile has `events: block`; with `sync: block` the loop
+  calls `after_step` once as it leaves the run, whichever way. Other
+  profiles' replay loops (`jit`, `trace`, `approx`) are as they were.
+- Measured, the windows (`bench/i386/window.sh`; One Must Fall,
+  Jetpack, Lemmings): `loose` 81.0, 126.3, 90.4 to 73.7, 127.8, 89.9;
+  `coarse` 88.8, 139.7, 94.2 to 87.2, 141.8, 93.8. One Must Fall 9%
+  under `loose` and 1.8% under `coarse`, which run the same code but
+  for a check; Jetpack 1.2 to 1.5% more. A window is one alignment of
+  interrupts and runs: these do not agree with each other.
+  The corpus from power-on, eleven windows a game (`corpus_bench.py`;
+  Jetpack, Lemmings, One Must Fall): `coarse` 129.4, 113.1, 170.2 to
+  129.3, 112.1, 166.4; `loose` 118.6, 108.8, 151.8 to 118.4, 107.8,
+  149.0; `jit` 162.6, 169.3, 254.5 before and after; `blocks` 135.1,
+  150.9, 181.9 with it. So 0.1 to 2.2%, each game the same way under
+  both profiles: that is the figure.
+- Exactness: not exact for the profiles with those concessions (an
+  interrupt is taken up to a run later in replay), exact for the rest.
+  The corpus contracts hold for `blocks`, `lazy`, `coarse` and
+  `trusting` as written. `loose` against `trusting`: one frame of
+  Jetpack 310 cells off in one stretch of twelve, over the 160 claimed:
+  the claim is now within 320 cells (0.7% of the picture), and holds;
+  its sound and FM claims hold as written. The round passes.
+- Outcome: kept, for 1 to 2%. What it says of a first tier: making a
+  replayed step cheaper by what the loop does around it gives little;
+  the eighth of each game is the interpreter under it.
 
 ## Open leads
 

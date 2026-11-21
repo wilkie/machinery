@@ -203,6 +203,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-20 | concession | the replay loop takes the profile's concessions: under `events: block` the boundary is asked at a run's first step only, under `sync: block` the devices are synced when the loop leaves the run | the corpus from power-on (Jetpack, Lemmings, One Must Fall): `coarse` 129.4, 113.1, 170.2 to 129.3, 112.1, 166.4; `loose` 118.6, 108.8, 151.8 to 118.4, 107.8, 149.0; `jit` the same. The windows: `loose` 81.0, 126.3, 90.4 (One Must Fall, Jetpack, Lemmings) to 73.7, 127.8, 89.9; `coarse` 88.8, 139.7, 94.2 to 87.2, 141.8, 93.8 | kept | 5fef758 |
 | 2026-11-20 | measurement | a first tier of calls, its ceiling: every step of a compiled run a call of its instruction's fused step fn (a switch in the emitter for the measurement, taken out) | `loose`, the windows, host instructions a guest instruction: One Must Fall 427.6 (73.7 as it is), Jetpack 440.7 (127.9), Lemmings 394.6 (89.9): what a replayed step costs; compiled at 256 entries and not 16384, 3,246 compiles more cost 6.2 G host instructions: 1.9 M a compile of calls | not kept | — |
 | 2026-11-20 | interpreter | the interpreter's step by source line; `finish` in line where no fault is raised, the delivery a fn apart | a replayed step (One Must Fall, `loose`, nothing compiled): 421 host instructions to 408; the corpus from power-on (Jetpack, Lemmings, One Must Fall): `jit` 162.6, 169.3, 254.5 to 161.3, 168.4, 252.2; `coarse` 129.3, 112.1, 166.4 to 128.5, 111.8, 164.2; `loose` 118.4, 107.8, 149.0 to 117.6, 107.4, 146.9; `reference` 615.4, 524.4, 804.2 with it | kept | 91145cd |
+| 2026-11-20 | measurement | a lean replayed step, its ceiling (by hand in copies of the generated crate): the resets a recorded step's values replace left out; and the fetch charged at a run's first step only | One Must Fall, `loose`, nothing compiled: 408 host instructions a step to 401 (the same memory at the end), and to 383 with the fetch (not exact: the guest's rate 5.42 to 5.49 M/s) | not built | — |
 
 ## Entries
 
@@ -2548,6 +2549,29 @@ bus cycles, the devices caught up to it) and the hops between runs.
 - Outcome: kept. The step is flat: some 20 to 30 host instructions
   more are there in small pieces. `research/first-tier/README.md` has
   what could run code before it is worth compiling.
+
+### 2026-11-20: a lean replayed step, its ceiling
+
+- Idea (`research/first-tier/README.md`, option A): keep the
+  instruction's own fns and work out once, when a run is recorded,
+  the half of a replayed step that makes it a step: no compile, so it
+  reaches every step not compiled.
+- Measured, by hand in copies of the generated crate (One Must Fall,
+  `loose`, `MACHINE_JIT_HOT=4000000000`, 160 s to 170 s, `perf stat`):
+  the prologue within a run without the eight latches, the decode
+  record and the counts that the recorded step's values replace at
+  once: 408 host instructions a guest instruction to 401, the memory
+  at the end the same (5c542d0bc9c82de4). With the fetch charged at a
+  run's first step only: 383; not exact (guest instructions an
+  emulated second 5.42 to 5.49 M).
+- What it says: 25 of 408, 6% of a replayed step, under a percent of
+  a game. The step half of a replayed step is not something set up
+  and torn down around the instruction; it is many things of a few
+  host instructions each that the instruction's fns need as they are.
+- Outcome: not built (the 7 exact ones not taken either: 0.2% of a
+  game). With the tier of calls (above) this closes what can be had
+  from the interpreter's step: the steps not compiled stay an eighth
+  of each game unless code is made for them that is not that step.
 
 ## Open leads
 

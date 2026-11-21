@@ -87,9 +87,17 @@ and the loop over them.
   less is saved) or the generator makes a second form of them. Timing
   must come out the same as the interpreter's, or the profiles that
   claim equal time lose the claim.
-- **Measure first** (a copy of the generated crate, by hand): the
-  replay loop with the fetch's time and the step's resets taken out,
-  under `loose`, to see what the step half really costs to keep.
+- **Measured** (2026-11-20, copies of the generated crate, by hand;
+  One Must Fall, `loose`, nothing compiled, 160 s to 170 s): the
+  resets the recorded step's values replace taken out of the prologue
+  within a run: 408 host instructions a step to 401, the memory at
+  the end the same. And the fetch charged at a run's first step only
+  (not exact: time runs short, the guest's rate 5.42 to 5.49 M/s):
+  383. So what can be worked out once is worth 25 of a step's 408,
+  6%: under a percent of a game. **The ceiling is low.** The step
+  half is not state set and restored around the instruction; it is
+  the run checked, the latches the instruction's fns read, the step
+  retired, the loop: each a few host instructions, none to spare.
 
 ### B. A quick mode of the emitter we have
 
@@ -126,11 +134,18 @@ instructions a run, so a run is translated when first entered.
 
 ## What I would do
 
-A, measured before it is built, because it is the only one whose cost
-is nothing a run and the measurement is an afternoon. Then C when the
-WebAssembly backend is started, for its own sake, with B folded into
-it as a setting of the emitter. D only if A's ceiling is low and the
-eighth is still the largest thing left.
+A was to be measured before it was built, being the only one whose
+cost is nothing a run. It is measured, and its ceiling is under a
+percent: not built.
+
+That leaves the eighth to D, or to be lived with. Of what is cheap:
+C when the WebAssembly backend is started, for its own sake, with B
+folded into it as a setting of the emitter (a percent or two between
+them, from a lower threshold). D is the one that reaches all of it,
+and is a project of its own: to be weighed against the WebAssembly
+backend, which needs much of the same work (an emitter that is not
+Cranelift) and could share it if the first tier's emitter is written
+over the same seam.
 
 ## What is not known
 

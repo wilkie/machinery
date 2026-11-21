@@ -208,6 +208,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-20 | measurement | what a compile is made of: the IR by where it comes from, what of it is cold, Cranelift's passes; the single-pass register allocator for the quick tier alone; the page-straddling accesses as fns apart | 200 IR instructions and 40 blocks a guest instruction, 35% of the IR in cold blocks; Cranelift: register allocation 61% of its time (23% of a compile), lowering 16%, emission 7%; single-pass for the quick tier, `loose` from power-on: One Must Fall 115.1 to 130.2, Jetpack 121.5 to 131.3, Lemmings 111.2 to 118.1; the straddling fns apart: the same IR (they were calls already) | — | — |
 | 2026-11-21 | measurement | what entering a run costs: runs capped at 8, 4 and 1 instructions (a switch in the generator, in a worktree, not kept) | `loose`, Lemmings' window, host instructions a guest instruction at 127, 9.5, 6.3 and 1.0 steps an entry: 89.7, 121.2, 141.1, 404.5: some 320 host instructions an entry and 87 a step; at one step an entry: `jit_burst` 159, compiled code 169 (the step's own 29, its gate 29, its retiring 59, entry and ways out 44). As the games run (30, 13 and 127 steps an entry): some 11 of One Must Fall's 74, 25 of Jetpack's 128, 2.5 of Lemmings' 90 | — | — |
 | 2026-11-21 | measurement | an entry's parts looked at for what could go (the host code of runs of one instruction; `jit_follow` looking at the run before once); `MACHINE_GEN_STEPS` kept, a switch of the generator | `jit_follow` rewritten: Lemmings capped at 1 404.6 host instructions a guest instruction for 404.5, the windows the same: taken back | not kept | — |
+| 2026-11-21 | wasm | a WebAssembly backend under the emitter (`machine-jit/src/wasm.rs`): a run recorded as blocks and written as a module; every block an arm of one `br_table` in a loop | the emitter's own tests made by both backends: 25 of their 28 runs as WebAssembly too (validated, run in an interpreter), the steps made and the machine after as Cranelift's; the other 3 call out. No speed measured: nothing runs it yet | kept | THIS |
 
 ## Entries
 
@@ -2708,6 +2709,39 @@ bus cycles, the devices caught up to it) and the hops between runs.
   once. Together perhaps 40 of 320: 2% of Jetpack. Entering less
   often is the larger half: runs that go on through a branch's other
   way (2026-11-11's own conclusion).
+
+### 2026-11-21: a WebAssembly backend, its first form
+
+- Why: the second step of `research/wasm-jit/README.md`, now that the
+  emitter is over a backend (2026-11-20).
+- Change: `machine-jit/src/wasm.rs`, `Wasm: Back`. A run's function is
+  recorded as blocks of simple instructions and written as one
+  module's bytes: it imports the emulator's memory and its table of
+  functions (`env.memory`, `env.table`) and exports the run
+  (`run: (machine: i32, from: i32) -> i32`). A value is a local; `I8`
+  and `I16` are `i32`s kept zero-extended (cut after what can carry
+  out, sign-extended before what is signed); `I64` is `i64`; a run
+  that needs an `I128` is not written (`finish` is None). A block's
+  parameters are locals set by who jumps to it (all read, then all
+  set). A shim is called through the table by its index. Control is
+  the first form that can be right without knowing the shape: every
+  block an arm of one `br_table` in a loop, a jump setting the label
+  and going round. `compile_wasm` is `Engine::compile_with`'s like
+  (the run built again with what it knows going round).
+- Tested: the emitter's tests' `run_t` makes each run by both
+  backends; the module is validated (`wasmparser`) and run in an
+  interpreter (`wasmi`, both test-only) on the same machine's bytes;
+  the steps made and the machine after must be Cranelift's. 25 of the
+  28 runs are so compared (branches joined, loops within a step, going
+  round, narrow arithmetic, shifts, the clock); 3 call a host fn by
+  its address and are not.
+- Not yet: the shape (nested blocks and loops from the control flow,
+  which is reducible: the dispatch loop is slow code and deep: a block
+  nests in all after it); `I128`; anything that runs it (the generated
+  crate for `wasm32`, the pointers' width in the lowering, a host that
+  makes a module of the bytes and puts its function in the table).
+  No figure of speed means anything before the first of these.
+- Outcome: kept, as the base to build on.
 
 ## Open leads
 

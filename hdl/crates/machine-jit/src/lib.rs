@@ -16,6 +16,7 @@
 
 mod attr;
 mod back;
+pub mod wasm;
 mod emit;
 mod sink;
 
@@ -390,9 +391,49 @@ pub(crate) fn build_in(
     seen
 }
 
+/// A run of `steps` steps as a WebAssembly module's bytes (`wasm::Wasm`):
+/// what `Engine::compile_with` makes with Cranelift, by the same emitter
+/// (built again with what it knows going round, when it goes round). None
+/// when the run needs what the backend does not write. Whether it calls
+/// out (a shim, by the table).
+pub fn compile_wasm(steps: usize, entries: usize, clock: Option<Clock>, mut emit: impl FnMut(&mut Em, usize)) -> Option<(Vec<u8>, bool)> {
+    let (mut w, machine, from) = wasm::Wasm::new();
+    let (seen, repeats) = build_in(&mut w, machine, from, steps, entries, clock, &mut emit, None, Vec::new());
+    let plan = seen.filter(|p| !p.is_empty());
+    if plan.is_some() || repeats.iter().flatten().any(|p| !p.is_empty()) {
+        let (mut w2, machine, from) = wasm::Wasm::new();
+        let _ = build_in(&mut w2, machine, from, steps, entries, clock, &mut emit, plan, repeats);
+        w = w2;
+    }
+    let calls = w.calls();
+    Some((w.finish()?, calls))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A module run in an interpreter: the machine's bytes at an address
+    /// of its memory; the steps made and the bytes after. None if it does
+    /// not run to its end (a trap).
+    fn run_wasm(bytes: &[u8], machine: &[u8]) -> Option<(u32, Vec<u8>)> {
+        use wasmi::*;
+        wasmparser::validate(bytes).unwrap_or_else(|e| panic!("the module is not valid: {e}"));
+        let engine = Engine::default();
+        let module = Module::new(&engine, bytes).expect("a module");
+        let mut store = Store::new(&engine, ());
+        let mem = Memory::new(&mut store, MemoryType::new(1, None)).expect("a memory");
+        let table = Table::new(&mut store, TableType::new(RefType::Func, 8, None), Ref::Func(Nullable::Null)).expect("a table");
+        const AT: usize = 1024;
+        mem.data_mut(&mut store)[AT..AT + machine.len()].copy_from_slice(machine);
+        let mut linker = <Linker<()>>::new(&engine);
+        linker.define("env", "memory", mem).expect("defined");
+        linker.define("env", "table", table).expect("defined");
+        let inst = linker.instantiate_and_start(&mut store, &module).expect("an instance");
+        let run = inst.get_typed_func::<(i32, i32), i32>(&store, "run").expect("its run");
+        let n = run.call(&mut store, (AT as i32, 0)).ok()?;
+        Some((n as u32, mem.data(&store)[AT..AT + machine.len()].to_vec()))
+    }
 
     struct M {
         log: Vec<u32>,
@@ -439,11 +480,34 @@ mod tests {
         out: u64,
     }
 
-    fn run_t(t: &mut T, emit: impl FnMut(&mut Em, usize)) -> u32 {
+    /// The run made by Cranelift and run; and, where it calls nothing,
+    /// made as WebAssembly too and run in an interpreter on the same
+    /// machine: the same steps and the same machine after.
+    fn run_t(t: &mut T, mut emit: impl FnMut(&mut Em, usize)) -> u32 {
+        let size = std::mem::size_of::<T>();
+        // SAFETY: `T` is plain integers, `repr(C)`: its bytes, read and
+        // written whole.
+        let before: Vec<u8> = unsafe { std::slice::from_raw_parts(t as *const T as *const u8, size) }.to_vec();
+        let wasm = match compile_wasm(1, 1, None, &mut emit) {
+            Some((bytes, false)) => run_wasm(&bytes, &before),
+            _ => None,
+        };
         let mut e = Engine::default();
-        let f = e.compile_with(1, 1, emit).expect("compiled");
+        let f = e.compile_with(1, 1, &mut emit).expect("compiled");
         let f: extern "C" fn(*mut T, u32) -> u32 = unsafe { std::mem::transmute(f) };
-        f(t, 0)
+        let n = f(t, 0);
+        // (`MACHINE_JIT_WASM_TESTS`: which runs were made as WebAssembly too.)
+        if std::env::var_os("MACHINE_JIT_WASM_TESTS").is_some() {
+            eprintln!("run_t: as WebAssembly too: {}", wasm.is_some());
+        }
+        if let Some((wn, after)) = wasm {
+            let mut tw = T::default();
+            // SAFETY: as above.
+            unsafe { std::ptr::copy_nonoverlapping(after.as_ptr(), &mut tw as *mut T as *mut u8, size) };
+            assert_eq!(wn, n, "the steps made, as WebAssembly and by Cranelift");
+            assert_eq!(format!("{tw:?}"), format!("{t:?}"), "the machine after, as WebAssembly and by Cranelift");
+        }
+        n
     }
 
     const A: Place = Place::Mem { off: std::mem::offset_of!(T, a), n: N::U8, bump: 0 };

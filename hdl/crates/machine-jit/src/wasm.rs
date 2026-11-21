@@ -1,0 +1,1031 @@
+//! A WebAssembly backend (`back::Back`): a run's function recorded as
+//! blocks of simple instructions, then written as one module's bytes.
+//!
+//! The module imports the emulator's linear memory (`env.memory`) and its
+//! table of functions (`env.table`) and exports the run as `run`:
+//! `(machine: i32, from: i32) -> i32`. The machine is at an address of
+//! that memory, at the `wasm32` layout's offsets; a shim is called through
+//! the table by its index (which is what a function's address is there).
+//!
+//! Values: a value is a local. `I8` and `I16` are `i32`s kept
+//! zero-extended; `I64` is `i64`; `I128` is not written (a run that needs
+//! one is not compiled: `finish` answers None).
+//!
+//! Control: every block is an arm of one `br_table` in a loop (a jump
+//! sets the label and goes round). That is any control flow at all,
+//! written without knowing its shape; it is the first form, to be
+//! replaced by nested blocks and loops made from the shape (the
+//! emitter's control flow is reducible).
+
+use crate::back::{Back, Blk, Cc, Sig, Val, Var, T};
+
+#[derive(Clone, Copy, Debug)]
+enum Bin {
+    Add,
+    Sub,
+    Mul,
+    UDiv,
+    URem,
+    SDiv,
+    SRem,
+    And,
+    Or,
+    Xor,
+    Shl,
+    UShr,
+    SShr,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Un {
+    Neg,
+    Not,
+    Clz,
+    Ctz,
+    Popcnt,
+}
+
+#[derive(Clone, Debug)]
+enum Inst {
+    Const(Val, i64),
+    Bin(Val, Bin, Val, Val),
+    BinImm(Val, Bin, Val, i64),
+    Un(Val, Un, Val),
+    Icmp(Val, Cc, Val, Val),
+    IcmpImm(Val, Cc, Val, i64),
+    Select(Val, Val, Val, Val),
+    UExt(Val, Val),
+    SExt(Val, Val),
+    Reduce(Val, Val),
+    Load(Val, Val, i32),
+    Store(Val, Val, i32),
+    Call(Val, Sig, Val, Vec<Val>),
+    DefVar(Var, Val),
+    UseVar(Val, Var),
+}
+
+#[derive(Clone, Debug)]
+enum Term {
+    Jump(Blk, Vec<Val>),
+    Brif(Val, Blk, Vec<Val>, Blk, Vec<Val>),
+    Switch(Val, Vec<(u128, Blk)>, Blk),
+    Ret(Val),
+    Trap,
+}
+
+#[derive(Default)]
+struct Block {
+    params: Vec<Val>,
+    /// Each with its number among all the function's instructions.
+    insts: Vec<(usize, Inst)>,
+    term: Option<Term>,
+    cold: bool,
+}
+
+/// The function being recorded.
+pub struct Wasm {
+    blocks: Vec<Block>,
+    cur: Option<u32>,
+    /// A value's type.
+    tys: Vec<T>,
+    vars: Vec<T>,
+    sigs: Vec<(Vec<T>, T)>,
+    /// Where a constant was made (`reconst`).
+    consts: std::collections::HashMap<u32, (u32, usize)>,
+    n_insts: usize,
+    /// Something was asked for that is not written (an `I128`).
+    unsupported: bool,
+}
+
+impl Wasm {
+    /// A function, its entry block current: its two parameters (the
+    /// machine's address, the step to enter at).
+    pub fn new() -> (Wasm, Val, Val) {
+        let w = Wasm { blocks: vec![Block::default()], cur: Some(0), tys: vec![T::I32, T::I32], vars: Vec::new(), sigs: Vec::new(), consts: Default::default(), n_insts: 0, unsupported: false };
+        (w, Val(0), Val(1))
+    }
+
+    fn val(&mut self, t: T) -> Val {
+        if t == T::I128 {
+            self.unsupported = true;
+        }
+        self.tys.push(t);
+        Val(self.tys.len() as u32 - 1)
+    }
+
+    fn push(&mut self, i: Inst) {
+        let n = self.n_insts;
+        self.n_insts += 1;
+        if let Some(b) = self.cur {
+            let blk = &mut self.blocks[b as usize];
+            if blk.term.is_none() {
+                blk.insts.push((n, i));
+            }
+        }
+    }
+
+    fn end(&mut self, t: Term) {
+        self.n_insts += 1;
+        if let Some(b) = self.cur {
+            let blk = &mut self.blocks[b as usize];
+            if blk.term.is_none() {
+                blk.term = Some(t);
+            }
+        }
+    }
+
+    fn bin(&mut self, op: Bin, a: Val, b: Val) -> Val {
+        let d = self.val(self.tys[a.0 as usize]);
+        self.push(Inst::Bin(d, op, a, b));
+        d
+    }
+
+    fn bin_imm(&mut self, op: Bin, a: Val, c: i64) -> Val {
+        let d = self.val(self.tys[a.0 as usize]);
+        self.push(Inst::BinImm(d, op, a, c));
+        d
+    }
+
+    fn un(&mut self, op: Un, a: Val) -> Val {
+        let d = self.val(self.tys[a.0 as usize]);
+        self.push(Inst::Un(d, op, a));
+        d
+    }
+
+    /// Whether the function calls out (a shim, by the table).
+    pub fn calls(&self) -> bool {
+        self.blocks.iter().any(|b| b.insts.iter().any(|(_, i)| matches!(i, Inst::Call(..))))
+    }
+
+    /// The module's bytes: the run as `run`, the memory and the table
+    /// imported from `env`. None if the function needs what is not
+    /// written.
+    pub fn finish(self) -> Option<Vec<u8>> {
+        if self.unsupported {
+            return None;
+        }
+        Some(Writer::new(&self).module())
+    }
+}
+
+fn leb_u(out: &mut Vec<u8>, mut x: u64) {
+    loop {
+        let b = (x & 0x7f) as u8;
+        x >>= 7;
+        if x == 0 {
+            out.push(b);
+            break;
+        }
+        out.push(b | 0x80);
+    }
+}
+
+fn leb_s(out: &mut Vec<u8>, mut x: i64) {
+    loop {
+        let b = (x & 0x7f) as u8;
+        x >>= 7;
+        let done = (x == 0 && b & 0x40 == 0) || (x == -1 && b & 0x40 != 0);
+        if done {
+            out.push(b);
+            break;
+        }
+        out.push(b | 0x80);
+    }
+}
+
+fn section(out: &mut Vec<u8>, id: u8, body: &[u8]) {
+    out.push(id);
+    leb_u(out, body.len() as u64);
+    out.extend_from_slice(body);
+}
+
+fn name(out: &mut Vec<u8>, s: &str) {
+    leb_u(out, s.len() as u64);
+    out.extend_from_slice(s.as_bytes());
+}
+
+const I32: u8 = 0x7f;
+const I64: u8 = 0x7e;
+
+fn wide(t: T) -> bool {
+    matches!(t, T::I64 | T::I128)
+}
+
+fn vt(t: T) -> u8 {
+    if wide(t) {
+        I64
+    } else {
+        I32
+    }
+}
+
+struct Writer<'a> {
+    w: &'a Wasm,
+    /// A value's local, a variable's.
+    val_local: Vec<u32>,
+    var_local: Vec<u32>,
+    label: u32,
+    n32: u32,
+    n64: u32,
+    code: Vec<u8>,
+}
+
+impl<'a> Writer<'a> {
+    fn new(w: &'a Wasm) -> Self {
+        // Locals: the two parameters, then the `i32`s, then the `i64`s.
+        let mut n32 = 0u32;
+        let mut n64 = 0u32;
+        let mut val_local = vec![0u32; w.tys.len()];
+        let mut var_local = vec![0u32; w.vars.len()];
+        val_local[1] = 1;
+        let mut wides: Vec<(bool, usize)> = Vec::new();
+        for (i, t) in w.tys.iter().enumerate().skip(2) {
+            if wide(*t) {
+                wides.push((false, i));
+                n64 += 1;
+            } else {
+                val_local[i] = 2 + n32;
+                n32 += 1;
+            }
+        }
+        for (i, t) in w.vars.iter().enumerate() {
+            if wide(*t) {
+                wides.push((true, i));
+                n64 += 1;
+            } else {
+                var_local[i] = 2 + n32;
+                n32 += 1;
+            }
+        }
+        // The label of the block to run.
+        let label = 2 + n32;
+        n32 += 1;
+        for (k, (is_var, i)) in wides.iter().enumerate() {
+            let l = 2 + n32 + k as u32;
+            if *is_var {
+                var_local[*i] = l;
+            } else {
+                val_local[*i] = l;
+            }
+        }
+        Writer { w, val_local, var_local, label, n32, n64, code: Vec::new() }
+    }
+
+    fn ty(&self, v: Val) -> T {
+        self.w.tys[v.0 as usize]
+    }
+
+    fn op(&mut self, b: u8) {
+        self.code.push(b);
+    }
+
+    fn get(&mut self, v: Val) {
+        self.op(0x20);
+        leb_u(&mut self.code, self.val_local[v.0 as usize] as u64);
+    }
+
+    fn set(&mut self, v: Val) {
+        self.op(0x21);
+        leb_u(&mut self.code, self.val_local[v.0 as usize] as u64);
+    }
+
+    fn const_of(&mut self, t: T, c: i64) {
+        if wide(t) {
+            self.op(0x42);
+            leb_s(&mut self.code, c);
+        } else {
+            let m = match t {
+                T::I8 => c & 0xff,
+                T::I16 => c & 0xffff,
+                _ => c as i32 as i64,
+            };
+            self.op(0x41);
+            leb_s(&mut self.code, m as i32 as i64);
+        }
+    }
+
+    /// The `i32` on the stack, an `I8` or `I16`, cut to its width.
+    fn narrow(&mut self, t: T) {
+        let m = match t {
+            T::I8 => 0xff,
+            T::I16 => 0xffff,
+            _ => return,
+        };
+        self.op(0x41);
+        leb_s(&mut self.code, m);
+        self.op(0x71);
+    }
+
+    /// The `i32` on the stack, an `I8` or `I16` zero-extended, made the
+    /// signed value it stands for.
+    fn signed(&mut self, t: T) {
+        match t {
+            T::I8 => self.op(0xc0),
+            T::I16 => self.op(0xc1),
+            _ => {}
+        }
+    }
+
+    /// `v`, as a shift's amount for a value of type `t` (within its width).
+    fn amount(&mut self, v: Val, t: T) {
+        self.get(v);
+        match (wide(self.ty(v)), wide(t)) {
+            (true, false) => self.op(0xa7),
+            (false, true) => self.op(0xad),
+            _ => {}
+        }
+        if !wide(t) && t != T::I32 {
+            self.op(0x41);
+            leb_s(&mut self.code, t.bits() as i64 - 1);
+            self.op(0x71);
+        }
+    }
+
+    fn bin(&mut self, d: Val, op: Bin, a: Val, b: Option<Val>, imm: i64) {
+        let t = self.ty(a);
+        let w = wide(t);
+        let sign = matches!(op, Bin::SDiv | Bin::SRem | Bin::SShr);
+        self.get(a);
+        if sign {
+            self.signed(t);
+        }
+        match (op, b) {
+            (Bin::Shl | Bin::UShr | Bin::SShr, Some(b)) => self.amount(b, t),
+            (Bin::Shl | Bin::UShr | Bin::SShr, None) => {
+                // (An amount within the width, as an `i32` or `i64`.)
+                let c = imm & (t.bits() as i64 - 1);
+                if w {
+                    self.op(0x42);
+                } else {
+                    self.op(0x41);
+                }
+                leb_s(&mut self.code, c);
+            }
+            (_, Some(b)) => {
+                self.get(b);
+                if sign {
+                    self.signed(t);
+                }
+            }
+            (_, None) => {
+                // (The constant as the value's type takes it: signed
+                // operations see its sign.)
+                let c = if sign && !w {
+                    match t {
+                        T::I8 => imm as i8 as i64,
+                        T::I16 => imm as i16 as i64,
+                        _ => imm as i32 as i64,
+                    }
+                } else if w {
+                    imm
+                } else {
+                    imm as i32 as i64
+                };
+                if w {
+                    self.op(0x42);
+                } else {
+                    self.op(0x41);
+                }
+                leb_s(&mut self.code, c);
+            }
+        }
+        let base: u8 = if w { 0x7c } else { 0x6a };
+        // i32.add 6a, sub 6b, mul 6c, div_s 6d, div_u 6e, rem_s 6f, rem_u
+        // 70, and 71, or 72, xor 73, shl 74, shr_s 75, shr_u 76 (i64: 7c..).
+        let k = match op {
+            Bin::Add => 0,
+            Bin::Sub => 1,
+            Bin::Mul => 2,
+            Bin::SDiv => 3,
+            Bin::UDiv => 4,
+            Bin::SRem => 5,
+            Bin::URem => 6,
+            Bin::And => 7,
+            Bin::Or => 8,
+            Bin::Xor => 9,
+            Bin::Shl => 10,
+            Bin::SShr => 11,
+            Bin::UShr => 12,
+        };
+        self.op(base + k);
+        if !matches!(op, Bin::And | Bin::Or | Bin::Xor | Bin::UShr | Bin::UDiv | Bin::URem) {
+            self.narrow(t);
+        }
+        self.set(d);
+    }
+
+    fn cmp(&mut self, d: Val, cc: Cc, a: Val, b: Option<Val>, imm: i64) {
+        let t = self.ty(a);
+        let w = wide(t);
+        let sign = matches!(cc, Cc::SignedLessThan | Cc::SignedLessThanOrEqual | Cc::SignedGreaterThan | Cc::SignedGreaterThanOrEqual);
+        self.get(a);
+        if sign {
+            self.signed(t);
+        }
+        match b {
+            Some(b) => {
+                self.get(b);
+                if sign {
+                    self.signed(t);
+                }
+            }
+            None => {
+                if w {
+                    self.op(0x42);
+                    leb_s(&mut self.code, imm);
+                } else {
+                    let c = match (t, sign) {
+                        (T::I8, true) => imm as i8 as i64,
+                        (T::I16, true) => imm as i16 as i64,
+                        (T::I8, false) => imm & 0xff,
+                        (T::I16, false) => imm & 0xffff,
+                        _ => imm as i32 as i64,
+                    };
+                    self.op(0x41);
+                    leb_s(&mut self.code, c as i32 as i64);
+                }
+            }
+        }
+        // i32: eq 46, ne 47, lt_s 48, lt_u 49, gt_s 4a, gt_u 4b, le_s 4c,
+        // le_u 4d, ge_s 4e, ge_u 4f; i64: eq 51 ... ge_u 5a.
+        let k = match cc {
+            Cc::Equal => 0,
+            Cc::NotEqual => 1,
+            Cc::SignedLessThan => 2,
+            Cc::UnsignedLessThan => 3,
+            Cc::SignedGreaterThan => 4,
+            Cc::UnsignedGreaterThan => 5,
+            Cc::SignedLessThanOrEqual => 6,
+            Cc::UnsignedLessThanOrEqual => 7,
+            Cc::SignedGreaterThanOrEqual => 8,
+            Cc::UnsignedGreaterThanOrEqual => 9,
+        };
+        self.op(if w { 0x51 } else { 0x46 } + k);
+        self.set(d);
+    }
+
+    /// An address (a value the code computed, of either width) as an `i32`.
+    fn addr(&mut self, v: Val) {
+        self.get(v);
+        if wide(self.ty(v)) {
+            self.op(0xa7);
+        }
+    }
+
+    fn memarg(&mut self, align: u32, off: i32) {
+        leb_u(&mut self.code, align as u64);
+        leb_u(&mut self.code, off as u32 as u64);
+    }
+
+    fn inst(&mut self, i: &Inst) {
+        match i {
+            Inst::Const(d, c) => {
+                self.const_of(self.ty(*d), *c);
+                self.set(*d);
+            }
+            Inst::Bin(d, op, a, b) => self.bin(*d, *op, *a, Some(*b), 0),
+            Inst::BinImm(d, op, a, c) => self.bin(*d, *op, *a, None, *c),
+            Inst::Un(d, op, a) => {
+                let t = self.ty(*a);
+                let w = wide(t);
+                match op {
+                    Un::Neg => {
+                        self.const_of(if w { T::I64 } else { T::I32 }, 0);
+                        self.get(*a);
+                        self.op(if w { 0x7d } else { 0x6b });
+                        self.narrow(t);
+                    }
+                    Un::Not => {
+                        self.get(*a);
+                        self.const_of(if w { T::I64 } else { T::I32 }, -1);
+                        self.op(if w { 0x85 } else { 0x73 });
+                        self.narrow(t);
+                    }
+                    Un::Clz => {
+                        // (Of the value's own width: the `i32`'s count less
+                        // the bits above it.)
+                        self.get(*a);
+                        self.op(if w { 0x79 } else { 0x67 });
+                        if !w && t != T::I32 {
+                            self.const_of(T::I32, 32 - t.bits() as i64);
+                            self.op(0x6b);
+                        }
+                    }
+                    Un::Ctz => {
+                        // (No bit set: the width, so a bit is set above it.)
+                        self.get(*a);
+                        if !w && t != T::I32 {
+                            self.const_of(T::I32, 1i64 << t.bits());
+                            self.op(0x72);
+                        }
+                        self.op(if w { 0x7a } else { 0x68 });
+                    }
+                    Un::Popcnt => {
+                        self.get(*a);
+                        self.op(if w { 0x7b } else { 0x69 });
+                    }
+                }
+                self.set(*d);
+            }
+            Inst::Icmp(d, cc, a, b) => self.cmp(*d, *cc, *a, Some(*b), 0),
+            Inst::IcmpImm(d, cc, a, c) => self.cmp(*d, *cc, *a, None, *c),
+            Inst::Select(d, c, a, b) => {
+                self.get(*a);
+                self.get(*b);
+                self.get(*c);
+                if wide(self.ty(*c)) {
+                    self.op(0x50);
+                    self.op(0x45);
+                }
+                self.op(0x1b);
+                self.set(*d);
+            }
+            Inst::UExt(d, a) => {
+                self.get(*a);
+                if wide(self.ty(*d)) && !wide(self.ty(*a)) {
+                    self.op(0xad);
+                }
+                self.set(*d);
+            }
+            Inst::SExt(d, a) => {
+                let (td, ta) = (self.ty(*d), self.ty(*a));
+                self.get(*a);
+                self.signed(ta);
+                if wide(td) && !wide(ta) {
+                    self.op(0xac);
+                } else {
+                    self.narrow(td);
+                }
+                self.set(*d);
+            }
+            Inst::Reduce(d, a) => {
+                let td = self.ty(*d);
+                self.get(*a);
+                if wide(self.ty(*a)) && !wide(td) {
+                    self.op(0xa7);
+                }
+                self.narrow(td);
+                self.set(*d);
+            }
+            Inst::Load(d, base, off) => {
+                self.addr(*base);
+                let (o, al) = match self.ty(*d) {
+                    T::I8 => (0x2d, 0),
+                    T::I16 => (0x2f, 1),
+                    T::I32 => (0x28, 2),
+                    _ => (0x29, 3),
+                };
+                self.op(o);
+                self.memarg(al, *off);
+                self.set(*d);
+            }
+            Inst::Store(v, base, off) => {
+                self.addr(*base);
+                self.get(*v);
+                let (o, al) = match self.ty(*v) {
+                    T::I8 => (0x3a, 0),
+                    T::I16 => (0x3b, 1),
+                    T::I32 => (0x36, 2),
+                    _ => (0x37, 3),
+                };
+                self.op(o);
+                self.memarg(al, *off);
+            }
+            Inst::Call(d, sig, f, args) => {
+                for a in args {
+                    self.get(*a);
+                }
+                self.addr(*f);
+                self.op(0x11);
+                // (Type 0 is the run's own.)
+                leb_u(&mut self.code, 1 + sig.0 as u64);
+                leb_u(&mut self.code, 0);
+                self.set(*d);
+            }
+            Inst::DefVar(var, v) => {
+                self.get(*v);
+                self.op(0x21);
+                leb_u(&mut self.code, self.var_local[var.0 as usize] as u64);
+            }
+            Inst::UseVar(d, var) => {
+                self.op(0x20);
+                leb_u(&mut self.code, self.var_local[var.0 as usize] as u64);
+                self.set(*d);
+            }
+        }
+    }
+
+    /// To block `b` with `args` for its parameters: the label set and the
+    /// loop gone round, from `depth` blocks within it.
+    fn go(&mut self, b: Blk, args: &[Val], depth: u32) {
+        // (All read before any is set: an argument may be a parameter.)
+        for a in args {
+            self.get(*a);
+        }
+        let params = self.w.blocks[b.0 as usize].params.clone();
+        for p in params.iter().take(args.len()).rev() {
+            self.set(*p);
+        }
+        self.op(0x41);
+        leb_s(&mut self.code, b.0 as i64);
+        self.op(0x21);
+        leb_u(&mut self.code, self.label as u64);
+        self.op(0x0c);
+        leb_u(&mut self.code, depth as u64);
+    }
+
+    fn func(&mut self) {
+        let n = self.w.blocks.len() as u32;
+        // loop; block*n; br_table.
+        self.op(0x03);
+        self.op(0x40);
+        for _ in 0..n {
+            self.op(0x02);
+            self.op(0x40);
+        }
+        self.op(0x20);
+        leb_u(&mut self.code, self.label as u64);
+        self.op(0x0e);
+        leb_u(&mut self.code, (n - 1) as u64);
+        for k in 0..n {
+            leb_u(&mut self.code, k as u64);
+        }
+        for k in 0..n {
+            // The end of block k's block: its code, within the blocks
+            // after it and the loop.
+            self.op(0x0b);
+            let depth = n - 1 - k;
+            let blk = &self.w.blocks[k as usize];
+            let insts: Vec<Inst> = blk.insts.iter().map(|(_, i)| i.clone()).collect();
+            let term = blk.term.clone().unwrap_or(Term::Trap);
+            for i in &insts {
+                self.inst(i);
+            }
+            match term {
+                Term::Trap => self.op(0x00),
+                Term::Jump(b, args) => self.go(b, &args, depth),
+                Term::Brif(c, t, ta, f, fa) => {
+                    self.get(c);
+                    if wide(self.ty(c)) {
+                        self.op(0x50);
+                        self.op(0x45);
+                    }
+                    self.op(0x04);
+                    self.op(0x40);
+                    self.go(t, &ta, depth + 1);
+                    self.op(0x0b);
+                    self.go(f, &fa, depth);
+                }
+                Term::Switch(v, arms, default) => {
+                    // A chain of tests (the arms are few: a run's entries).
+                    for (key, b) in &arms {
+                        self.get(v);
+                        self.const_of(self.ty(v), *key as i64);
+                        self.op(if wide(self.ty(v)) { 0x51 } else { 0x46 });
+                        self.op(0x04);
+                        self.op(0x40);
+                        self.go(*b, &[], depth + 1);
+                        self.op(0x0b);
+                    }
+                    self.go(default, &[], depth);
+                }
+                Term::Ret(v) => {
+                    self.get(v);
+                    self.op(0x0f);
+                }
+            }
+        }
+        // The loop's end, and the function's (not reached).
+        self.op(0x0b);
+        self.op(0x00);
+        self.op(0x0b);
+    }
+
+    fn module(mut self) -> Vec<u8> {
+        self.func();
+        let mut out = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+        // Types: the run's, then the shims' signatures.
+        let mut s = Vec::new();
+        leb_u(&mut s, 1 + self.w.sigs.len() as u64);
+        s.extend_from_slice(&[0x60, 2, I32, I32, 1, I32]);
+        for (ps, r) in &self.w.sigs {
+            s.push(0x60);
+            leb_u(&mut s, ps.len() as u64);
+            for p in ps {
+                s.push(vt(*p));
+            }
+            s.push(1);
+            s.push(vt(*r));
+        }
+        section(&mut out, 1, &s);
+        // Imports: the memory and the table.
+        let mut s = Vec::new();
+        leb_u(&mut s, 2);
+        name(&mut s, "env");
+        name(&mut s, "memory");
+        s.extend_from_slice(&[0x02, 0x00, 0x00]);
+        name(&mut s, "env");
+        name(&mut s, "table");
+        s.extend_from_slice(&[0x01, 0x70, 0x00, 0x00]);
+        section(&mut out, 2, &s);
+        // One function, exported.
+        section(&mut out, 3, &[1, 0]);
+        let mut s = Vec::new();
+        leb_u(&mut s, 1);
+        name(&mut s, "run");
+        s.extend_from_slice(&[0x00, 0x00]);
+        section(&mut out, 7, &s);
+        // Its code: the locals by type, then the body.
+        let mut body = Vec::new();
+        let groups = (self.n32 > 0) as u64 + (self.n64 > 0) as u64;
+        leb_u(&mut body, groups);
+        if self.n32 > 0 {
+            leb_u(&mut body, self.n32 as u64);
+            body.push(I32);
+        }
+        if self.n64 > 0 {
+            leb_u(&mut body, self.n64 as u64);
+            body.push(I64);
+        }
+        body.extend_from_slice(&self.code);
+        let mut s = Vec::new();
+        leb_u(&mut s, 1);
+        leb_u(&mut s, body.len() as u64);
+        s.extend_from_slice(&body);
+        section(&mut out, 10, &s);
+        out
+    }
+}
+
+impl Back for Wasm {
+    fn ptr(&self) -> T {
+        T::I32
+    }
+
+    fn iconst(&mut self, t: T, c: i64) -> Val {
+        let d = self.val(t);
+        if let Some(b) = self.cur {
+            self.consts.insert(d.0, (b, self.blocks[b as usize].insts.len()));
+        }
+        self.push(Inst::Const(d, c));
+        d
+    }
+    fn iadd(&mut self, a: Val, b: Val) -> Val {
+        self.bin(Bin::Add, a, b)
+    }
+    fn isub(&mut self, a: Val, b: Val) -> Val {
+        self.bin(Bin::Sub, a, b)
+    }
+    fn imul(&mut self, a: Val, b: Val) -> Val {
+        self.bin(Bin::Mul, a, b)
+    }
+    fn udiv(&mut self, a: Val, b: Val) -> Val {
+        self.bin(Bin::UDiv, a, b)
+    }
+    fn urem(&mut self, a: Val, b: Val) -> Val {
+        self.bin(Bin::URem, a, b)
+    }
+    fn sdiv(&mut self, a: Val, b: Val) -> Val {
+        self.bin(Bin::SDiv, a, b)
+    }
+    fn srem(&mut self, a: Val, b: Val) -> Val {
+        self.bin(Bin::SRem, a, b)
+    }
+    fn band(&mut self, a: Val, b: Val) -> Val {
+        self.bin(Bin::And, a, b)
+    }
+    fn bor(&mut self, a: Val, b: Val) -> Val {
+        self.bin(Bin::Or, a, b)
+    }
+    fn bxor(&mut self, a: Val, b: Val) -> Val {
+        self.bin(Bin::Xor, a, b)
+    }
+    fn ishl(&mut self, a: Val, b: Val) -> Val {
+        self.bin(Bin::Shl, a, b)
+    }
+    fn ushr(&mut self, a: Val, b: Val) -> Val {
+        self.bin(Bin::UShr, a, b)
+    }
+    fn sshr(&mut self, a: Val, b: Val) -> Val {
+        self.bin(Bin::SShr, a, b)
+    }
+    fn iadd_imm(&mut self, a: Val, c: i64) -> Val {
+        self.bin_imm(Bin::Add, a, c)
+    }
+    fn imul_imm(&mut self, a: Val, c: i64) -> Val {
+        self.bin_imm(Bin::Mul, a, c)
+    }
+    fn ishl_imm(&mut self, a: Val, c: i64) -> Val {
+        self.bin_imm(Bin::Shl, a, c)
+    }
+    fn ushr_imm(&mut self, a: Val, c: i64) -> Val {
+        self.bin_imm(Bin::UShr, a, c)
+    }
+    fn sshr_imm(&mut self, a: Val, c: i64) -> Val {
+        self.bin_imm(Bin::SShr, a, c)
+    }
+    fn ineg(&mut self, a: Val) -> Val {
+        self.un(Un::Neg, a)
+    }
+    fn bnot(&mut self, a: Val) -> Val {
+        self.un(Un::Not, a)
+    }
+    fn clz(&mut self, a: Val) -> Val {
+        self.un(Un::Clz, a)
+    }
+    fn ctz(&mut self, a: Val) -> Val {
+        self.un(Un::Ctz, a)
+    }
+    fn popcnt(&mut self, a: Val) -> Val {
+        self.un(Un::Popcnt, a)
+    }
+    fn icmp(&mut self, cc: Cc, a: Val, b: Val) -> Val {
+        let d = self.val(T::I8);
+        self.push(Inst::Icmp(d, cc, a, b));
+        d
+    }
+    fn icmp_imm(&mut self, cc: Cc, a: Val, c: i64) -> Val {
+        let d = self.val(T::I8);
+        self.push(Inst::IcmpImm(d, cc, a, c));
+        d
+    }
+    fn select(&mut self, c: Val, a: Val, b: Val) -> Val {
+        let d = self.val(self.tys[a.0 as usize]);
+        self.push(Inst::Select(d, c, a, b));
+        d
+    }
+    fn uextend(&mut self, t: T, a: Val) -> Val {
+        let d = self.val(t);
+        self.push(Inst::UExt(d, a));
+        d
+    }
+    fn sextend(&mut self, t: T, a: Val) -> Val {
+        let d = self.val(t);
+        self.push(Inst::SExt(d, a));
+        d
+    }
+    fn ireduce(&mut self, t: T, a: Val) -> Val {
+        if self.tys[a.0 as usize] == T::I128 {
+            self.unsupported = true;
+        }
+        let d = self.val(t);
+        self.push(Inst::Reduce(d, a));
+        d
+    }
+    fn iconcat(&mut self, _lo: Val, _hi: Val) -> Val {
+        self.unsupported = true;
+        self.val(T::I128)
+    }
+    fn ty(&self, v: Val) -> T {
+        self.tys[v.0 as usize]
+    }
+    fn reconst(&mut self, v: Val, _t: T, c: i64) {
+        if let Some((b, i)) = self.consts.get(&v.0).copied() {
+            if let Some((_, Inst::Const(d, k))) = self.blocks[b as usize].insts.get_mut(i) {
+                if *d == v {
+                    *k = c;
+                }
+            }
+        }
+    }
+
+    fn load(&mut self, t: T, base: Val, off: i32) -> Val {
+        let d = self.val(t);
+        self.push(Inst::Load(d, base, off));
+        d
+    }
+    fn store(&mut self, v: Val, base: Val, off: i32) {
+        if self.tys[v.0 as usize] == T::I128 {
+            self.unsupported = true;
+        }
+        self.push(Inst::Store(v, base, off));
+    }
+    fn sig(&mut self, params: &[T], ret: T) -> Sig {
+        let s = (params.to_vec(), ret);
+        let i = match self.sigs.iter().position(|x| *x == s) {
+            Some(i) => i,
+            None => {
+                self.sigs.push(s);
+                self.sigs.len() - 1
+            }
+        };
+        Sig(i as u32)
+    }
+    fn call_indirect(&mut self, sig: Sig, f: Val, args: &[Val]) -> Val {
+        let ret = self.sigs[sig.0 as usize].1;
+        let d = self.val(ret);
+        self.push(Inst::Call(d, sig, f, args.to_vec()));
+        d
+    }
+    fn trap(&mut self, _code: u8) {
+        self.end(Term::Trap);
+    }
+
+    fn create_block(&mut self) -> Blk {
+        self.blocks.push(Block::default());
+        Blk(self.blocks.len() as u32 - 1)
+    }
+    fn append_block_param(&mut self, b: Blk, t: T) -> Val {
+        let v = self.val(t);
+        self.blocks[b.0 as usize].params.push(v);
+        v
+    }
+    fn switch_to_block(&mut self, b: Blk) {
+        self.cur = Some(b.0);
+    }
+    fn seal_block(&mut self, _b: Blk) {}
+    fn current_block(&self) -> Option<Blk> {
+        self.cur.map(Blk)
+    }
+    fn set_cold_block(&mut self, b: Blk) {
+        self.blocks[b.0 as usize].cold = true;
+    }
+    fn is_cold(&self, b: Blk) -> bool {
+        self.blocks[b.0 as usize].cold
+    }
+    fn jump(&mut self, b: Blk, args: &[Val]) {
+        self.end(Term::Jump(b, args.to_vec()));
+    }
+    fn brif(&mut self, c: Val, t: Blk, targs: &[Val], f: Blk, fargs: &[Val]) {
+        self.end(Term::Brif(c, t, targs.to_vec(), f, fargs.to_vec()));
+    }
+    fn switch(&mut self, v: Val, arms: &[(u128, Blk)], default: Blk) {
+        self.end(Term::Switch(v, arms.to_vec(), default));
+    }
+    fn ret(&mut self, v: Val) {
+        self.end(Term::Ret(v));
+    }
+
+    fn declare_var(&mut self, t: T) -> Var {
+        if t == T::I128 {
+            self.unsupported = true;
+        }
+        self.vars.push(t);
+        Var(self.vars.len() as u32 - 1)
+    }
+    fn def_var(&mut self, v: Var, x: Val) {
+        self.push(Inst::DefVar(v, x));
+    }
+    fn use_var(&mut self, v: Var) -> Val {
+        let d = self.val(self.vars[v.0 as usize]);
+        self.push(Inst::UseVar(d, v));
+        d
+    }
+
+    fn set_srcloc(&mut self, _loc: u32) {}
+    fn num_insts(&self) -> usize {
+        self.n_insts
+    }
+    fn num_blocks(&self) -> usize {
+        self.blocks.len()
+    }
+    fn clean_since(&self, cur: Blk, from: Blk, insts: usize, blocks: usize) -> bool {
+        let mine = |b: u32| b == from.0 || b as usize >= blocks;
+        // Who jumps where, among the blocks made since.
+        let mut preds: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+        for (k, b) in self.blocks.iter().enumerate() {
+            let k = k as u32;
+            if !mine(k) {
+                continue;
+            }
+            let mut to: Vec<u32> = Vec::new();
+            match &b.term {
+                Some(Term::Jump(d, _)) => to.push(d.0),
+                Some(Term::Brif(_, t, _, f, _)) => to.extend([t.0, f.0]),
+                Some(Term::Switch(_, arms, d)) => {
+                    to.extend(arms.iter().map(|a| a.1 .0));
+                    to.push(d.0);
+                }
+                _ => {}
+            }
+            for d in to {
+                preds.entry(d).or_default().push(k);
+            }
+        }
+        let mut seen = vec![cur.0];
+        let mut work = vec![cur.0];
+        while let Some(b) = work.pop() {
+            if !mine(b) {
+                return false;
+            }
+            for (n, i) in &self.blocks[b as usize].insts {
+                if b == from.0 && *n < insts {
+                    continue;
+                }
+                if matches!(i, Inst::Store(..) | Inst::Call(..)) {
+                    return false;
+                }
+            }
+            if b == from.0 {
+                continue;
+            }
+            for p in preds.get(&b).into_iter().flatten() {
+                if !seen.contains(p) {
+                    seen.push(*p);
+                    work.push(*p);
+                }
+            }
+        }
+        true
+    }
+}

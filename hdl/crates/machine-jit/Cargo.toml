@@ -18,3 +18,8 @@ cranelift-native = "=0.124.2"
 # entered through its address, and calls the machine through raw pointers.
 [lints.clippy]
 all = "warn"
+
+[dev-dependencies]
+# The WebAssembly backend's tests: its modules are validated and run here.
+wasmi = "=2.0.2"
+wasmparser = "=0.263.0"

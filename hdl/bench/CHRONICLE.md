@@ -206,6 +206,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-20 | measurement | a lean replayed step, its ceiling (by hand in copies of the generated crate): the resets a recorded step's values replace left out; and the fetch charged at a run's first step only | One Must Fall, `loose`, nothing compiled: 408 host instructions a step to 401 (the same memory at the end), and to 383 with the fetch (not exact: the guest's rate 5.42 to 5.49 M/s) | not built | — |
 | 2026-11-20 | JIT | the emitter over a backend (`back::Back`: values, blocks, variables, some forty instructions); Cranelift's builder is one | the same IR, run for run (One Must Fall, `loose`, to 300 M: 72 compiles, their instructions, blocks and bytes and the end the same); the corpus from power-on (Jetpack, Lemmings, One Must Fall): `jit` 161.3, 168.4, 252.2 to 161.4, 168.5, 252.4; `coarse` 128.5, 111.8, 164.2 to 128.5, 111.9, 164.4; `loose` 117.6, 107.4, 146.9 to 117.6, 107.4, 147.0 | kept | 39c4545 |
 | 2026-11-20 | measurement | what a compile is made of: the IR by where it comes from, what of it is cold, Cranelift's passes; the single-pass register allocator for the quick tier alone; the page-straddling accesses as fns apart | 200 IR instructions and 40 blocks a guest instruction, 35% of the IR in cold blocks; Cranelift: register allocation 61% of its time (23% of a compile), lowering 16%, emission 7%; single-pass for the quick tier, `loose` from power-on: One Must Fall 115.1 to 130.2, Jetpack 121.5 to 131.3, Lemmings 111.2 to 118.1; the straddling fns apart: the same IR (they were calls already) | — | — |
+| 2026-11-21 | measurement | what entering a run costs: runs capped at 8, 4 and 1 instructions (a switch in the generator, in a worktree, not kept) | `loose`, Lemmings' window, host instructions a guest instruction at 127, 9.5, 6.3 and 1.0 steps an entry: 89.7, 121.2, 141.1, 404.5: some 320 host instructions an entry and 87 a step; at one step an entry: `jit_burst` 159, compiled code 169 (the step's own 29, its gate 29, its retiring 59, entry and ways out 44). As the games run (30, 13 and 127 steps an entry): some 11 of One Must Fall's 74, 25 of Jetpack's 128, 2.5 of Lemmings' 90 | — | — |
 
 ## Entries
 
@@ -2636,6 +2637,45 @@ bus cycles, the devices caught up to it) and the hops between runs.
   and its quick one makes poor code of the same shape. What would
   make a compile cheap is fewer blocks and less IR an instruction,
   which is the lowering's, not Cranelift's.
+
+### 2026-11-21: what entering a run costs
+
+- Why: a first tier of handlers (an instruction's code made once for
+  its form, a record a step, each handler going on to the next) is
+  worth building if code that leaves the machine whole at every
+  instruction costs some 100 host instructions a step. A run of one
+  instruction is such code, as we make it now.
+- Measured (`MACHINE_GEN_STEPS`, a switch in the generator in a
+  worktree; `loose`, the windows, `perf stat`, with the dispatcher's
+  counts). Lemmings (the table of runs does not thrash there):
+  as it is, 127 steps an entry: 89.7 host instructions a guest
+  instruction; capped at 8 (9.5 an entry, going round): 121.2; at 4
+  (6.3): 141.1; at 1: 404.5. They fit 87 a step and 320 an entry.
+  One Must Fall and Jetpack capped: 125.9 and 147.4 at 8, 227.0 and
+  198.9 at 4, 585.7 and 470.7 at 1, with runs replaced by the hundred
+  thousand (16,384 slots) and, in One Must Fall at 1, a third of the
+  steps made one at a time: not figures for the fit.
+- At one step an entry, Lemmings, by where (`perf record`,
+  `jit_parts.py`): compiled code 169 host instructions an entry: the
+  instruction's timing and semantics 29, its gate 29, its retiring 59
+  (a run's last step: the devices asked, going round, the ways out),
+  entry and ways out 44, the fetch 8. `jit_burst` 159, by line no one
+  thing: the link followed some 30, the instruction last made copied
+  into `last` 13, the code's page 7, the devices asked 6, the tier's
+  count, the counts.
+- What it says of the handlers: as we make a run, the instruction is
+  29 of 330: a handler would have to do without the gate, the last
+  step's retiring and the dispatcher, which is all of what a run's
+  boundary is here; the premise does not hold for code made this way.
+- What it says of the games as they run: an entry costs some 320 host
+  instructions (more than the 80 a chain was found to save: that was
+  the dispatcher's saving net of the chain's own cost, with the
+  compiled side's 130 paid either way). At 30 steps an entry (One Must
+  Fall) that is some 11 of 74 host instructions a guest instruction;
+  at 13 (Jetpack) 25 of 128; at 127 (Lemmings) 2.5 of 90. Jetpack's
+  runs are short: a run that went on through a branch's other way
+  would enter less often (2026-11-11, superblocks, not kept then: to
+  be read again with this figure).
 
 ## Open leads
 

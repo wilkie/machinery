@@ -202,6 +202,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-20 | measurement | ours and DOSBox over five-minute windows (`compare_games.py --window`); the techniques side by side (`research/versus-dosbox/README.md`) | not drawing, host instructions a guest instruction (Lemmings, Jetpack, One Must Fall): `jit` 163, 188, 134; `coarse` 92, 129, 84; `loose` 88, 119, 77; DOSBox dynamic 63, 58, 36; normal 116, 112, 105. Drawing every frame, G an emulated second: `loose` 0.43, 0.53, 0.49; DOSBox dynamic 0.39, 0.35, 0.33 | — | — |
 | 2026-11-20 | concession | the replay loop takes the profile's concessions: under `events: block` the boundary is asked at a run's first step only, under `sync: block` the devices are synced when the loop leaves the run | the corpus from power-on (Jetpack, Lemmings, One Must Fall): `coarse` 129.4, 113.1, 170.2 to 129.3, 112.1, 166.4; `loose` 118.6, 108.8, 151.8 to 118.4, 107.8, 149.0; `jit` the same. The windows: `loose` 81.0, 126.3, 90.4 (One Must Fall, Jetpack, Lemmings) to 73.7, 127.8, 89.9; `coarse` 88.8, 139.7, 94.2 to 87.2, 141.8, 93.8 | kept | 5fef758 |
 | 2026-11-20 | measurement | a first tier of calls, its ceiling: every step of a compiled run a call of its instruction's fused step fn (a switch in the emitter for the measurement, taken out) | `loose`, the windows, host instructions a guest instruction: One Must Fall 427.6 (73.7 as it is), Jetpack 440.7 (127.9), Lemmings 394.6 (89.9): what a replayed step costs; compiled at 256 entries and not 16384, 3,246 compiles more cost 6.2 G host instructions: 1.9 M a compile of calls | not kept | — |
+| 2026-11-20 | interpreter | the interpreter's step by source line; `finish` in line where no fault is raised, the delivery a fn apart | a replayed step (One Must Fall, `loose`, nothing compiled): 421 host instructions to 408; the corpus from power-on (Jetpack, Lemmings, One Must Fall): `jit` 162.6, 169.3, 254.5 to 161.3, 168.4, 252.2; `coarse` 129.3, 112.1, 166.4 to 128.5, 111.8, 164.2; `loose` 118.4, 107.8, 149.0 to 117.6, 107.4, 146.9; `reference` 615.4, 524.4, 804.2 with it | kept | 91145cd |
 
 ## Entries
 
@@ -2515,6 +2516,38 @@ bus cycles, the devices caught up to it) and the hops between runs.
   reuse of what there is. The cheaper question first: why the
   interpreter's step is 420 host instructions where DOSBox's normal
   core is 105 to 116 in all.
+
+### 2026-11-20: the interpreter's step by line; `finish` in line
+
+- Why: a replayed step is some 420 host instructions and DOSBox's
+  normal core 105 to 116 in all; what the step is made of, and what
+  of it is not needed.
+- Measured (One Must Fall, `loose`, `MACHINE_JIT_HOT=4000000000`, to
+  170 s, `perf record` at one sample in 4,000,037; the addresses to
+  source lines by `addr2line`, the generated crate having line
+  tables): 420 host instructions a guest instruction: `jit_burst` 143
+  (the replay loop in line), `fn_effective_address_rest` 23, `finish`
+  21, `run_instr` 21, `trace_go` 20; the instructions' fns, flags and
+  memory accesses the rest (some 190). Within the loop no line is
+  much: the fetch charged (`mem_fetch_page`) 11, checked arithmetic
+  10, the run checked 6.5, the prologue 6, each latch restored 2 to
+  3; memmove 1. What was guessed (the step's state set and restored,
+  records built a step) is not where it is.
+- Change: `finish` is `#[inline(always)]` and returns at once where
+  no fault was raised; the delivery is `finish_fault`, cold.
+- Measured: a replayed step 421 to 408 (`perf stat`, 160 s to 170 s).
+  The windows, `loose`: 73.7, 127.8, 89.9 to 73.5, 127.4, 89.6 (One
+  Must Fall, Jetpack, Lemmings). The corpus from power-on (Jetpack,
+  Lemmings, One Must Fall): `jit` 162.6, 169.3, 254.5 to 161.3, 168.4,
+  252.2; `coarse` 129.3, 112.1, 166.4 to 128.5, 111.8, 164.2; `loose`
+  118.4, 107.8, 149.0 to 117.6, 107.4, 146.9. `reference`, not
+  measured before: 615.4, 524.4, 804.2.
+- Exactness: exact; the states `reference` derives are those
+  recorded, the corpus contracts hold for the six profiles, the round
+  passes.
+- Outcome: kept. The step is flat: some 20 to 30 host instructions
+  more are there in small pieces. `research/first-tier/README.md` has
+  what could run code before it is worth compiling.
 
 ## Open leads
 

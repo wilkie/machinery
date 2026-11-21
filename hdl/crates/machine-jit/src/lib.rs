@@ -15,14 +15,15 @@
 //! instruction of the run and what decoding it left behind).
 
 mod attr;
+mod back;
 mod emit;
 mod sink;
 
 pub use emit::{k, n_of, Clock, Count, Em, Native, Op, Pat, Place, Slot, N, V};
 
-use cranelift_codegen::ir::{types, AbiParam, InstBuilder};
+use cranelift_codegen::ir::{types, AbiParam};
 use cranelift_codegen::settings::{self, Configurable};
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{default_libcall_names, Linkage, Module};
 
@@ -265,9 +266,8 @@ impl Engine {
 }
 
 
-/// Emit a run's function into `func` (see `Engine::compile_with`); with
-/// `plan`, its first step takes what the run knows going round. What it
-/// knew going round, when it went round.
+/// Emit a run's function into `func` (see `Engine::compile_with`), by
+/// Cranelift's builder as the backend.
 #[allow(clippy::too_many_arguments)]
 fn build(
     func: &mut cranelift_codegen::ir::Function,
@@ -281,52 +281,68 @@ fn build(
     plan: Option<emit::LoopPlan>,
     repeats: Vec<Option<emit::RepeatPlan>>,
 ) -> (Option<emit::LoopPlan>, Vec<Option<emit::RepeatPlan>>) {
-    let mut b = FunctionBuilder::new(func, fbc);
-    let entry = b.create_block();
-    b.append_block_params_for_function_params(entry);
-    b.switch_to_block(entry);
-    b.seal_block(entry);
-    let machine = b.block_params(entry)[0];
-    let from = b.block_params(entry)[1];
+    let (mut cl, machine, from) = back::Cl::new(FunctionBuilder::new(func, fbc), ptr, cc);
+    let seen = build_in(&mut cl, machine, from, steps, entries, clock, emit, plan, repeats);
+    cl.finish();
+    seen
+}
+
+/// A run's function, in a backend whose entry block is current: `machine`
+/// its first parameter (the machine's address), `from` its second (the
+/// step to enter at). With `plan`, its first step takes what the run
+/// knows going round. What it knew going round, when it went round.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_in(
+    b: &mut dyn back::Back,
+    machine: back::Val,
+    from: back::Val,
+    steps: usize,
+    entries: usize,
+    clock: Option<Clock>,
+    emit: &mut impl FnMut(&mut Em, usize),
+    plan: Option<emit::LoopPlan>,
+    repeats: Vec<Option<emit::RepeatPlan>>,
+) -> (Option<emit::LoopPlan>, Vec<Option<emit::RepeatPlan>>) {
+    use back::types;
     let made_base = b.declare_var(types::I32);
-    let neg = b.ins().ineg(from);
+    let neg = b.ineg(from);
     b.def_var(made_base, neg);
     // The clock, started where the run is entered.
-    let clock = clock.map(|c| emit::ClockVars::start(&mut b, machine, c));
+    let clock = clock.map(|c| emit::ClockVars::start(b, machine, c));
 
     // The way out: the steps made so far.
     let out = b.create_block();
-    b.append_block_param(out, types::I32);
+    let n = b.append_block_param(out, types::I32);
     // A block a step, entered by `from` (past the end: none made); with a
     // plan, the first through a pad that loads what it takes.
-    let blocks: Vec<_> = (0..steps).map(|_| b.create_block()).collect();
+    let blocks: Vec<back::Blk> = (0..steps).map(|_| b.create_block()).collect();
     // Going round, the first step built twice (`Em::peel_first`): entered
     // at its own copy; the first block is the back-edge's alone.
     let peel = steps >= 2 && plan.as_ref().is_some_and(|p| p.peel);
     let entry0 = if peel { Some(b.create_block()) } else { None };
     let pad = if peel { None } else { plan.as_ref().map(|_| b.create_block()) };
     // Later entries through pads too (`Em::begin_step`).
-    let pads: Vec<(usize, cranelift_codegen::ir::Block)> = (1..entries.min(steps)).map(|k| (k, b.create_block())).collect();
-    let mut switch = Switch::new();
+    let pads: Vec<(usize, back::Blk)> = (1..entries.min(steps)).map(|k| (k, b.create_block())).collect();
+    let mut arms: Vec<(u128, back::Blk)> = Vec::new();
     for (k, blk) in blocks.iter().enumerate().take(entries) {
         let to = match k {
             0 => entry0.or(pad).unwrap_or(*blk),
             _ => pads.iter().find(|(j, _)| *j == k).map(|(_, p)| *p).unwrap_or(*blk),
         };
-        switch.set_entry(k as u128, to);
+        arms.push((k as u128, to));
     }
     let none = b.create_block();
-    switch.emit(&mut b, from, none);
+    b.switch(from, &arms, none);
     if let Some(e0) = entry0 {
         b.seal_block(e0);
     }
     b.switch_to_block(none);
     b.seal_block(none);
-    let zero = b.ins().iconst(types::I32, 0);
-    b.ins().jump(out, &[zero.into()]);
+    let zero = b.iconst(types::I32, 0);
+    b.jump(out, &[zero]);
     let seen;
     {
-        let mut e = Em::new(&mut b, ptr, cc, machine, out, made_base);
+        let mut e = Em::new(&mut *b, machine, out, made_base);
         e.first = blocks.first().copied();
         e.clock = clock;
         e.steps = steps;
@@ -365,14 +381,12 @@ fn build(
     }
     b.switch_to_block(out);
     b.seal_block(out);
-    let n = b.block_params(out)[0];
     // The ticks owed on every way out, put in the field here (each way out
     // leaves them in the clock's variable).
     if let Some(cv) = clock {
-        cv.settle(&mut b, machine);
+        cv.settle(b, machine);
     }
-    b.ins().return_(&[n]);
-    b.finalize();
+    b.ret(n);
     seen
 }
 

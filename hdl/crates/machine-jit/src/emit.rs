@@ -50,10 +50,7 @@ impl std::hash::Hasher for QuickHash {
 
 type HashMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<QuickHash>>;
 
-use cranelift_codegen::ir::condcodes::IntCC;
-use cranelift_codegen::ir::{types, AbiParam, Block, InstBuilder, MemFlags, SigRef, Signature, Type, Value};
-use cranelift_codegen::isa::CallConv;
-use cranelift_frontend::{FunctionBuilder, Variable};
+use crate::back::{types, Back, Blk as Block, Cc as IntCC, Sig as SigRef, Val as Value, Var as Variable, T as Type};
 
 /// A clock the code keeps in coarse units: the machine's time is the u64
 /// field at `now` (in fine units), and the code counts ticks of `scale`
@@ -82,10 +79,10 @@ pub(crate) struct ClockVars {
 impl ClockVars {
     /// Declared and started where the run is entered: no ticks owed, and
     /// the ticks left worked out.
-    pub(crate) fn start(b: &mut FunctionBuilder, m: Value, c: Clock) -> ClockVars {
+    pub(crate) fn start(b: &mut dyn Back, m: Value, c: Clock) -> ClockVars {
         let acc = b.declare_var(types::I64);
         let bud = b.declare_var(types::I64);
-        let z = b.ins().iconst(types::I64, 0);
+        let z = b.iconst(types::I64, 0);
         b.def_var(acc, z);
         let v = ClockVars { c, acc, bud };
         v.budget(b, m);
@@ -93,39 +90,39 @@ impl ClockVars {
     }
 
     /// The ticks owed, put in the field.
-    pub(crate) fn settle(&self, b: &mut FunctionBuilder, m: Value) {
+    pub(crate) fn settle(&self, b: &mut dyn Back, m: Value) {
         let a = b.use_var(self.acc);
-        let t = if self.c.scale == 1 { a } else { b.ins().imul_imm(a, self.c.scale as i64) };
-        let now = b.ins().load(types::I64, MemFlags::trusted(), m, self.c.now as i32);
-        let now = b.ins().iadd(now, t);
-        b.ins().store(MemFlags::trusted(), now, m, self.c.now as i32);
-        let z = b.ins().iconst(types::I64, 0);
+        let t = if self.c.scale == 1 { a } else { b.imul_imm(a, self.c.scale as i64) };
+        let now = b.load(types::I64, m, self.c.now as i32);
+        let now = b.iadd(now, t);
+        b.store(now, m, self.c.now as i32);
+        let z = b.iconst(types::I64, 0);
         b.def_var(self.acc, z);
     }
 
     /// The ticks left before the deadline, from the field's time: none
     /// when it is reached, else the least that reach it.
-    fn budget(&self, b: &mut FunctionBuilder, m: Value) {
+    fn budget(&self, b: &mut dyn Back, m: Value) {
         let Some(dl) = self.c.deadline else {
-            let x = b.ins().iconst(types::I64, -1);
+            let x = b.iconst(types::I64, -1);
             b.def_var(self.bud, x);
             return;
         };
-        let now = b.ins().load(types::I64, MemFlags::trusted(), m, self.c.now as i32);
-        let d = b.ins().load(types::I64, MemFlags::trusted(), m, dl as i32);
-        let ahead = b.ins().icmp(IntCC::UnsignedGreaterThan, d, now);
-        let diff = b.ins().isub(d, now);
+        let now = b.load(types::I64, m, self.c.now as i32);
+        let d = b.load(types::I64, m, dl as i32);
+        let ahead = b.icmp(IntCC::UnsignedGreaterThan, d, now);
+        let diff = b.isub(d, now);
         // ceil(diff / scale) = (diff - 1) / scale + 1.
         let q = if self.c.scale == 1 {
             diff
         } else {
-            let less = b.ins().iadd_imm(diff, -1);
-            let k = b.ins().iconst(types::I64, self.c.scale as i64);
-            let q = b.ins().udiv(less, k);
-            b.ins().iadd_imm(q, 1)
+            let less = b.iadd_imm(diff, -1);
+            let k = b.iconst(types::I64, self.c.scale as i64);
+            let q = b.udiv(less, k);
+            b.iadd_imm(q, 1)
         };
-        let z = b.ins().iconst(types::I64, 0);
-        let q = b.ins().select(ahead, q, z);
+        let z = b.iconst(types::I64, 0);
+        let q = b.select(ahead, q, z);
         b.def_var(self.bud, q);
     }
 }
@@ -428,10 +425,8 @@ pub enum Op {
 }
 
 /// Builds one compiled run (see the module docs).
-pub struct Em<'a, 'f> {
-    pub(crate) b: &'a mut FunctionBuilder<'f>,
-    pub(crate) ptr: Type,
-    pub(crate) cc: CallConv,
+pub struct Em<'a> {
+    pub(crate) b: &'a mut dyn Back,
     pub(crate) m: Value,
     pub(crate) out: Block,
     /// The step being emitted.
@@ -524,9 +519,9 @@ pub struct Em<'a, 'f> {
     exits: Vec<(ExitKey, Block)>,
 }
 
-impl<'a, 'f> Em<'a, 'f> {
-    pub(crate) fn new(b: &'a mut FunctionBuilder<'f>, ptr: Type, cc: CallConv, m: Value, out: Block, made_base: Variable) -> Self {
-        Em { b, ptr, cc, m, out, k: 0, live: false, leaving: false, slots: Vec::new(), regs: HashMap::default(), sigs: HashMap::default(), regions: Vec::new(), epochs: None, volatile: Vec::new(), bumped: false, code_calls: 0, trial_limit: None, trial_over: false, wasted: 0, trial_failed: false, dirty: Vec::new(), consts: 0, ret_exits: Vec::new(), next_ret_exit: None, pieces: HashMap::default(), made_base, first: None, steps: 0, plan: None, seen: None, loop_params: Vec::new(), entry_pads: HashMap::default(), repeat_plans: Vec::new(), repeat_seen: Vec::new(), repeat_n: 0, repeat_in_first: false, repeat_stack: Vec::new(), sels: HashMap::default(), facts: HashMap::default(), bits: HashMap::default(), combos: HashMap::default(), clock: None, body: None, gate_leaves: false, dead: Vec::new(), exits: Vec::new() }
+impl<'a> Em<'a> {
+    pub(crate) fn new(b: &'a mut dyn Back, m: Value, out: Block, made_base: Variable) -> Self {
+        Em { b, m, out, k: 0, live: false, leaving: false, slots: Vec::new(), regs: HashMap::default(), sigs: HashMap::default(), regions: Vec::new(), epochs: None, volatile: Vec::new(), bumped: false, code_calls: 0, trial_limit: None, trial_over: false, wasted: 0, trial_failed: false, dirty: Vec::new(), consts: 0, ret_exits: Vec::new(), next_ret_exit: None, pieces: HashMap::default(), made_base, first: None, steps: 0, plan: None, seen: None, loop_params: Vec::new(), entry_pads: HashMap::default(), repeat_plans: Vec::new(), repeat_seen: Vec::new(), repeat_n: 0, repeat_in_first: false, repeat_stack: Vec::new(), sels: HashMap::default(), facts: HashMap::default(), bits: HashMap::default(), combos: HashMap::default(), clock: None, body: None, gate_leaves: false, dead: Vec::new(), exits: Vec::new() }
     }
 
     /// Code is being emitted (not after an exit or a return).
@@ -557,7 +552,7 @@ impl<'a, 'f> Em<'a, 'f> {
                     let args = self.carry_args(&plan.carried, &plan.shapes);
                     self.dirty.retain(|d| !plan.carried.contains(d));
                     self.flush();
-                    self.b.ins().jump(block, &args);
+                    self.b.jump(block, &args);
                 }
                 self.b.switch_to_block(pad);
                 self.b.seal_block(pad);
@@ -566,11 +561,11 @@ impl<'a, 'f> Em<'a, 'f> {
                 self.pieces.clear();
                 self.dirty.clear();
                 let args = self.carry_args(&plan.carried, &plan.shapes);
-                self.b.ins().jump(block, &args);
+                self.b.jump(block, &args);
                 self.trial_limit = limit;
                 self.b.switch_to_block(block);
                 self.k = k;
-                self.b.set_srcloc(cranelift_codegen::ir::SourceLoc::new((k as u32) << 3));
+                self.b.set_srcloc((k as u32) << 3);
                 self.regs.clear();
                 self.pieces.clear();
                 self.dirty.clear();
@@ -592,13 +587,13 @@ impl<'a, 'f> Em<'a, 'f> {
             if entry {
                 self.flush();
             }
-            self.b.ins().jump(block, &[]);
+            self.b.jump(block, &[]);
         }
         self.b.switch_to_block(block);
         self.k = k;
         self.live = true;
         // The step's code carries its number, for reading dumps and profiles.
-        self.b.set_srcloc(cranelift_codegen::ir::SourceLoc::new((k as u32) << 3));
+        self.b.set_srcloc((k as u32) << 3);
         // Entered from the switch too: nothing is known.
         if entry {
             self.regs.clear();
@@ -627,11 +622,11 @@ impl<'a, 'f> Em<'a, 'f> {
         if self.live {
             self.drop_dead();
             self.flush();
-            let c = self.b.ins().iconst(types::I32, n as i64);
+            let c = self.b.iconst(types::I32, n as i64);
             let bv = self.b.use_var(self.made_base);
-                let c = self.b.ins().iadd(c, bv);
+                let c = self.b.iadd(c, bv);
             self.clock_leave();
-        self.b.ins().jump(self.out, &[c.into()]);
+        self.b.jump(self.out, &[c]);
             self.live = false;
         }
     }
@@ -652,12 +647,12 @@ impl<'a, 'f> Em<'a, 'f> {
         let c = c & n.mask();
         if n.width() == 128 {
             self.consts += 3;
-            let lo = self.b.ins().iconst(types::I64, c as u64 as i64);
-            let hi = self.b.ins().iconst(types::I64, (c >> 64) as u64 as i64);
-            self.b.ins().iconcat(lo, hi)
+            let lo = self.b.iconst(types::I64, c as u64 as i64);
+            let hi = self.b.iconst(types::I64, (c >> 64) as u64 as i64);
+            self.b.iconcat(lo, hi)
         } else {
             self.consts += 1;
-            self.b.ins().iconst(n.ir(), c as u64 as i64)
+            self.b.iconst(n.ir(), c as u64 as i64)
         }
     }
 
@@ -676,7 +671,7 @@ impl<'a, 'f> Em<'a, 'f> {
         }
         let a = self.b.use_var(cv.acc);
         let x = self.val(t, N::U64);
-        let s = self.b.ins().iadd(a, x);
+        let s = self.b.iadd(a, x);
         self.b.def_var(cv.acc, s);
     }
 
@@ -695,7 +690,7 @@ impl<'a, 'f> Em<'a, 'f> {
             Some(cv) if self.live => {
                 let a = self.b.use_var(cv.acc);
                 let d = self.b.use_var(cv.bud);
-                V::D(self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, a, d))
+                V::D(self.b.icmp(IntCC::UnsignedGreaterThanOrEqual, a, d))
             }
             _ => V::K(1),
         }
@@ -749,10 +744,10 @@ impl<'a, 'f> Em<'a, 'f> {
         }
         let a = self.b.use_var(cv.acc);
         let d = self.b.use_var(cv.bud);
-        let more = self.b.ins().icmp(IntCC::UnsignedGreaterThan, d, a);
-        let left = self.b.ins().isub(d, a);
-        let z = self.b.ins().iconst(types::I64, 0);
-        let left = self.b.ins().select(more, left, z);
+        let more = self.b.icmp(IntCC::UnsignedGreaterThan, d, a);
+        let left = self.b.isub(d, a);
+        let z = self.b.iconst(types::I64, 0);
+        let left = self.b.select(more, left, z);
         self.b.def_var(cv.bud, left);
         self.clock_settle();
     }
@@ -768,7 +763,7 @@ impl<'a, 'f> Em<'a, 'f> {
         self.clock_touch(off, n.width() as usize / 8);
         self.flush_overlapping(off, n, None);
         let m = self.base();
-        V::D(self.b.ins().load(n.ir(), MemFlags::trusted(), m, off as i32))
+        V::D(self.b.load(n.ir(), m, off as i32))
     }
 
     /// The `n` at host address `p` (a u64 the code computed): memory
@@ -778,7 +773,7 @@ impl<'a, 'f> Em<'a, 'f> {
             return V::K(0);
         }
         let a = self.val(p, N::U64);
-        V::D(self.b.ins().load(n.ir(), MemFlags::trusted(), a, 0))
+        V::D(self.b.load(n.ir(), a, 0))
     }
 
     /// Store `v` (an `n`) at host address `p`.
@@ -788,7 +783,7 @@ impl<'a, 'f> Em<'a, 'f> {
         }
         let a = self.val(p, N::U64);
         let x = self.val(v, n);
-        self.b.ins().store(MemFlags::trusted(), x, a, 0);
+        self.b.store(x, a, 0);
     }
 
     /// Store `v` in the field at `off`.
@@ -826,11 +821,11 @@ impl<'a, 'f> Em<'a, 'f> {
             return;
         }
         // (`MACHINE_JIT_ATTR`: what an exit stores, constants apart.)
-        let attr_cold = crate::attr::on() && self.b.current_block().is_some_and(|b| self.b.func.layout.is_cold(b));
+        let attr_cold = crate::attr::on() && self.b.current_block().is_some_and(|b| self.b.is_cold(b));
         for (off, n) in std::mem::take(&mut self.dirty) {
             if attr_cold {
                 let konst = matches!(self.regs.get(&(off, n)), Some(Known::K(_))) && !self.pieces.contains_key(&(off, n));
-                crate::attr::enter_in(if konst { "cold stores of constants" } else { "cold stores of values" }, self.b.func.dfg.num_insts());
+                crate::attr::enter_in(if konst { "cold stores of constants" } else { "cold stores of values" }, self.b.num_insts());
             }
             // A field written in bits keeps them, stored (what it is known
             // to be is still so): a branch that stored it and one that owes
@@ -845,18 +840,18 @@ impl<'a, 'f> Em<'a, 'f> {
                 Some(Known::D(v)) => *v,
                 None => {
                     if attr_cold {
-                        crate::attr::exit(self.b.func.dfg.num_insts());
+                        crate::attr::exit(self.b.num_insts());
                     }
                     continue;
                 }
             };
-            { let m = self.base(); self.b.ins().store(MemFlags::trusted(), x, m, off as i32); }
+            { let m = self.base(); self.b.store(x, m, off as i32); }
             if let Some((ps, base)) = kept {
                 self.pieces.insert((off, n), ps);
                 self.regs.insert((off, n), base);
             }
             if attr_cold {
-                crate::attr::exit(self.b.func.dfg.num_insts());
+                crate::attr::exit(self.b.num_insts());
             }
         }
     }
@@ -873,14 +868,14 @@ impl<'a, 'f> Em<'a, 'f> {
                     Known::K(c) => self.konst(m, c),
                     Known::D(v) => v,
                 };
-                { let m = self.base(); self.b.ins().store(MemFlags::trusted(), x, m, o as i32); }
+                { let m = self.base(); self.b.store(x, m, o as i32); }
             }
         }
     }
 
     fn settle_why(&mut self, why: &str, off: usize, n: N) {
         if self.live && self.pieces.contains_key(&(off, n)) && std::env::var_os("MACHINE_JIT_SETTLE").is_some() {
-            eprintln!("settle {why} k={} off={off:#x} {:?} cold={}", self.k, n, self.b.current_block().map(|b| self.b.func.layout.is_cold(b)).unwrap_or(false));
+            eprintln!("settle {why} k={} off={off:#x} {:?} cold={}", self.k, n, self.b.current_block().map(|b| self.b.is_cold(b)).unwrap_or(false));
             if std::env::var("MACHINE_JIT_SETTLE").as_deref() == Ok("bt") {
                 eprintln!("{}", std::backtrace::Backtrace::force_capture());
             }
@@ -961,7 +956,7 @@ impl<'a, 'f> Em<'a, 'f> {
                 Some(Known::D(v)) => V::D(*v),
                 None => {
                     self.flush_overlapping(*off, *n, None);
-                    let m = self.base(); let v = self.b.ins().load(n.ir(), MemFlags::trusted(), m, *off as i32);
+                    let m = self.base(); let v = self.b.load(n.ir(), m, *off as i32);
                     self.regs.insert((*off, *n), Known::D(v));
                     V::D(v)
                 }
@@ -1008,7 +1003,7 @@ impl<'a, 'f> Em<'a, 'f> {
                 }
                 V::D(_) => {
                     let a = self.elem_addr(*base, *stride, *count, *off, *index, false);
-                    V::D(self.b.ins().load(n.ir(), MemFlags::trusted(), a, 0))
+                    V::D(self.b.load(n.ir(), a, 0))
                 }
             },
         }
@@ -1119,7 +1114,7 @@ impl<'a, 'f> Em<'a, 'f> {
                 V::D(_) => {
                     let a = self.elem_addr(*base, *stride, *count, *off, *index, true);
                     let x = self.val(v, *n);
-                    self.b.ins().store(MemFlags::trusted(), x, a, 0);
+                    self.b.store(x, a, 0);
                     self.bump(*bump);
                 }
             },
@@ -1155,7 +1150,7 @@ impl<'a, 'f> Em<'a, 'f> {
         if let Some(l) = self.trial_limit {
             if self.live && self.emitted() > l {
                 // Dead from here: the block ends, as at any exit.
-                self.b.ins().trap(cranelift_codegen::ir::TrapCode::user(4).unwrap());
+                self.b.trap(4);
                 self.live = false;
                 self.trial_over = true;
             }
@@ -1166,7 +1161,7 @@ impl<'a, 'f> Em<'a, 'f> {
     fn emitted(&self) -> usize {
         // (Constants are not work: an exit's stores of known values make
         // many, on paths that seldom run.)
-        self.b.func.dfg.num_insts() - self.wasted - self.consts
+        self.b.num_insts() - self.wasted - self.consts
     }
 
     /// The machine's field at `off` holds `v` (a check the code made says
@@ -1251,9 +1246,8 @@ impl<'a, 'f> Em<'a, 'f> {
         }
         let t = self.b.create_block();
         let f = self.b.create_block();
-        let one = self.b.ins().iconst(types::I8, 1);
-        let one_inst = self.b.func.dfg.value_def(one).unwrap_inst();
-        self.b.ins().brif(one, t, &[], f, &[]);
+        let one = self.b.iconst(types::I8, 1);
+        self.b.brif(one, t, &[], f, &[]);
         self.b.seal_block(t);
         self.b.seal_block(f);
         let before = self.state();
@@ -1269,12 +1263,12 @@ impl<'a, 'f> Em<'a, 'f> {
         self.trial_limit = Some(limit);
         self.trial_over = false;
         if crate::attr::on() {
-            crate::attr::trial_begin(self.b.func.dfg.num_insts());
+            crate::attr::trial_begin(self.b.num_insts());
         }
         let r = inline(self);
         let over = self.trial_over || self.emitted() > limit;
         if crate::attr::on() {
-            crate::attr::trial_end(over, self.b.func.dfg.num_insts());
+            crate::attr::trial_end(over, self.b.num_insts());
         }
         if std::env::var_os("MACHINE_JIT_TRIALS").is_some() {
             eprintln!("machine-jit: trial of {} instructions (budget {budget}){}", self.emitted() - n0, if over { ", over" } else { "" });
@@ -1286,14 +1280,14 @@ impl<'a, 'f> Em<'a, 'f> {
             // Kept: on to a block of its own; the other branch never runs.
             let cont = if self.live {
                 let c = self.b.create_block();
-                self.b.ins().jump(c, &[]);
+                self.b.jump(c, &[]);
                 self.b.seal_block(c);
                 Some(c)
             } else {
                 None
             };
             self.b.switch_to_block(f);
-            self.b.ins().trap(cranelift_codegen::ir::TrapCode::user(4).unwrap());
+            self.b.trap(4);
             match cont {
                 Some(c) => {
                     self.b.switch_to_block(c);
@@ -1305,10 +1299,10 @@ impl<'a, 'f> Em<'a, 'f> {
         }
         // Too big: the branch goes to the fallback, and the trial is dead.
         if self.live {
-            self.b.ins().trap(cranelift_codegen::ir::TrapCode::user(4).unwrap());
+            self.b.trap(4);
         }
         self.wasted += self.emitted() - n0;
-        self.b.func.dfg.replace(one_inst).iconst(types::I8, 0);
+        self.b.reconst(one, types::I8, 0);
         self.regions.truncate(regions);
         self.ret_exits.truncate(regions);
         self.restore(&before);
@@ -1325,7 +1319,7 @@ impl<'a, 'f> Em<'a, 'f> {
             return;
         }
         self.flush();
-        self.b.ins().trap(cranelift_codegen::ir::TrapCode::user(2).unwrap());
+        self.b.trap(2);
         self.live = false;
     }
 
@@ -1342,19 +1336,19 @@ impl<'a, 'f> Em<'a, 'f> {
             self.regs.retain(|(o, _), _| !(*o >= base && *o < base + len));
         }
         let i = self.val(index, N::U64);
-        let ok = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, i, count as i64);
+        let ok = self.b.icmp_imm(IntCC::UnsignedLessThan, i, count as i64);
         let in_b = self.b.create_block();
         let out_b = self.b.create_block();
-        self.b.ins().brif(ok, in_b, &[], out_b, &[]);
+        self.b.brif(ok, in_b, &[], out_b, &[]);
         self.b.seal_block(in_b);
         self.b.seal_block(out_b);
         self.b.switch_to_block(out_b);
-        self.b.ins().trap(cranelift_codegen::ir::TrapCode::user(3).unwrap());
+        self.b.trap(3);
         self.b.switch_to_block(in_b);
-        let scaled = self.b.ins().imul_imm(i, stride as i64);
+        let scaled = self.b.imul_imm(i, stride as i64);
         let m = self.base();
-        let a = self.b.ins().iadd(m, scaled);
-        self.b.ins().iadd_imm(a, (base + off) as i64)
+        let a = self.b.iadd(m, scaled);
+        self.b.iadd_imm(a, (base + off) as i64)
     }
 
     /// How many calls that may write memory have been emitted (code that
@@ -1382,14 +1376,14 @@ impl<'a, 'f> Em<'a, 'f> {
                     self.b.set_cold_block(b);
                 }
                 self.flush();
-                let made = self.b.ins().icmp_imm(IntCC::Equal, rv, 1);
-                let made = self.b.ins().uextend(types::I32, made);
-                let c = self.b.ins().iconst(types::I32, self.k as i64);
-                let c = self.b.ins().iadd(c, made);
+                let made = self.b.icmp_imm(IntCC::Equal, rv, 1);
+                let made = self.b.uextend(types::I32, made);
+                let c = self.b.iconst(types::I32, self.k as i64);
+                let c = self.b.iadd(c, made);
                 let bv = self.b.use_var(self.made_base);
-                let c = self.b.ins().iadd(c, bv);
+                let c = self.b.iadd(c, bv);
                 self.clock_leave();
-        self.b.ins().jump(self.out, &[c.into()]);
+        self.b.jump(self.out, &[c]);
                 self.live = false;
             }
         }
@@ -1623,7 +1617,7 @@ impl<'a, 'f> Em<'a, 'f> {
                 // join decides (`enter`).
                 let tb = self.b.create_block();
                 let fb = self.b.create_block();
-                self.b.ins().brif(cv, tb, &[], fb, &[]);
+                self.b.brif(cv, tb, &[], fb, &[]);
                 self.b.seal_block(tb);
                 self.b.seal_block(fb);
                 let before = self.state();
@@ -1677,7 +1671,7 @@ impl<'a, 'f> Em<'a, 'f> {
         let _ = before;
         let st = self.state();
         let pad = self.b.create_block();
-        self.b.ins().jump(pad, &[]);
+        self.b.jump(pad, &[]);
         self.b.seal_block(pad);
         self.live = false;
         Some((st, pad))
@@ -1739,7 +1733,7 @@ impl<'a, 'f> Em<'a, 'f> {
                         self.b.def_var(sv.var, x);
                     }
                 }
-                self.b.ins().jump(join, &[]);
+                self.b.jump(join, &[]);
             }
             self.b.seal_block(join);
             self.b.switch_to_block(join);
@@ -1845,7 +1839,7 @@ impl<'a, 'f> Em<'a, 'f> {
             let args = self.carry_args(&carried, &shapes);
             self.dirty.retain(|d| !common.contains(d) && !carried.contains(d));
             self.flush();
-            self.b.ins().jump(join, &args);
+            self.b.jump(join, &args);
         }
         self.b.seal_block(join);
         self.slots.truncate(before.slots.len());
@@ -1906,7 +1900,7 @@ impl<'a, 'f> Em<'a, 'f> {
     /// that takes them (and each field's bits in `shapes`) as parameters:
     /// the bits as written where the path wrote the same, else taken out
     /// of the field; a field it does not know, loaded.
-    fn carry_args(&mut self, carried: &[(usize, N)], shapes: &[Vec<(u32, u32)>]) -> Vec<cranelift_codegen::ir::BlockArg> {
+    fn carry_args(&mut self, carried: &[(usize, N)], shapes: &[Vec<(u32, u32)>]) -> Vec<Value> {
         let mut args = Vec::with_capacity(carried.len());
         for (&(off, n), sh) in carried.iter().zip(shapes) {
             let mine: Option<Vec<Piece>> = self.pieces.get(&(off, n)).cloned().and_then(|mut ps| {
@@ -1930,15 +1924,15 @@ impl<'a, 'f> Em<'a, 'f> {
                     // The machine holds it (no other shape of it owed).
                     self.flush_overlapping(off, n, Some((off, n)));
                     let m = self.base();
-                    self.b.ins().load(n.ir(), MemFlags::trusted(), m, off as i32)
+                    self.b.load(n.ir(), m, off as i32)
                 }
             };
-            args.push(cranelift_codegen::ir::BlockArg::Value(x));
+            args.push(x);
             if bits.len() == sh.len() {
                 for (b, nb) in bits.into_iter().zip(sh) {
                     let _ = nb;
                     let v = self.val(b, n);
-                    args.push(cranelift_codegen::ir::BlockArg::Value(v));
+                    args.push(v);
                 }
             } else {
                 // The field whole: its bits taken out of it.
@@ -1947,7 +1941,7 @@ impl<'a, 'f> Em<'a, 'f> {
                     let t = self.op(Op::Shr, V::D(x), V::K(shift as u128), n);
                     let t = self.op(Op::And, t, V::K(m), n);
                     let v = self.val(t, n);
-                    args.push(cranelift_codegen::ir::BlockArg::Value(v));
+                    args.push(v);
                 }
             }
         }
@@ -2018,7 +2012,7 @@ impl<'a, 'f> Em<'a, 'f> {
             V::D(cv) => {
                 let eb = self.b.create_block();
                 let cb = self.b.create_block();
-                self.b.ins().brif(cv, eb, &[], cb, &[]);
+                self.b.brif(cv, eb, &[], cb, &[]);
                 self.b.seal_block(eb);
                 self.b.seal_block(cb);
                 let before = self.state();
@@ -2061,7 +2055,7 @@ impl<'a, 'f> Em<'a, 'f> {
             .collect();
         self.b.switch_to_block(head);
         self.k = 0;
-        self.b.set_srcloc(cranelift_codegen::ir::SourceLoc::new(0));
+        self.b.set_srcloc(0);
         self.live = true;
         self.regs.clear();
         self.pieces.clear();
@@ -2106,7 +2100,7 @@ impl<'a, 'f> Em<'a, 'f> {
         self.pieces.clear();
         self.dirty.clear();
         let args = self.carry_args(&plan.carried, &plan.shapes);
-        self.b.ins().jump(first, &args);
+        self.b.jump(first, &args);
         self.live = false;
         self.plan = Some(plan);
     }
@@ -2171,8 +2165,8 @@ impl<'a, 'f> Em<'a, 'f> {
             pieces: self.pieces.clone(),
             clock,
             block,
-            insts: self.b.func.dfg.num_insts(),
-            blocks: self.b.func.dfg.num_blocks(),
+            insts: self.b.num_insts(),
+            blocks: self.b.num_blocks(),
             stores: stores.to_vec(),
             bail: None,
         });
@@ -2233,42 +2227,7 @@ impl<'a, 'f> Em<'a, 'f> {
     fn body_clean(&self) -> bool {
         let Some(body) = &self.body else { return false };
         let Some(cur) = self.b.current_block() else { return false };
-        let func = &*self.b.func;
-        let mine = |b: Block| b == body.block || b.as_u32() as usize >= body.blocks;
-        // Who jumps where, among the blocks of the step's own part.
-        let mut preds: HashMap<Block, Vec<Block>> = HashMap::default();
-        for b in func.layout.blocks().filter(|b| mine(*b)) {
-            let Some(last) = func.layout.last_inst(b) else { continue };
-            for d in func.dfg.insts[last].branch_destination(&func.dfg.jump_tables, &func.dfg.exception_tables) {
-                preds.entry(d.block(&func.dfg.value_lists)).or_default().push(b);
-            }
-        }
-        let mut seen = vec![cur];
-        let mut work = vec![cur];
-        while let Some(b) = work.pop() {
-            if !mine(b) {
-                return false;
-            }
-            for inst in func.layout.block_insts(b) {
-                if b == body.block && (inst.as_u32() as usize) < body.insts {
-                    continue;
-                }
-                let op = func.dfg.insts[inst].opcode();
-                if op.can_store() || op.is_call() {
-                    return false;
-                }
-            }
-            if b == body.block {
-                continue;
-            }
-            for p in preds.get(&b).into_iter().flatten() {
-                if !seen.contains(p) {
-                    seen.push(*p);
-                    work.push(*p);
-                }
-            }
-        }
-        true
+        self.b.clean_since(cur, body.block, body.insts, body.blocks)
     }
 
     /// Whether the run may be left here as it stood where the step (or its
@@ -2290,12 +2249,12 @@ impl<'a, 'f> Em<'a, 'f> {
             return raise(self);
         }
         if let Some(bail) = self.body.as_ref().and_then(|b| b.bail) {
-            self.b.ins().jump(bail, &[]);
+            self.b.jump(bail, &[]);
             self.live = false;
             return;
         }
         let bail = self.b.create_block();
-        self.b.ins().jump(bail, &[]);
+        self.b.jump(bail, &[]);
         let body = self.body.as_mut().expect("clean: there is one");
         body.bail = Some(bail);
         // The leaving block, as the code stood where the step's own part
@@ -2322,34 +2281,34 @@ impl<'a, 'f> Em<'a, 'f> {
     /// part (`MACHINE_JIT_BIN` writes the map: a profile's samples by step
     /// and part).
     pub fn part(&mut self, p: u32) {
-        self.b.set_srcloc(cranelift_codegen::ir::SourceLoc::new((self.k as u32) << 3 | (p & 7)));
+        self.b.set_srcloc((self.k as u32) << 3 | (p & 7));
     }
 
     /// `MACHINE_JIT_ATTR`: what is emitted from here is `name`'s (a lowered
     /// fn or unit, a step's phase), until `scope_exit`.
     pub fn scope_enter(&mut self, name: &'static str) {
         if crate::attr::on() {
-            crate::attr::enter(name, self.b.func.dfg.num_insts());
+            crate::attr::enter(name, self.b.num_insts());
         }
     }
 
     pub fn scope_exit(&mut self) {
         if crate::attr::on() {
-            crate::attr::exit(self.b.func.dfg.num_insts());
+            crate::attr::exit(self.b.num_insts());
         }
     }
 
     /// Every scope left open is closed (a step ended).
     pub fn scope_reset(&mut self) {
         if crate::attr::on() {
-            crate::attr::reset(self.b.func.dfg.num_insts());
+            crate::attr::reset(self.b.num_insts());
         }
     }
 
     /// How many IR instructions the function has so far (for
     /// `MACHINE_JIT_STEPS`: what each step of a run adds).
     pub fn ir_len(&self) -> usize {
-        self.b.func.dfg.num_insts()
+        self.b.num_insts()
     }
 
     pub fn repeat_head(&mut self) -> Option<Block> {
@@ -2405,12 +2364,12 @@ impl<'a, 'f> Em<'a, 'f> {
                 self.dirty.retain(|d| !p.vals.carried.contains(d) && !p.konst.iter().any(|(k, _)| k == d));
                 self.flush();
                 self.slot_vars();
-                self.b.ins().jump(h, &args);
+                self.b.jump(h, &args);
             }
         }
         if plan.is_none() {
             self.slot_vars();
-            self.b.ins().jump(h, &[]);
+            self.b.jump(h, &[]);
         }
         self.b.switch_to_block(h);
         self.regs.clear();
@@ -2490,7 +2449,7 @@ impl<'a, 'f> Em<'a, 'f> {
             if let Some(cv) = cv {
                 let lb = self.b.create_block();
                 let cont = self.b.create_block();
-                self.b.ins().brif(cv, lb, &[], cont, &[]);
+                self.b.brif(cv, lb, &[], cont, &[]);
                 self.b.seal_block(lb);
                 self.b.seal_block(cont);
                 let before = self.state();
@@ -2514,9 +2473,9 @@ impl<'a, 'f> Em<'a, 'f> {
                     }
                 }
                 let bv = self.b.use_var(self.made_base);
-                let nb = self.b.ins().iadd_imm(bv, 1);
+                let nb = self.b.iadd_imm(bv, 1);
                 self.b.def_var(self.made_base, nb);
-                self.b.ins().jump(head, &args);
+                self.b.jump(head, &args);
                 self.restore(&before);
                 self.b.switch_to_block(cont);
                 self.live = true;
@@ -2543,7 +2502,7 @@ impl<'a, 'f> Em<'a, 'f> {
         }
         let x = self.val(n, N::U32);
         let bv = self.b.use_var(self.made_base);
-        let nb = self.b.ins().iadd(bv, x);
+        let nb = self.b.iadd(bv, x);
         self.b.def_var(self.made_base, nb);
     }
 
@@ -2553,7 +2512,7 @@ impl<'a, 'f> Em<'a, 'f> {
             return V::K(0);
         }
         let bv = self.b.use_var(self.made_base);
-        V::D(self.b.ins().iadd_imm(bv, self.k as i64 + 1))
+        V::D(self.b.iadd_imm(bv, self.k as i64 + 1))
     }
 
     /// When `c` holds, `then`, and the run again from its first step (the
@@ -2571,7 +2530,7 @@ impl<'a, 'f> Em<'a, 'f> {
         };
         let lb = self.b.create_block();
         let cont = self.b.create_block();
-        self.b.ins().brif(cv, lb, &[], cont, &[]);
+        self.b.brif(cv, lb, &[], cont, &[]);
         self.b.seal_block(lb);
         self.b.seal_block(cont);
         let before = self.state();
@@ -2604,9 +2563,9 @@ impl<'a, 'f> Em<'a, 'f> {
         self.flush();
         self.trial_limit = limit;
         let bv = self.b.use_var(self.made_base);
-        let nb = self.b.ins().iadd_imm(bv, self.steps as i64);
+        let nb = self.b.iadd_imm(bv, self.steps as i64);
         self.b.def_var(self.made_base, nb);
-        self.b.ins().jump(first, &args);
+        self.b.jump(first, &args);
         self.restore(&before);
         self.b.switch_to_block(cont);
         self.live = true;
@@ -2629,12 +2588,12 @@ impl<'a, 'f> Em<'a, 'f> {
             owed.sort_by_key(|o| (o.0 .0, o.0 .1.width()));
             let key: ExitKey = (made, self.k, owed);
             if let Some((_, blk)) = self.exits.iter().find(|x| x.0 == key) {
-                self.b.ins().jump(*blk, &[]);
+                self.b.jump(*blk, &[]);
                 self.live = false;
                 return;
             }
             let blk = self.b.create_block();
-            self.b.ins().jump(blk, &[]);
+            self.b.jump(blk, &[]);
             self.b.switch_to_block(blk);
             self.exits.push((key, blk));
         }
@@ -2643,11 +2602,11 @@ impl<'a, 'f> Em<'a, 'f> {
             self.b.set_cold_block(b);
         }
         self.flush();
-        let c = self.b.ins().iconst(types::I32, self.k as i64 + made as i64);
+        let c = self.b.iconst(types::I32, self.k as i64 + made as i64);
         let bv = self.b.use_var(self.made_base);
-                let c = self.b.ins().iadd(c, bv);
+                let c = self.b.iadd(c, bv);
         self.clock_leave();
-        self.b.ins().jump(self.out, &[c.into()]);
+        self.b.jump(self.out, &[c]);
         self.live = false;
     }
 
@@ -2664,7 +2623,7 @@ impl<'a, 'f> Em<'a, 'f> {
             V::D(rv) => {
                 let eb = self.b.create_block();
                 let cb = self.b.create_block();
-                self.b.ins().brif(rv, eb, &[], cb, &[]);
+                self.b.brif(rv, eb, &[], cb, &[]);
                 self.b.seal_block(eb);
                 self.b.seal_block(cb);
                 self.b.switch_to_block(eb);
@@ -2674,14 +2633,14 @@ impl<'a, 'f> Em<'a, 'f> {
                 let before = self.state();
                 self.flush();
                 self.restore(&before);
-                let made = self.b.ins().icmp_imm(IntCC::Equal, rv, 1);
-                let made = self.b.ins().uextend(types::I32, made);
-                let c = self.b.ins().iconst(types::I32, self.k as i64);
-                let c = self.b.ins().iadd(c, made);
+                let made = self.b.icmp_imm(IntCC::Equal, rv, 1);
+                let made = self.b.uextend(types::I32, made);
+                let c = self.b.iconst(types::I32, self.k as i64);
+                let c = self.b.iadd(c, made);
                 let bv = self.b.use_var(self.made_base);
-                let c = self.b.ins().iadd(c, bv);
+                let c = self.b.iadd(c, bv);
                 self.clock_leave();
-        self.b.ins().jump(self.out, &[c.into()]);
+        self.b.jump(self.out, &[c]);
                 self.b.switch_to_block(cb);
             }
         }
@@ -2759,13 +2718,9 @@ impl<'a, 'f> Em<'a, 'f> {
         let sig = match self.sigs.get(&(args.len(), true)) {
             Some(s) => *s,
             None => {
-                let mut s = Signature::new(self.cc);
-                s.params.push(AbiParam::new(self.ptr));
-                for _ in args {
-                    s.params.push(AbiParam::new(types::I64));
-                }
-                s.returns.push(AbiParam::new(types::I64));
-                let r = self.b.import_signature(s);
+                let mut ps = vec![self.b.ptr()];
+                ps.extend(args.iter().map(|_| types::I64));
+                let r = self.b.sig(&ps, types::I64);
                 self.sigs.insert((args.len(), true), r);
                 r
             }
@@ -2775,8 +2730,8 @@ impl<'a, 'f> Em<'a, 'f> {
             let x = self.val(*v, *n);
             let x = match n.width() {
                 64 => x,
-                128 => self.b.ins().ireduce(types::I64, x),
-                _ => self.b.ins().uextend(types::I64, x),
+                128 => self.b.ireduce(types::I64, x),
+                _ => self.b.uextend(types::I64, x),
             };
             a.push(x);
         }
@@ -2810,9 +2765,9 @@ impl<'a, 'f> Em<'a, 'f> {
         if !pure {
             self.code_calls += 1;
         }
-        let fp = self.b.ins().iconst(self.ptr, f as i64);
-        let call = self.b.ins().call_indirect(sig, fp, &a);
-        let r = self.b.inst_results(call)[0];
+        let pt = self.b.ptr();
+        let fp = self.b.iconst(pt, f as i64);
+        let r = self.b.call_indirect(sig, fp, &a);
         match fx {
             Some(Fx::Touch(touched)) => {
                 self.regs.retain(|k, _| !meets(touched, *k));
@@ -2834,8 +2789,8 @@ impl<'a, 'f> Em<'a, 'f> {
         }
         let r = match ret.width() {
             64 => r,
-            128 => self.b.ins().uextend(types::I128, r),
-            _ => self.b.ins().ireduce(ret.ir(), r),
+            128 => self.b.uextend(types::I128, r),
+            _ => self.b.ireduce(ret.ir(), r),
         };
         V::D(r)
     }
@@ -2945,38 +2900,38 @@ impl<'a, 'f> Em<'a, 'f> {
         let v = match op {
             Op::Add => match b {
                 V::K(c) => self.add_k(x, c, n),
-                V::D(y) => self.b.ins().iadd(x, y),
+                V::D(y) => self.b.iadd(x, y),
             },
             Op::Sub => {
                 let y = self.val(b, n);
-                self.b.ins().isub(x, y)
+                self.b.isub(x, y)
             }
             Op::Mul => {
                 let y = self.val(b, n);
-                self.b.ins().imul(x, y)
+                self.b.imul(x, y)
             }
             // The host has no 128-bit division: Rust's, through a call.
             Op::Div | Op::Rem if n.width() == 128 => return self.wide_div(op, x, b, n),
             Op::Div | Op::Rem => {
                 let y = self.val(b, n);
                 match (op, n.signed()) {
-                    (Op::Div, false) => self.b.ins().udiv(x, y),
-                    (Op::Div, true) => self.b.ins().sdiv(x, y),
-                    (_, false) => self.b.ins().urem(x, y),
-                    (_, true) => self.b.ins().srem(x, y),
+                    (Op::Div, false) => self.b.udiv(x, y),
+                    (Op::Div, true) => self.b.sdiv(x, y),
+                    (_, false) => self.b.urem(x, y),
+                    (_, true) => self.b.srem(x, y),
                 }
             }
             Op::And => {
                 let y = self.val(b, n);
-                self.b.ins().band(x, y)
+                self.b.band(x, y)
             }
             Op::Or => {
                 let y = self.val(b, n);
-                self.b.ins().bor(x, y)
+                self.b.bor(x, y)
             }
             Op::Xor => {
                 let y = self.val(b, n);
-                self.b.ins().bxor(x, y)
+                self.b.bxor(x, y)
             }
             Op::Shl | Op::Shr => {
                 // The amount: as Rust's `as u32`, then past the width 0
@@ -2985,15 +2940,15 @@ impl<'a, 'f> Em<'a, 'f> {
                     V::K(c) => {
                         if c >= w {
                             if op == Op::Shr && n.signed() {
-                                let t = self.b.ins().sshr_imm(x, (w - 1) as i64);
+                                let t = self.b.sshr_imm(x, (w - 1) as i64);
                                 return V::D(t);
                             }
                             return V::K(0);
                         }
                         match op {
-                            Op::Shl => self.b.ins().ishl_imm(x, c as i64),
-                            _ if n.signed() => self.b.ins().sshr_imm(x, c as i64),
-                            _ => self.b.ins().ushr_imm(x, c as i64),
+                            Op::Shl => self.b.ishl_imm(x, c as i64),
+                            _ if n.signed() => self.b.sshr_imm(x, c as i64),
+                            _ => self.b.ushr_imm(x, c as i64),
                         }
                     }
                     V::D(_) => return V::D(self.shift_dyn(op, x, b, n)),
@@ -3013,7 +2968,7 @@ impl<'a, 'f> Em<'a, 'f> {
                     (Op::Gt, true) => IntCC::SignedGreaterThan,
                     _ => IntCC::SignedGreaterThanOrEqual,
                 };
-                self.b.ins().icmp(cc, x, y)
+                self.b.icmp(cc, x, y)
             }
         };
         V::D(v)
@@ -3022,13 +2977,13 @@ impl<'a, 'f> Em<'a, 'f> {
     /// A 128-bit division or remainder by [`wide_div`], a half a call.
     fn wide_div(&mut self, op: Op, x: Value, b: V, n: N) -> V {
         let y = self.val(b, n);
-        let (alo, ahi) = (self.b.ins().ireduce(types::I64, x), {
-            let h = self.b.ins().ushr_imm(x, 64);
-            self.b.ins().ireduce(types::I64, h)
+        let (alo, ahi) = (self.b.ireduce(types::I64, x), {
+            let h = self.b.ushr_imm(x, 64);
+            self.b.ireduce(types::I64, h)
         });
-        let (blo, bhi) = (self.b.ins().ireduce(types::I64, y), {
-            let h = self.b.ins().ushr_imm(y, 64);
-            self.b.ins().ireduce(types::I64, h)
+        let (blo, bhi) = (self.b.ireduce(types::I64, y), {
+            let h = self.b.ushr_imm(y, 64);
+            self.b.ireduce(types::I64, h)
         });
         let code = (op == Op::Rem) as u128 | ((n.signed() as u128) << 1);
         let args = |hi: bool| -> [(V, N); 5] {
@@ -3037,15 +2992,15 @@ impl<'a, 'f> Em<'a, 'f> {
         let lo = self.call(wide_div as *const () as usize, &args(false), N::U64, true);
         let hi = self.call(wide_div as *const () as usize, &args(true), N::U64, true);
         let (V::D(lo), V::D(hi)) = (lo, hi) else { return V::K(0) };
-        V::D(self.b.ins().iconcat(lo, hi))
+        V::D(self.b.iconcat(lo, hi))
     }
 
     fn add_k(&mut self, x: Value, c: u128, n: N) -> Value {
         if n.width() == 128 {
             let y = self.konst(n, c);
-            self.b.ins().iadd(x, y)
+            self.b.iadd(x, y)
         } else {
-            self.b.ins().iadd_imm(x, (c & n.mask()) as u64 as i64)
+            self.b.iadd_imm(x, (c & n.mask()) as u64 as i64)
         }
     }
 
@@ -3053,29 +3008,29 @@ impl<'a, 'f> Em<'a, 'f> {
     /// past the width giving 0 (or the sign, shifting a signed value right).
     fn shift_dyn(&mut self, op: Op, x: Value, b: V, n: N) -> Value {
         let V::D(amt) = b else { unreachable!() };
-        let at = self.b.func.dfg.value_type(amt);
+        let at = self.b.ty(amt);
         // The amount is a u32 of its bits: wider amounts past 2^32 wrap
         // as Rust's `as u32` does.
         let amt32 = if at.bits() > 32 {
-            self.b.ins().ireduce(types::I32, amt)
+            self.b.ireduce(types::I32, amt)
         } else if at.bits() < 32 {
-            self.b.ins().uextend(types::I32, amt)
+            self.b.uextend(types::I32, amt)
         } else {
             amt
         };
-        let w = self.b.ins().iconst(types::I32, n.width() as i64);
-        let big = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, amt32, w);
+        let w = self.b.iconst(types::I32, n.width() as i64);
+        let big = self.b.icmp(IntCC::UnsignedGreaterThanOrEqual, amt32, w);
         let s = match op {
-            Op::Shl => self.b.ins().ishl(x, amt32),
-            _ if n.signed() => self.b.ins().sshr(x, amt32),
-            _ => self.b.ins().ushr(x, amt32),
+            Op::Shl => self.b.ishl(x, amt32),
+            _ if n.signed() => self.b.sshr(x, amt32),
+            _ => self.b.ushr(x, amt32),
         };
         let past = if op == Op::Shr && n.signed() {
-            self.b.ins().sshr_imm(x, (n.width() - 1) as i64)
+            self.b.sshr_imm(x, (n.width() - 1) as i64)
         } else {
             self.konst(n, 0)
         };
-        self.b.ins().select(big, past, s)
+        self.b.select(big, past, s)
     }
 
     /// `!a` (bits), or `!a` of a bool.
@@ -3087,13 +3042,13 @@ impl<'a, 'f> Em<'a, 'f> {
             (V::K(x), N::Bool) => V::K((x == 0) as u128),
             (V::K(x), _) => V::K(!x & n.mask()),
             (V::D(x), N::Bool) => {
-                let r = self.b.ins().icmp_imm(IntCC::Equal, x, 0);
+                let r = self.b.icmp_imm(IntCC::Equal, x, 0);
                 if let Some((key, v, k, eq)) = self.facts.get(&x).copied() {
                     self.facts.insert(r, (key, v, k, !eq));
                 }
                 V::D(r)
             }
-            (V::D(x), _) => V::D(self.b.ins().bnot(x)),
+            (V::D(x), _) => V::D(self.b.bnot(x)),
         }
     }
 
@@ -3104,7 +3059,7 @@ impl<'a, 'f> Em<'a, 'f> {
         }
         match a {
             V::K(x) => V::K(x.wrapping_neg() & n.mask()),
-            V::D(x) => V::D(self.b.ins().ineg(x)),
+            V::D(x) => V::D(self.b.ineg(x)),
         }
     }
 
@@ -3124,11 +3079,11 @@ impl<'a, 'f> Em<'a, 'f> {
                 V::D(if fw == tw {
                     x
                 } else if fw > tw {
-                    self.b.ins().ireduce(to.ir(), x)
+                    self.b.ireduce(to.ir(), x)
                 } else if from.signed() {
-                    self.b.ins().sextend(to.ir(), x)
+                    self.b.sextend(to.ir(), x)
                 } else {
-                    self.b.ins().uextend(to.ir(), x)
+                    self.b.uextend(to.ir(), x)
                 })
             }
         }
@@ -3154,12 +3109,12 @@ impl<'a, 'f> Em<'a, 'f> {
                         return V::K(x);
                     }
                     let (xv, yv) = (self.konst(n, x), self.konst(n, y));
-                    let v = self.b.ins().select(cv, xv, yv);
+                    let v = self.b.select(cv, xv, yv);
                     self.sels.insert(v, (cv, x, y));
                     return V::D(v);
                 }
                 let (x, y) = (self.val(a, n), self.val(b, n));
-                V::D(self.b.ins().select(cv, x, y))
+                V::D(self.b.select(cv, x, y))
             }
         }
     }
@@ -3213,15 +3168,15 @@ impl<'a, 'f> Em<'a, 'f> {
             }
             V::D(x) => {
                 let r = match which {
-                    Count::Ones => self.b.ins().popcnt(x),
-                    Count::Leading => self.b.ins().clz(x),
-                    Count::Trailing => self.b.ins().ctz(x),
+                    Count::Ones => self.b.popcnt(x),
+                    Count::Leading => self.b.clz(x),
+                    Count::Trailing => self.b.ctz(x),
                 };
                 let to = N::U32;
                 V::D(match n.width() {
                     32 => r,
-                    w if w > 32 => self.b.ins().ireduce(to.ir(), r),
-                    _ => self.b.ins().uextend(to.ir(), r),
+                    w if w > 32 => self.b.ireduce(to.ir(), r),
+                    _ => self.b.uextend(to.ir(), r),
                 })
             }
         }

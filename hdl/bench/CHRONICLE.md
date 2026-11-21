@@ -201,6 +201,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-20 | measurement | what a step not compiled costs, and the threshold swept again | One Must Fall with nothing compiled: 513 host instructions a guest instruction (178 of them the replay loop's own); 2.2 to 3.4% of the windows' steps are not compiled: an eighth of each game's host instructions. `MACHINE_JIT_HOT` 16384, 4096, 1024, 256, from power-on: One Must Fall 122.5, 119.7, 137.0, 169.8; Jetpack 121.6, 128.1, 140.1, 165.5; Lemmings 112.6, 117.0, 127.7, 157.7: a compile costs some 30 M host instructions | — | — |
 | 2026-11-20 | measurement | ours and DOSBox over five-minute windows (`compare_games.py --window`); the techniques side by side (`research/versus-dosbox/README.md`) | not drawing, host instructions a guest instruction (Lemmings, Jetpack, One Must Fall): `jit` 163, 188, 134; `coarse` 92, 129, 84; `loose` 88, 119, 77; DOSBox dynamic 63, 58, 36; normal 116, 112, 105. Drawing every frame, G an emulated second: `loose` 0.43, 0.53, 0.49; DOSBox dynamic 0.39, 0.35, 0.33 | — | — |
 | 2026-11-20 | concession | the replay loop takes the profile's concessions: under `events: block` the boundary is asked at a run's first step only, under `sync: block` the devices are synced when the loop leaves the run | the corpus from power-on (Jetpack, Lemmings, One Must Fall): `coarse` 129.4, 113.1, 170.2 to 129.3, 112.1, 166.4; `loose` 118.6, 108.8, 151.8 to 118.4, 107.8, 149.0; `jit` the same. The windows: `loose` 81.0, 126.3, 90.4 (One Must Fall, Jetpack, Lemmings) to 73.7, 127.8, 89.9; `coarse` 88.8, 139.7, 94.2 to 87.2, 141.8, 93.8 | kept | 5fef758 |
+| 2026-11-20 | measurement | a first tier of calls, its ceiling: every step of a compiled run a call of its instruction's fused step fn (a switch in the emitter for the measurement, taken out) | `loose`, the windows, host instructions a guest instruction: One Must Fall 427.6 (73.7 as it is), Jetpack 440.7 (127.9), Lemmings 394.6 (89.9): what a replayed step costs; compiled at 256 entries and not 16384, 3,246 compiles more cost 6.2 G host instructions: 1.9 M a compile of calls | not kept | — |
 
 ## Entries
 
@@ -2482,6 +2483,38 @@ bus cycles, the devices caught up to it) and the hops between runs.
 - Outcome: kept, for 1 to 2%. What it says of a first tier: making a
   replayed step cheaper by what the loop does around it gives little;
   the eighth of each game is the interpreter under it.
+
+### 2026-11-20: a first tier of calls, its ceiling
+
+- Idea: DOSBox translates a block when it first runs. A cheap tier
+  here could be a run's instructions' own compiled fns called in a
+  row (no IR to speak of), made after tens of entries, the optimising
+  compile kept for what stays hot. The fns exist: a step that does not
+  lower is a call of its fused step fn (`jit_step_<name>`).
+- Measured (a switch in the emitter, `MACHINE_JIT_CALLS`, that sends
+  every step that way; taken out after): `loose`, each game's window,
+  host instructions a guest instruction, `perf stat`: One Must Fall
+  427.6, Jetpack 440.7, Lemmings 394.6, where the build as it is has
+  73.7, 127.9, 89.9 and a replayed step costs some 420. From power-on:
+  421.1, 390.6, 323.0.
+  Compiled sooner (`MACHINE_JIT_HOT=256`): One Must Fall 3,606
+  compiles for 360, 426.3 from power-on for 421.1: 6.2 G host
+  instructions for 3,246 compiles: 1.9 M a compile of nothing but
+  calls (30 M for a lowered run).
+- What it says: a fused step fn is the interpreter's step, and costs
+  what a replayed step costs: the step's state set and restored, the
+  fetch charged, the instruction's fn by its operands' kinds, the
+  step retired. Calling them in a row saves the loop and nothing
+  else. And a compile of 20 calls through Cranelift is still 1.9 M
+  host instructions.
+- Outcome: not kept, not built. A first tier that is worth having has
+  to make code that is not the interpreter's step: per instruction,
+  emitted straight to host code with the operands' kinds and the
+  decode state as constants (what DOSBox's decoder does, and what the
+  lowering does here at 30 M a run). That is a second emitter, not a
+  reuse of what there is. The cheaper question first: why the
+  interpreter's step is 420 host instructions where DOSBox's normal
+  core is 105 to 116 in all.
 
 ## Open leads
 

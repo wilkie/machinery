@@ -204,6 +204,8 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-20 | measurement | a first tier of calls, its ceiling: every step of a compiled run a call of its instruction's fused step fn (a switch in the emitter for the measurement, taken out) | `loose`, the windows, host instructions a guest instruction: One Must Fall 427.6 (73.7 as it is), Jetpack 440.7 (127.9), Lemmings 394.6 (89.9): what a replayed step costs; compiled at 256 entries and not 16384, 3,246 compiles more cost 6.2 G host instructions: 1.9 M a compile of calls | not kept | — |
 | 2026-11-20 | interpreter | the interpreter's step by source line; `finish` in line where no fault is raised, the delivery a fn apart | a replayed step (One Must Fall, `loose`, nothing compiled): 421 host instructions to 408; the corpus from power-on (Jetpack, Lemmings, One Must Fall): `jit` 162.6, 169.3, 254.5 to 161.3, 168.4, 252.2; `coarse` 129.3, 112.1, 166.4 to 128.5, 111.8, 164.2; `loose` 118.4, 107.8, 149.0 to 117.6, 107.4, 146.9; `reference` 615.4, 524.4, 804.2 with it | kept | 91145cd |
 | 2026-11-20 | measurement | a lean replayed step, its ceiling (by hand in copies of the generated crate): the resets a recorded step's values replace left out; and the fetch charged at a run's first step only | One Must Fall, `loose`, nothing compiled: 408 host instructions a step to 401 (the same memory at the end), and to 383 with the fetch (not exact: the guest's rate 5.42 to 5.49 M/s) | not built | — |
+| 2026-11-20 | JIT | the emitter over a backend (`back::Back`: values, blocks, variables, some forty instructions); Cranelift's builder is one | the same IR, run for run (One Must Fall, `loose`, to 300 M: 72 compiles, their instructions, blocks and bytes and the end the same); the corpus from power-on (Jetpack, Lemmings, One Must Fall): `jit` 161.3, 168.4, 252.2 to 161.4, 168.5, 252.4; `coarse` 128.5, 111.8, 164.2 to 128.5, 111.9, 164.4; `loose` 117.6, 107.4, 146.9 to 117.6, 107.4, 147.0 | kept | 39c4545 |
+| 2026-11-20 | measurement | what a compile is made of: the IR by where it comes from, what of it is cold, Cranelift's passes; the single-pass register allocator for the quick tier alone; the page-straddling accesses as fns apart | 200 IR instructions and 40 blocks a guest instruction, 35% of the IR in cold blocks; Cranelift: register allocation 61% of its time (23% of a compile), lowering 16%, emission 7%; single-pass for the quick tier, `loose` from power-on: One Must Fall 115.1 to 130.2, Jetpack 121.5 to 131.3, Lemmings 111.2 to 118.1; the straddling fns apart: the same IR (they were calls already) | — | — |
 
 ## Entries
 
@@ -2572,6 +2574,68 @@ bus cycles, the devices caught up to it) and the hops between runs.
   game). With the tier of calls (above) this closes what can be had
   from the interpreter's step: the steps not compiled stay an eighth
   of each game unless code is made for them that is not that step.
+
+### 2026-11-20: the emitter over a backend
+
+- Why: the first step of `research/wasm-jit/README.md`: what `Em`
+  emits to behind a trait, Cranelift's builder one implementation,
+  nothing else changed; another backend (a WebAssembly writer) is
+  then another implementation.
+- Change: `machine-jit/src/back.rs`: `Back` (a value, a block with
+  parameters, a variable, the instructions the emitter uses, a load
+  and a store, a call by address, a switch, a trap; what the emitter
+  asks of its own output: the counts, a value's type, a constant made
+  another, whether a step has stored or called since it began), and
+  `Cl`, Cranelift's `FunctionBuilder` behind it. `Em` holds `&mut dyn
+  Back`; `emit.rs` names nothing of Cranelift's. `build_in` lays a
+  run out in any backend; `build` is Cranelift's part of it. The
+  passes over the function (`sink`) and the module stay Cranelift's.
+- Measured: One Must Fall, `loose`, to 300 M instructions, before and
+  after: 72 compiles, each run's IR instructions, blocks, pruned,
+  dead and bytes the same, and the memory, frame and time at the end.
+  The corpus from power-on (Jetpack, Lemmings, One Must Fall): `jit`
+  161.3, 168.4, 252.2 to 161.4, 168.5, 252.4; `coarse` 128.5, 111.8,
+  164.2 to 128.5, 111.9, 164.4; `loose` 117.6, 107.4, 146.9 to 117.6,
+  107.4, 147.0: a call through the trait an instruction emitted, 0.1%
+  at most.
+- Exactness: exact; the corpus contracts hold for the six profiles,
+  the round passes.
+- Outcome: kept.
+
+### 2026-11-20: what a compile is made of
+
+- Why: whether Cranelift could serve a translator better, or we it.
+- Measured (One Must Fall, `loose`, to 300 M, 72 compiles of 759
+  steps; switches in a worktree, not kept).
+  The IR by where it comes from (`MACHINE_JIT_ATTR`, as emitted,
+  237 K instructions): the linear memory accesses with translation,
+  paging and privilege some 26% (`lin_write<16>` 147 an access,
+  `lin_read<16>` 58); the stores on ways out 11%; the ALU's flags 11%
+  (70 an operation of 16 bits); a step's retiring 9.3%;
+  `effective_address` 8.9% (70); failed trials under 2%.
+  As compiled: 200 IR instructions and 40 blocks a guest instruction
+  (5 instructions a block), 886 bytes; 35% of the IR and 16% of the
+  blocks cold.
+  The time: building 277 ms, our passes 79 ms, Cranelift 223 ms; of
+  Cranelift's (its `timing`): register allocation 133 ms (61%), VCode
+  lowering 35, emission 16.
+- Tried: `regalloc_algorithm=single_pass` for the quick tier alone
+  (the optimised tier as it is): `loose`, the window and from
+  power-on: One Must Fall 73.6 and 115.1 to 87.0 and 130.2; Jetpack
+  127.5 and 121.5 to 135.8 and 131.3; Lemmings 89.6 and 111.2 to 91.3
+  and 118.1; with the threshold at 4096 and 1024 worse again. Most
+  compiled steps run at the quick tier, and with 40 blocks a guest
+  instruction an allocator that spills at each is dear.
+- Tried: `lin_read` and `lin_write`'s page-straddling halves as fns
+  of their own, called: the same IR, blocks, bytes, end and windows:
+  the generator called them already. So `lin_write<16>`'s 147 is the
+  common path: the range test, the store, the code check at both
+  ends, the bus units' time, the bus for what is not RAM.
+- What it says: Cranelift's instruction selection and emission are
+  cheap; its good allocator is dear because of the shape it is given
+  and its quick one makes poor code of the same shape. What would
+  make a compile cheap is fewer blocks and less IR an instruction,
+  which is the lowering's, not Cranelift's.
 
 ## Open leads
 

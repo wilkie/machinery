@@ -1988,7 +1988,7 @@ impl<'a> Gen<'a> {
                                     let write = if d.read_only { "None".to_string() } else { format!("Some({} * {period})", wbase as u128 + d.wait) };
                                     let _ = write!(jit_mems, "JitMem {{ amask: {am:#x}, lo: {:#x}, hi: {:#x}, mask: {mk:#x}, read: {} * {period}, write: {write}, unit: {unit_bytes}, cells: {}, code: Some({}), mem: {k} }}, ", r.lo, r.hi, rbase as u128 + d.wait, 2 * k, 2 * k + 1);
                                     if !jit_ptrs.contains(&format!("out[{}]", 2 * k)) {
-                                        let _ = writeln!(jit_ptrs, "        out[{}] = {cells}.as_ptr() as usize; out[{}] = {cells}_code.as_ptr() as usize;", 2 * k, 2 * k + 1);
+                                        let _ = writeln!(jit_ptrs, "        out[{}] = {cells}.as_ptr() as usize as u64; out[{}] = {cells}_code.as_ptr() as usize as u64;", 2 * k, 2 * k + 1);
                                         let _ = writeln!(jit_hits, "            {k} => {{ {} }}", crate::gen::code_hit(&cells, "k"));
                                     }
                                 }
@@ -2284,7 +2284,7 @@ impl<'a> Gen<'a> {
                     let _ = write!(bus_impl, "    fn jit_urgent_due(&self) -> u64 {{\n        let mut d = u64::MAX;\n{urgent}        d\n    }}\n");
                 }
                 let _ = write!(bus_impl, "    fn jit_ext(name: &str) -> Option<Result<usize, u128>> {{\n        match name {{\n{exts}            _ => None,\n        }}\n    }}\n");
-                let _ = write!(bus_impl, "    fn jit_mems() -> &'static [JitMem] {{\n        Board::JIT_MEMS\n    }}\n    fn jit_mem_ptrs(&self, out: &mut [usize; 8]) {{\n        let _ = &out;\n{}    }}\n    #[allow(unused_variables)]\n    fn jit_code_hit(&mut self, mem: u32, k: usize) {{\n        match mem {{\n{}            _ => {{}}\n        }}\n    }}\n", jit_ptrs, jit_hits);
+                let _ = write!(bus_impl, "    fn jit_mems() -> &'static [JitMem] {{\n        Board::JIT_MEMS\n    }}\n    fn jit_mem_ptrs(&self, out: &mut [u64; 8]) {{\n        let _ = &out;\n{}    }}\n    #[allow(unused_variables)]\n    fn jit_code_hit(&mut self, mem: u32, k: usize) {{\n        match mem {{\n{}            _ => {{}}\n        }}\n    }}\n", jit_ptrs, jit_hits);
                 bus_impl.push_str("    fn jit_board() -> Option<JitBoard> {\n        Board::JIT_BOARD\n    }\n    fn jit_fetch_time(&self, page: u32, addr: u64, n: u32) -> Option<u64> {\n        if Board::JIT_BOARD.is_some_and(|b| b.serial) { self.direct_jit_time(page, addr, n) } else { None }\n    }\n    fn jit_fetch_units(&self, page: u32, addr: u64, n: u32) -> Option<(u64, u64, u64)> {\n        self.direct_jit_units(page, addr, n)\n    }\n");
             }
             if cpu.model.handlers.iter().any(|h| matches!(h.kind, HandlerKind::Reset)) {

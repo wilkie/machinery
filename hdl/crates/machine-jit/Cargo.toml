@@ -6,7 +6,9 @@ license.workspace = true
 repository.workspace = true
 description = "The JIT core's code generator for machines generated from Machine descriptions (Cranelift)."
 
-[dependencies]
+# Cranelift is the native backend; for `wasm32` the crate writes
+# WebAssembly itself (`wasm.rs`) and needs none of it.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Pinned: later releases need a newer rustc than this workspace's.
 cranelift-codegen = "=0.124.2"
 cranelift-frontend = "=0.124.2"

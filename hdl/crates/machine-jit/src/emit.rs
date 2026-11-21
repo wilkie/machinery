@@ -282,7 +282,9 @@ pub struct Slot(usize);
 
 #[derive(Clone, Copy, Debug)]
 struct SlotState {
-    var: Variable,
+    /// Its variable, once it has held a value that is not a known one
+    /// (a local that is only ever a constant has none).
+    var: Option<Variable>,
     n: N,
     /// Known value; else the variable holds it.
     k: Option<u128>,
@@ -1555,17 +1557,23 @@ impl<'a> Em<'a> {
 
     /// A new local of type `n`, holding `v`.
     pub fn local(&mut self, n: N, v: V) -> Slot {
-        let var = self.b.declare_var(n.ir());
-        // Past an exit or a trap nothing is emitted (the slot is never
-        // read by code that runs).
-        if self.live {
-            let zero = self.konst(n, 0);
-            self.b.def_var(var, zero);
-        }
-        self.slots.push(SlotState { var, n, k: Some(0) });
+        self.slots.push(SlotState { var: None, n, k: Some(0) });
         let s = Slot(self.slots.len() - 1);
         self.set(s, v);
         s
+    }
+
+    /// Slot `i`'s variable, declared when first asked for. (Every way to
+    /// a read of it passes a definition: a slot is read from its
+    /// variable only after a value was put in it on that way, or after a
+    /// join that put each way's known value in it.)
+    fn var_of(&mut self, i: usize) -> Variable {
+        if let Some(v) = self.slots[i].var {
+            return v;
+        }
+        let v = self.b.declare_var(self.slots[i].n.ir());
+        self.slots[i].var = Some(v);
+        v
     }
 
     pub fn get(&mut self, s: Slot) -> V {
@@ -1575,7 +1583,10 @@ impl<'a> Em<'a> {
         let st = self.slots[s.0];
         match st.k {
             Some(c) => V::K(c),
-            None => V::D(self.b.use_var(st.var)),
+            None => {
+                let var = self.var_of(s.0);
+                V::D(self.b.use_var(var))
+            }
         }
     }
 
@@ -1587,7 +1598,8 @@ impl<'a> Em<'a> {
         match v {
             V::K(c) => self.slots[s.0].k = Some(c & n.mask()),
             V::D(x) => {
-                self.b.def_var(self.slots[s.0].var, x);
+                let var = self.var_of(s.0);
+                self.b.def_var(var, x);
                 self.slots[s.0].k = None;
             }
         }
@@ -1730,7 +1742,8 @@ impl<'a> Em<'a> {
                     if let Some(Some(c)) = st.slots.get(i).copied() {
                         let sv = self.slots[i];
                         let x = self.konst(sv.n, c);
-                        self.b.def_var(sv.var, x);
+                        let var = self.var_of(i);
+                        self.b.def_var(var, x);
                     }
                 }
                 self.b.jump(join, &[]);
@@ -1833,7 +1846,8 @@ impl<'a> Em<'a> {
                 if let Some(Some(c)) = st.slots.get(i).copied() {
                     let sv = self.slots[i];
                     let x = self.konst(sv.n, c);
-                    self.b.def_var(sv.var, x);
+                    let var = self.var_of(i);
+                    self.b.def_var(var, x);
                 }
             }
             let args = self.carry_args(&carried, &shapes);
@@ -2407,7 +2421,8 @@ impl<'a> Em<'a> {
             let s = self.slots[i];
             if let Some(c) = s.k {
                 let x = self.konst(s.n, c);
-                self.b.def_var(s.var, x);
+                let var = self.var_of(i);
+                self.b.def_var(var, x);
                 self.slots[i].k = None;
             }
         }
@@ -2469,7 +2484,8 @@ impl<'a> Em<'a> {
                     let s = self.slots[i];
                     if let Some(k) = s.k {
                         let x = self.konst(s.n, k);
-                        self.b.def_var(s.var, x);
+                        let var = self.var_of(i);
+                        self.b.def_var(var, x);
                     }
                 }
                 let bv = self.b.use_var(self.made_base);

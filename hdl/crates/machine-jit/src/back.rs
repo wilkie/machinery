@@ -8,10 +8,8 @@
 //! The handles (`Val`, `Blk`, `Var`, `Sig`) are numbers a backend gives
 //! out and takes back; they mean nothing between backends.
 
-use cranelift_codegen::ir::condcodes::IntCC as ClCc;
-use cranelift_codegen::ir::{self, AbiParam, InstBuilder, MemFlags, Signature};
-use cranelift_codegen::isa::CallConv;
-use cranelift_frontend::{FunctionBuilder, Switch, Variable};
+#[cfg(not(target_arch = "wasm32"))]
+pub use cl::Cl;
 
 /// A value of the function.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -165,6 +163,14 @@ pub trait Back {
     /// here does not pass that point.
     fn clean_since(&self, cur: Blk, from: Blk, insts: usize, blocks: usize) -> bool;
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod cl {
+use super::{Back, Blk, Cc, Sig, Val, Var, T};
+use cranelift_codegen::ir::condcodes::IntCC as ClCc;
+use cranelift_codegen::ir::{self, AbiParam, InstBuilder, MemFlags, Signature};
+use cranelift_codegen::isa::CallConv;
+use cranelift_frontend::{FunctionBuilder, Switch, Variable};
 
 /// Cranelift's function builder as a backend.
 pub struct Cl<'f> {
@@ -412,4 +418,5 @@ impl Back for Cl<'_> {
         }
         true
     }
+}
 }

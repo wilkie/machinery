@@ -97,20 +97,30 @@ pub struct Wasm {
     consts: std::collections::HashMap<u32, (u32, usize)>,
     n_insts: usize,
     /// Something was asked for that is not written (an `I128`).
-    unsupported: bool,
+    unsupported: Option<&'static str>,
 }
 
 impl Wasm {
     /// A function, its entry block current: its two parameters (the
     /// machine's address, the step to enter at).
     pub fn new() -> (Wasm, Val, Val) {
-        let w = Wasm { blocks: vec![Block::default()], cur: Some(0), tys: vec![T::I32, T::I32], vars: Vec::new(), sigs: Vec::new(), consts: Default::default(), n_insts: 0, unsupported: false };
+        let w = Wasm { blocks: vec![Block::default()], cur: Some(0), tys: vec![T::I32, T::I32], vars: Vec::new(), sigs: Vec::new(), consts: Default::default(), n_insts: 0, unsupported: None };
         (w, Val(0), Val(1))
+    }
+
+    /// Something is asked for that is not written: the first such.
+    fn no(&mut self, what: &'static str) {
+        self.unsupported.get_or_insert(what);
+    }
+
+    /// What the function needs that is not written, if anything.
+    pub fn unsupported(&self) -> Option<&'static str> {
+        self.unsupported
     }
 
     fn val(&mut self, t: T) -> Val {
         if t == T::I128 {
-            self.unsupported = true;
+            self.no("a 128-bit value");
         }
         self.tys.push(t);
         Val(self.tys.len() as u32 - 1)
@@ -170,7 +180,7 @@ impl Wasm {
     /// imported from `env`. None if the function needs what is not
     /// written.
     pub fn finish(self) -> Option<Vec<u8>> {
-        if self.unsupported {
+        if self.unsupported.is_some() {
             return None;
         }
         Some(Writer::new(&self).module())
@@ -1152,14 +1162,14 @@ impl Back for Wasm {
     }
     fn ireduce(&mut self, t: T, a: Val) -> Val {
         if self.tys[a.0 as usize] == T::I128 {
-            self.unsupported = true;
+            self.no("a 128-bit value reduced");
         }
         let d = self.val(t);
         self.push(Inst::Reduce(d, a));
         d
     }
     fn iconcat(&mut self, _lo: Val, _hi: Val) -> Val {
-        self.unsupported = true;
+        self.no("two halves made a 128-bit value");
         self.val(T::I128)
     }
     fn ty(&self, v: Val) -> T {
@@ -1182,7 +1192,7 @@ impl Back for Wasm {
     }
     fn store(&mut self, v: Val, base: Val, off: i32) {
         if self.tys[v.0 as usize] == T::I128 {
-            self.unsupported = true;
+            self.no("a 128-bit value stored");
         }
         self.push(Inst::Store(v, base, off));
     }
@@ -1244,7 +1254,7 @@ impl Back for Wasm {
 
     fn declare_var(&mut self, t: T) -> Var {
         if t == T::I128 {
-            self.unsupported = true;
+            self.no("a 128-bit variable");
         }
         self.vars.push(t);
         Var(self.vars.len() as u32 - 1)

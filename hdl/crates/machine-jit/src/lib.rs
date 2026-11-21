@@ -18,14 +18,25 @@ mod attr;
 mod back;
 pub mod wasm;
 mod emit;
+#[cfg(not(target_arch = "wasm32"))]
 mod sink;
 
 pub use emit::{k, n_of, Clock, Count, Em, Native, Op, Pat, Place, Slot, N, V};
 
+#[cfg(target_arch = "wasm32")]
+mod wasm_engine;
+#[cfg(target_arch = "wasm32")]
+pub use wasm_engine::Engine;
+
+#[cfg(not(target_arch = "wasm32"))]
 use cranelift_codegen::ir::{types, AbiParam};
+#[cfg(not(target_arch = "wasm32"))]
 use cranelift_codegen::settings::{self, Configurable};
+#[cfg(not(target_arch = "wasm32"))]
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+#[cfg(not(target_arch = "wasm32"))]
 use cranelift_jit::{JITBuilder, JITModule};
+#[cfg(not(target_arch = "wasm32"))]
 use cranelift_module::{default_libcall_names, Linkage, Module};
 
 /// One instruction of a run: `run(machine, arg)`, the address of an
@@ -58,6 +69,7 @@ impl Code {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Compiles runs. Code lives until the engine is reset (`clear`).
 pub struct Engine {
     /// The code generators, by tier: 0 quick to compile (Cranelift's
@@ -72,6 +84,7 @@ pub struct Engine {
     next: u32,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for Engine {
     /// `MACHINE_JIT_ATTR`: where the IR came from, as the engine goes.
     fn drop(&mut self) {
@@ -81,12 +94,14 @@ impl Drop for Engine {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Default for Engine {
     fn default() -> Self {
         Engine { module: [None, None], clock: None, tier: 0, fbc: FunctionBuilderContext::new(), count: 0, next: 0 }
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// A copy of a machine starts with no compiled code.
 impl Clone for Engine {
     fn clone(&self) -> Self {
@@ -94,6 +109,7 @@ impl Clone for Engine {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl std::fmt::Debug for Engine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Engine({} runs compiled)", self.count)
@@ -103,6 +119,7 @@ impl std::fmt::Debug for Engine {
 /// Runs compiled before the engine is reset (and its code freed).
 pub const LIMIT: usize = 16384;
 
+#[cfg(not(target_arch = "wasm32"))]
 fn new_module(tier: u8) -> Option<JITModule> {
     let mut flags = settings::builder();
     // Cranelift's own optimisation, by tier: off for the quick tier, on for
@@ -124,6 +141,7 @@ fn new_module(tier: u8) -> Option<JITModule> {
     Some(JITModule::new(JITBuilder::with_isa(isa, default_libcall_names())))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Engine {
     /// How many runs are compiled.
     pub fn count(&self) -> usize {
@@ -169,6 +187,13 @@ impl Engine {
         ctx.func.signature.params.push(AbiParam::new(types::I32));
         ctx.func.signature.returns.push(AbiParam::new(types::I32));
         let sig = ctx.func.signature.clone();
+        // `MACHINE_JIT_WASM_CHECK`: the run written as WebAssembly too
+        // (and dropped): whether it can be, and if not what it needs.
+        if std::env::var_os("MACHINE_JIT_WASM_CHECK").is_some() {
+            let (mut w, machine, from) = wasm::Wasm::new();
+            let _ = build_in(&mut w, machine, from, steps, entries, self.clock, &mut emit, None, Vec::new());
+            eprintln!("machine-jit wasm: run of {steps} steps: {}", w.unsupported().unwrap_or("written"));
+        }
         let stats = std::env::var_os("MACHINE_JIT_STATS").is_some();
         let t0 = std::time::Instant::now();
         // A run that goes round (`Em::loop_back`) is built twice: the first
@@ -267,6 +292,7 @@ impl Engine {
 }
 
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Emit a run's function into `func` (see `Engine::compile_with`), by
 /// Cranelift's builder as the backend.
 #[allow(clippy::too_many_arguments)]
@@ -410,6 +436,7 @@ pub fn compile_wasm(steps: usize, entries: usize, clock: Option<Clock>, mut emit
     Some((w.finish()?, calls, shaped))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -43,7 +43,9 @@ fn main() {
 }
 RS
 cd $W/run-$pr
-CARGO_TARGET_DIR=$W/tgt-$pr cargo build -q --release --lib --target wasm32-unknown-unknown
+# (The module's table of functions exported and growable: a compiled run's
+# function is put in it by the host, `run.mjs`.)
+RUSTFLAGS="-C link-arg=--export-table -C link-arg=--growable-table" CARGO_TARGET_DIR=$W/tgt-$pr cargo build -q --release --lib --target wasm32-unknown-unknown
 CARGO_TARGET_DIR=$W/tgt-$pr cargo build -q --release --bin at386_run
 cp $W/tgt-$pr/wasm32-unknown-unknown/release/at386_run.wasm $W/at386-$pr.wasm
 cp $W/tgt-$pr/release/at386_run $W/at386-$pr

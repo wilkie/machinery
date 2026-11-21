@@ -1,3 +1,4 @@
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 //! Where a run's IR comes from (`MACHINE_JIT_ATTR`): the instructions each
 //! emitter adds, by the scope it names (`Em::scope_enter`: a lowered fn or
 //! unit, a step's phase), not counting those of the scopes within it. A

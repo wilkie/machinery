@@ -211,6 +211,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-21 | wasm | a WebAssembly backend under the emitter (`machine-jit/src/wasm.rs`): a run recorded as blocks and written as a module; every block an arm of one `br_table` in a loop | the emitter's own tests made by both backends: 25 of their 28 runs as WebAssembly too (validated, run in an interpreter), the steps made and the machine after as Cranelift's; the other 3 call out. No speed measured: nothing runs it yet | kept | e098d9b |
 | 2026-11-21 | wasm | the WebAssembly backend writes control flow by its shape: nested `block`s, `loop`s and `if`s from the dominator tree (Ramsey's way); the one `br_table` in a loop kept for a flow that has none | the emitter's tests: every run's flow has a shape; the 25 runs compared are valid and as Cranelift's, as before. No speed measured: nothing runs it yet | kept | 6fe8d3e |
 | 2026-11-21 | wasm | the 386 AT built for `wasm32` and run under Node (`targets/i386/at386_wasm.rs`, `bench/wasm/build.sh`, `bench/wasm/run.mjs`): the `reference` profile, the interpreter alone | Lemmings' disk from power-on, 20 M and 100 M instructions: the time and the saved state's hash the native program's; 100 M in 3.0 s under Node 22 (33 M instructions a second) and 2.0 s natively (50 M) | kept | a020c46 |
+| 2026-11-21 | wasm | the JIT core under Node: `machine-jit` without Cranelift for `wasm32` (an engine that hands a run's module to the host), the host's side in `run.mjs`, the board's host pointers 64 bits wide everywhere; a local's variable declared when it first holds a value not known | `jit`, 400 M instructions from power-on, the native program and Node: the time and the saved state's hash the same in Lemmings, Jetpack and One Must Fall; 75, 100 and 79 runs installed, none refused; 9.2, 11.6 and 22.5 s under Node for 5.6, 5.7 and 10.2 natively. The corpus natively: `jit` 161.4, 168.5, 252.4 to 161.0, 168.2, 251.2; `coarse` 128.5, 111.9, 164.4 to 128.2, 111.5, 163.3; `loose` 117.6, 107.4, 147.0 to 117.3, 107.1, 146.1 | kept | THIS |
 
 ## Entries
 
@@ -2791,6 +2792,53 @@ bus cycles, the devices caught up to it) and the hops between runs.
   (`machine-jit` without Cranelift there, the pointers' width in the
   lowering, a host that makes a module of a run's bytes and puts its
   function in the table).
+
+### 2026-11-21: the JIT core under Node
+
+- Why: the machine runs under Node by its interpreter (above); now
+  with runs compiled to WebAssembly.
+- Change. `machine-jit`: Cranelift is a dependency of the targets
+  that are not `wasm32` (`back::Cl`, `sink`, the native `Engine` and
+  its `build` are theirs); for `wasm32`, `wasm_engine.rs`: an `Engine`
+  of the same face that writes a run with `compile_wasm` and hands
+  the bytes to the host: imports `env.machine_jit_install(bytes, len)
+  -> index` and `env.machine_jit_clear()`. `bench/wasm/run.mjs` is the
+  host: the bytes made a module, linked to the emulator's memory and
+  its table of functions (exported and growable:
+  `--export-table --growable-table`), `run` put in the table, its
+  index answered (a function's address there). The generator: the
+  board's host pointers (`jit_ptrs`) are `u64`s on every target (the
+  lowering reads them so; as `usize`s they were 4 bytes each on
+  `wasm32`).
+- Found on the way (`MACHINE_JIT_WASM_CHECK`: the native engine writes
+  each run as WebAssembly too and says what it could not): 74 of
+  Jetpack's first 100 runs were refused for a 128-bit variable:
+  `AluFlags`'s `let msb = W - 1`, a local of no stated width, only
+  ever a constant. Change: `Em::local` declares the backend's
+  variable when the local first holds a value that is not known
+  (`var_of`); a local only ever a constant has none. After: 100 of
+  100 written in Jetpack, 75 of 75 in Lemmings (to 400 M). What is
+  still refused: `double_shift` (SHLD, SHRD: 96 bits in a `u128`).
+- Measured (`bench/wasm/build.sh jit`; free ROMs, from power-on, 400 M
+  instructions; the native program and `node run.mjs`): Lemmings: the
+  time 3148967667, the state b53bff7ae906728c by both; Jetpack
+  2179873674, af69ad88098a6b88; One Must Fall 3200360470,
+  82ec953957f9d554. Runs installed 75, 100, 79; none refused by the
+  host. Wall time under Node 22: 9.2, 11.6, 22.5 s; natively 5.6, 5.7,
+  10.2 s (one run each). With most runs refused (before the local's
+  change) Lemmings took 24.3 s.
+- Exactness: the saved state is the whole machine: the same hash is
+  the same machine, to 400 M instructions in three games. Natively
+  (the local's change and the pointers' width): the corpus contracts
+  hold for the six profiles, the states `reference` derives are those
+  recorded, the round passes; the corpus from power-on (Jetpack,
+  Lemmings, One Must Fall): `jit` 161.4, 168.5, 252.4 to 161.0, 168.2,
+  251.2; `coarse` 128.5, 111.9, 164.4 to 128.2, 111.5, 163.3; `loose`
+  117.6, 107.4, 147.0 to 117.3, 107.1, 146.1 (the variables and their
+  zeroes not made).
+- Outcome: kept. Not yet: `coarse` and `loose` under Node, the corpus
+  there, where Node's time goes (the interpreter at two thirds of
+  native, the runs' code, the modules made), a threshold of its own.
 
 ## Open leads
 

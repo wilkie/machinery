@@ -2975,7 +2975,7 @@ impl<'a> Gen<'a> {
         };
         let _ = write!(
             s,
-            "    /// After an instruction: a fault with a vector is delivered through the isa's `fault` fn,\n    /// told whether the fault restarts the instruction. The isa, not the interpreter, decides\n    /// what restarting means (state is never rolled back implicitly).\n    fn finish(&mut self, r: Result<(), Fault>) -> Result<(), Fault> {{\n        match r {{\n            Ok(()) => Ok(()),\n            Err(f) => {{\n                {deliver}\n                Err(f)\n            }}\n        }}\n    }}\n"
+            "    /// After an instruction: a fault with a vector is delivered through the isa's `fault` fn,\n    /// told whether the fault restarts the instruction. The isa, not the interpreter, decides\n    /// what restarting means (state is never rolled back implicitly).\n    /// (No fault, as a rule: in line where it is asked; the delivery apart.)\n    #[inline(always)]\n    fn finish(&mut self, r: Result<(), Fault>) -> Result<(), Fault> {{\n        match r {{\n            Ok(()) => Ok(()),\n            Err(f) => self.finish_fault(f),\n        }}\n    }}\n    #[cold]\n    #[inline(never)]\n    fn finish_fault(&mut self, f: Fault) -> Result<(), Fault> {{\n        {deliver}\n        Err(f)\n    }}\n"
         );
         s.push_str(
             "    /// Execute one decoded instruction (an instruction boundary: latches reset) with fault delivery.\n    pub fn run(&mut self, i: Instr) -> Result<(), Fault> {\n        self.reset_latches();\n        self.last_fault = None;\n        let r = self.exec(i);\n        self.finish(r)\n    }\n",

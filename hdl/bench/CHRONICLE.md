@@ -207,6 +207,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-20 | JIT | the emitter over a backend (`back::Back`: values, blocks, variables, some forty instructions); Cranelift's builder is one | the same IR, run for run (One Must Fall, `loose`, to 300 M: 72 compiles, their instructions, blocks and bytes and the end the same); the corpus from power-on (Jetpack, Lemmings, One Must Fall): `jit` 161.3, 168.4, 252.2 to 161.4, 168.5, 252.4; `coarse` 128.5, 111.8, 164.2 to 128.5, 111.9, 164.4; `loose` 117.6, 107.4, 146.9 to 117.6, 107.4, 147.0 | kept | 39c4545 |
 | 2026-11-20 | measurement | what a compile is made of: the IR by where it comes from, what of it is cold, Cranelift's passes; the single-pass register allocator for the quick tier alone; the page-straddling accesses as fns apart | 200 IR instructions and 40 blocks a guest instruction, 35% of the IR in cold blocks; Cranelift: register allocation 61% of its time (23% of a compile), lowering 16%, emission 7%; single-pass for the quick tier, `loose` from power-on: One Must Fall 115.1 to 130.2, Jetpack 121.5 to 131.3, Lemmings 111.2 to 118.1; the straddling fns apart: the same IR (they were calls already) | — | — |
 | 2026-11-21 | measurement | what entering a run costs: runs capped at 8, 4 and 1 instructions (a switch in the generator, in a worktree, not kept) | `loose`, Lemmings' window, host instructions a guest instruction at 127, 9.5, 6.3 and 1.0 steps an entry: 89.7, 121.2, 141.1, 404.5: some 320 host instructions an entry and 87 a step; at one step an entry: `jit_burst` 159, compiled code 169 (the step's own 29, its gate 29, its retiring 59, entry and ways out 44). As the games run (30, 13 and 127 steps an entry): some 11 of One Must Fall's 74, 25 of Jetpack's 128, 2.5 of Lemmings' 90 | — | — |
+| 2026-11-21 | measurement | an entry's parts looked at for what could go (the host code of runs of one instruction; `jit_follow` looking at the run before once); `MACHINE_GEN_STEPS` kept, a switch of the generator | `jit_follow` rewritten: Lemmings capped at 1 404.6 host instructions a guest instruction for 404.5, the windows the same: taken back | not kept | — |
 
 ## Entries
 
@@ -2676,6 +2677,37 @@ bus cycles, the devices caught up to it) and the hops between runs.
   runs are short: a run that went on through a branch's other way
   would enter less often (2026-11-11, superblocks, not kept then: to
   be read again with this figure).
+
+### 2026-11-21: an entry's parts, looked at
+
+- Why: an entry is some 320 host instructions (above), a fifth of
+  Jetpack; what of it could go exactly.
+- Looked at (Lemmings, `loose`, runs of one instruction, the host
+  code that runs by samples): the gate some 30 host instructions, ten
+  tests each a load and a branch (the run's epoch and pc, three words
+  of things pending, reset, halted, shut down, the interrupt flag and
+  line); the function's entry and ways out some 44 (five registers
+  and a frame saved and restored, the clock started and settled, the
+  switch on the entry); the last step's retiring 40 to 60 (the devices
+  asked, going round, the state stored). One thing odd: in a `dec`
+  the carry is read from the flags' record twice in one step, some 25
+  host instructions each time (seen where a run begins with the flags
+  in the machine, not within a long run).
+  `jit_burst` by line: the link followed some 30, the instruction
+  last made copied 13, the rest in threes and fives.
+- Tried: `jit_follow` with the run before looked at once (it was
+  indexed three times and its links searched by an iterator): capped
+  at 1, Lemmings 404.6 for 404.5; the windows 73.5, 127.6, 89.6 for
+  73.5, 127.4, 89.6: the compiler had it already. Taken back.
+- Kept: `MACHINE_GEN_STEPS` (the generator: runs of at most so many
+  instructions), by which an entry's cost is measured.
+- What it says: an entry is flat as the step and the dispatcher were.
+  What is left to try, each a change of its own and none over a
+  twentieth of an entry: one flag for the gate's ten tests, the
+  instruction last made resolved when it is asked for, the carry read
+  once. Together perhaps 40 of 320: 2% of Jetpack. Entering less
+  often is the larger half: runs that go on through a branch's other
+  way (2026-11-11's own conclusion).
 
 ## Open leads
 

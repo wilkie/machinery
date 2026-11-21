@@ -591,6 +591,9 @@ impl Gen<'_> {
         let had_code = if self.jit { "o.code.addr().is_some()" } else { "false" };
         // (The JIT core's counts of a run, kept when it is recorded again.)
         let keep_seen = if self.jit { "                if let Some(o) = self.traces[slot].as_ref().filter(|_| k == 1 || k == 2) { t.seen = o.seen; t.again = o.again + 1; t.replayed = o.replayed; }\n" } else { "" };
+        // (`MACHINE_GEN_STEPS`: runs of at most so many instructions, to
+        // measure what entering a run costs.)
+        let steps_cap: usize = std::env::var("MACHINE_GEN_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(STEPS);
         let (mut_t, count_replayed) = if self.jit { ("mut ", "        t.replayed += n;\n") } else { ("", "") };
         // The replay loop under the JIT core's concessions, as compiled
         // code has them: `events: block`, the boundary asked at a run's
@@ -902,7 +905,7 @@ impl Gen<'_> {
         let follows = match self.tr_rec.as_ref() {{
             Some(t) => {{
                 let off = start.wrapping_sub(t.phys);
-                t.steps.len() < {STEPS} && start >> 12 == t.phys >> 12 && self.r.{pc0} as u64 == t.pc.wrapping_add(off) && self.tr_epoch == self.tr_rec_ep && !t.steps.iter().any(|s| s.off as i64 as u64 == off) && (self.bus.{sp}_code_stamp(t.page) == t.stamp || self.bus.{sp}_code_fresh(t.page, t.mask, t.stamp))
+                t.steps.len() < {steps_cap} && start >> 12 == t.phys >> 12 && self.r.{pc0} as u64 == t.pc.wrapping_add(off) && self.tr_epoch == self.tr_rec_ep && !t.steps.iter().any(|s| s.off as i64 as u64 == off) && (self.bus.{sp}_code_stamp(t.page) == t.stamp || self.bus.{sp}_code_fresh(t.page, t.mask, t.stamp))
             }}
             None => false,
         }};

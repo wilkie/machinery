@@ -81,6 +81,44 @@ pub fn run(sys: &mut System, steps: u64) -> u64 {
     made
 }
 
+/// Where the processor is, to tell two builds apart: its registers, the
+/// instruction it last made and the time.
+pub fn place(sys: &mut System) -> String {
+    let now = sys.now() as u64;
+    let counts = counts(sys);
+    let due = sys.board().marks.next_due;
+    let c = &sys.cpu;
+    let r = &c.r;
+    let jit = bulk(c);
+    format!(
+        "{:04x}:{:08x} eax {:08x} ebx {:08x} ecx {:08x} edx {:08x} esi {:08x} edi {:08x} ebp {:08x} esp {:08x} eflags {:08x} ds {:04x} es {:04x} ss {:04x} now {now} due {due} {jit} {counts} last {:?}",
+        r.CS.selector, r.EIP, r.EAX, r.EBX, r.ECX, r.EDX, r.ESI, r.EDI, r.EBP, r.ESP, r.EFLAGS, r.DS.selector, r.ES.selector, r.SS.selector, c.last
+    )
+}
+
+/// The JIT core's notes of a repeated instruction's time (profiles with
+/// that core and `repeat: bulk`).
+#[cfg(feature = "bulk")]
+fn bulk(c: &machine_at386_vga::I386<machine_at386_vga::system::Board>) -> String {
+    format!("mark {} dt {}", c.jit_bulk_mark, c.jit_bulk_dt)
+}
+#[cfg(not(feature = "bulk"))]
+fn bulk(_: &machine_at386_vga::I386<machine_at386_vga::system::Board>) -> String {
+    String::new()
+}
+
+/// The dispatcher's counts (`System::trace_counts`): steps compiled code
+/// made, its entries, steps made one at a time, steps replayed.
+#[cfg(feature = "bulk")]
+fn counts(sys: &mut System) -> String {
+    let c = sys.trace_counts();
+    format!("compiled {} entries {} single {} replayed {}", c[8], c[9], c[10], c[11])
+}
+#[cfg(not(feature = "bulk"))]
+fn counts(_: &mut System) -> String {
+    String::new()
+}
+
 /// FNV-1a of the machine's saved state.
 pub fn state_hash(sys: &mut System) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
@@ -100,6 +138,7 @@ mod exports {
 
     thread_local! {
         static SYS: RefCell<Option<System>> = const { RefCell::new(None) };
+        static PLACE: RefCell<String> = const { RefCell::new(String::new()) };
     }
 
     /// So many bytes for the host to fill.
@@ -127,6 +166,22 @@ mod exports {
     #[no_mangle]
     pub extern "C" fn at_now() -> u64 {
         SYS.with(|c| c.borrow().as_ref().map_or(0, |s| s.now() as u64))
+    }
+
+    /// `place`, as bytes for the host: their address; `at_place_len`
+    /// their length (of the last asked for).
+    #[no_mangle]
+    pub extern "C" fn at_place() -> *const u8 {
+        let text = SYS.with(|c| c.borrow_mut().as_mut().map_or(String::new(), place));
+        PLACE.with(|p| {
+            *p.borrow_mut() = text;
+            p.borrow().as_ptr()
+        })
+    }
+
+    #[no_mangle]
+    pub extern "C" fn at_place_len() -> usize {
+        PLACE.with(|p| p.borrow().len())
     }
 
     #[no_mangle]

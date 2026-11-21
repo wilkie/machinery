@@ -51,4 +51,9 @@ const made = x.at_run(BigInt(steps));
 const ms = Number(process.hrtime.bigint() - t0) / 1e6;
 const hex = (n) => BigInt.asUintN(64, n).toString(16).padStart(16, '0');
 console.log(`instructions ${made} now ${BigInt.asUintN(64, x.at_now())} state ${hex(x.at_state_hash())}`);
+// (`AT386_PLACE`: where the processor is, as the native program prints it.)
+if (process.env.AT386_PLACE) {
+  const p = x.at_place();
+  console.log(new TextDecoder().decode(new Uint8Array(x.memory.buffer, p, x.at_place_len())));
+}
 console.error(`${(Number(made) / ms / 1e3).toFixed(2)} M instructions a second (${ms.toFixed(0)} ms); runs compiled ${compiled}, refused ${failed}`);

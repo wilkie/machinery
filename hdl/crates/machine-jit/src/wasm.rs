@@ -128,7 +128,12 @@ impl Wasm {
 
     fn push(&mut self, i: Inst) {
         let n = self.n_insts;
-        self.n_insts += 1;
+        // (Counted as Cranelift counts: the emitter sizes its trials of
+        // inlining by the count, and must decide alike whatever it emits
+        // to. A variable defined or used is no instruction there.)
+        if !matches!(i, Inst::DefVar(..) | Inst::UseVar(..)) {
+            self.n_insts += 1;
+        }
         if let Some(b) = self.cur {
             let blk = &mut self.blocks[b as usize];
             if blk.term.is_none() {

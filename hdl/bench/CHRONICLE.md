@@ -212,6 +212,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-21 | wasm | the WebAssembly backend writes control flow by its shape: nested `block`s, `loop`s and `if`s from the dominator tree (Ramsey's way); the one `br_table` in a loop kept for a flow that has none | the emitter's tests: every run's flow has a shape; the 25 runs compared are valid and as Cranelift's, as before. No speed measured: nothing runs it yet | kept | 6fe8d3e |
 | 2026-11-21 | wasm | the 386 AT built for `wasm32` and run under Node (`targets/i386/at386_wasm.rs`, `bench/wasm/build.sh`, `bench/wasm/run.mjs`): the `reference` profile, the interpreter alone | Lemmings' disk from power-on, 20 M and 100 M instructions: the time and the saved state's hash the native program's; 100 M in 3.0 s under Node 22 (33 M instructions a second) and 2.0 s natively (50 M) | kept | a020c46 |
 | 2026-11-21 | wasm | the JIT core under Node: `machine-jit` without Cranelift for `wasm32` (an engine that hands a run's module to the host), the host's side in `run.mjs`, the board's host pointers 64 bits wide everywhere; a local's variable declared when it first holds a value not known | `jit`, 400 M instructions from power-on, the native program and Node: the time and the saved state's hash the same in Lemmings, Jetpack and One Must Fall; 75, 100 and 79 runs installed, none refused; 9.2, 11.6 and 22.5 s under Node for 5.6, 5.7 and 10.2 natively. The corpus natively: `jit` 161.4, 168.5, 252.4 to 161.0, 168.2, 251.2; `coarse` 128.5, 111.9, 164.4 to 128.2, 111.5, 163.3; `loose` 117.6, 107.4, 147.0 to 117.3, 107.1, 146.1 | kept | 58cf517 |
+| 2026-11-21 | wasm | `coarse` and `loose` under Node; the writer counts instructions as Cranelift does (the emitter sizes its trials of inlining by the count) | 400 M instructions from power-on, the native program and Node, the time and the saved state's hash: `jit`, `coarse` and `loose` the same in Lemmings, Jetpack and One Must Fall (`loose` differed in two before the count was Cranelift's). Under Node: `coarse` 6.1, 9.0, 12.1 s for 3.4, 4.7, 6.9 natively; `loose` 5.6, 7.9, 9.4 s for 3.3, 4.3, 5.1 | kept | THIS |
 
 ## Entries
 
@@ -2839,6 +2840,44 @@ bus cycles, the devices caught up to it) and the hops between runs.
 - Outcome: kept. Not yet: `coarse` and `loose` under Node, the corpus
   there, where Node's time goes (the interpreter at two thirds of
   native, the runs' code, the modules made), a threshold of its own.
+
+### 2026-11-21: `coarse` and `loose` under Node
+
+- Why: `jit` runs under Node as it does natively (above); the
+  profiles with concessions next.
+- Measured first (`bench/wasm/build.sh`, 400 M instructions from
+  power-on, the native program and Node): `coarse` the same time and
+  saved state in the three games. `loose` the same in Lemmings and
+  other in Jetpack and One Must Fall.
+- Found (bisected by the state's hash to instruction 98,859,907 of
+  Jetpack; `at386_wasm.rs` now says where the processor is, the
+  devices' deadline, the bulk repeat's notes and the dispatcher's
+  counts: `AT386_PLACE`): a `rep movsw` with 255 words left, compiled
+  by both, its kernel making the same 228; then natively the other 27
+  one by one, 80 units past the devices' deadline; under Node 7, to
+  the deadline exactly. No run refused; the kernel's arithmetic the
+  same; the native passes and tiers the same either way.
+- Why: the emitter sizes a trial of inlining by the backend's count
+  of instructions (`Back::num_insts`). `Wasm` counted a variable
+  defined or used as one; Cranelift counts neither. So a fn in the
+  loop's body was inlined by one and called by the other. The same
+  machine in an exact profile; but a call has the emitter work the
+  ticks left before the deadline out again, and code in line does
+  not: with the call the loop saw the deadline, without it it did not.
+- Change: `Wasm::push` counts as Cranelift counts. What the emitter
+  asks of a backend to decide by must be the same from every backend.
+- Measured after: `jit`, `coarse` and `loose`, the three games: the
+  time and the state the native program's in all nine. Wall time
+  under Node 22 and natively (one run each; Lemmings, Jetpack, One
+  Must Fall): `jit` 9.9, 12.2, 23.2 s and 5.6, 5.7, 10.2; `coarse`
+  6.1, 9.0, 12.1 and 3.4, 4.7, 6.9; `loose` 5.6, 7.9, 9.4 and 3.3,
+  4.3, 5.1. Runs installed 75 to 100, none refused.
+- Also found, not changed here: after a bulk kernel the compiled code
+  adds the kernel's time to the time field and does not take it from
+  the ticks left, so the elements after it can run past the devices'
+  deadline by as much (natively, in every profile with `repeat:
+  bulk`). To be changed and measured by itself.
+- Outcome: kept.
 
 ## Open leads
 

@@ -3067,6 +3067,17 @@ impl<'a> Gen<'a> {
         // replayed instruction (the prologue sets `tr_go` when it leaves
         // the step to the instruction).
         if self.trace.is_some() {
+            // `events: block`: within a run being replayed, as within a
+            // compiled one, the step's state is set and the boundary is
+            // not asked (the reset line, an interrupt): only at the run's
+            // first step. (Shut down: the run ends.)
+            if self.events_block {
+                let cut = ["        if self.bus.ext_reset_line()", "        if self.in_reset", "        if self.shutdown", "        // The isa's boundary fn"].iter().filter_map(|m| prologue.find(m)).min().unwrap_or(prologue.len());
+                s.push_str(&format!(
+                    "    /// `step`'s prologue within a run being replayed (`events: block`).\n    #[inline]\n    fn replay_prologue_within(&mut self) -> Result<(), Fault> {{\n{}        if self.shutdown {{ return Ok(()); }}\n        self.tr_go = true;\n        Ok(())\n    }}\n",
+                    &prologue[..cut]
+                ));
+            }
             s.push_str(&format!(
                 "    /// `step`'s prologue, for the replay loop: `tr_go` when the instruction is to run.\n    #[inline]\n    fn replay_prologue(&mut self) -> Result<(), Fault> {{\n{prologue}        self.tr_go = true;\n        Ok(())\n    }}\n    /// `step`'s tail, for the replay loop.\n    #[inline]\n    fn replay_tail(&mut self, start: u64, r: Result<(), Fault>) -> Result<(), Fault> {{\n        let mut sched = Schedule::default();\n{tail}    }}\n"
             ));

@@ -592,6 +592,17 @@ impl Gen<'_> {
         // (The JIT core's counts of a run, kept when it is recorded again.)
         let keep_seen = if self.jit { "                if let Some(o) = self.traces[slot].as_ref().filter(|_| k == 1 || k == 2) { t.seen = o.seen; t.again = o.again + 1; t.replayed = o.replayed; }\n" } else { "" };
         let (mut_t, count_replayed) = if self.jit { ("mut ", "        t.replayed += n;\n") } else { ("", "") };
+        // The replay loop under the JIT core's concessions, as compiled
+        // code has them: `events: block`, the boundary asked at a run's
+        // first step only; `sync: block`, the devices when the loop
+        // leaves the run (its end, another way out, a fault), not after
+        // each step.
+        let replay_prologue = if self.jit && self.events_block { "if idx == 0 { self.replay_prologue() } else { self.replay_prologue_within() }" } else { "self.replay_prologue()" };
+        let (sync_each, sync_owed, sync_end) = if self.jit && self.sync_block {
+            ("            owed = true;\n", "        let mut owed = false;\n", "        if owed {\n            self.bus.after_step();\n        }\n")
+        } else {
+            ("            self.bus.after_step();\n", "", "")
+        };
         let report = if self.jit {
             "        let state = |t: &Trace| if t.code.addr().is_some() { if t.tier == 0 { \"compiled\" } else { \"compiled, optimised\" } } else { \"not compiled\" };\n        let mut rows: Vec<(u64, String)> = self.traces.iter().flatten().map(|t| { let steps = t.seen * t.steps.len() as u64; (steps, format!(\"{:>12} steps: run at {:08x} of {:2} instructions, entered {:>9}, recorded again {:>6}, {}, ends with {}\", steps, t.phys, t.steps.len(), t.seen, t.again, state(t), t.steps.last().map(|s| format!(\"{:?}\", s.instr)).unwrap_or_default().split(['(', ' ', '{']).next().unwrap_or(\"\").to_string())) }).collect();\n        rows.sort_by(|a, b| b.0.cmp(&a.0));\n        let total: u64 = rows.iter().map(|r| r.0).sum();\n        let cold: u64 = self.traces.iter().flatten().filter(|t| t.code.addr().is_none()).map(|t| t.seen * t.steps.len() as u64).sum();\n        let mut out = format!(\"{} runs kept; steps by entries at their starts: {total}, {cold} of them ({:.1}%) in runs not compiled\\n\", rows.len(), cold as f64 * 100.0 / total.max(1) as f64);\n        for (_, r) in rows.iter().take(top) { out.push_str(r); out.push('\\n'); }\n        // The steps replayed, by run: which they are, and why not compiled.\n        let mut rep: Vec<&Trace> = self.traces.iter().flatten().filter(|t| t.replayed != 0).collect();\n        rep.sort_by(|a, b| b.replayed.cmp(&a.replayed));\n        let all: u64 = rep.iter().map(|t| t.replayed).sum();\n        let in_compiled: u64 = rep.iter().filter(|t| t.code.addr().is_some()).map(|t| t.replayed).sum();\n        let again: u64 = rep.iter().filter(|t| t.code.addr().is_none() && t.again != 0).map(|t| t.replayed).sum();\n        out.push_str(&format!(\"{all} steps replayed in the {} runs kept: {in_compiled} in runs since compiled, {again} in runs not compiled that were recorded again\\n\", rep.len()));\n        for t in rep.iter().take(top) { out.push_str(&format!(\"{:>12} replayed: run at {:08x} of {:2} instructions, entered {:>9} (since recorded {:>6}), recorded again {:>6}, {}\\n\", t.replayed, t.phys, t.steps.len(), t.seen, t.hits, t.again, state(t))); }\n        out"
         } else {
@@ -756,7 +767,7 @@ impl Gen<'_> {
         let cur = self.tr_cur as usize;
         let Some({mut_t}t) = self.traces[cur].take() else {{ return Ok(0) }};
         let mut n = 0u64;
-        let r = loop {{
+{sync_owed}        let r = loop {{
             if n >= max || !self.tr_on || self.halted {{
                 break Ok(());
             }}
@@ -773,7 +784,7 @@ impl Gen<'_> {
                 break Ok(());
             }}
             self.tr_go = false;
-            let r = self.replay_prologue();
+            let r = {replay_prologue};
             if !self.tr_go {{
                 // The step ended in its prologue.
                 self.bus.after_step();
@@ -805,13 +816,12 @@ impl Gen<'_> {
             self.bus.{sp}_fetch_page(page, phys, len as u32);
             let r = self.run_instr(instr);
             let r = self.replay_tail(phys, r);
-            self.bus.after_step();
-            n += 1;
+{sync_each}            n += 1;
             if r.is_err() {{
                 break r;
             }}
         }};
-{count_replayed}        self.traces[cur] = Some(t);
+{sync_end}{count_replayed}        self.traces[cur] = Some(t);
         r.map(|()| n)
     }}
     /// The run the last one led to before, at this pc and epoch: entered

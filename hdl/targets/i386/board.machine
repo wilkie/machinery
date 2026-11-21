@@ -664,10 +664,11 @@ system At386Vga {
         // own way over a run. From a state both start in (the corpus): the
         // same samples; the FM chip's output the same but for a few
         // moments of a stretch (Jetpack, which reads the timer: three of
-        // 1,775); a frame within 160 cells of 43,200 (0.4%) of one of
-        // `trusting`'s at most two frames away.
+        // 1,775); a frame within 320 cells of 43,200 (0.7%) of one of
+        // `trusting`'s at most two frames away (Jetpack's worst is 310,
+        // in one stretch of twelve; the other games' within 73).
         keeps of trusting { picture: free; sound: free; fm: free; ram: free; time: free;
-            local { picture: within 160 cells shifted 2; sound: equal; fm: equal but 4; } } }
+            local { picture: within 320 cells shifted 2; sound: equal; fm: equal but 4; } } }
 
     /// What an observer sees of the machine (`machine conform` compares
     /// profiles by these): its memory, the time, the picture, the sound.

@@ -218,6 +218,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-21 | wasm | the corpus under Node (`bench/wasm/corpus.sh`): each stretch from its saved state by the native program and by the module, the instructions made, the time, the saved state and what was observed compared | `jit`, `coarse`, `loose`: 36 stretches of 36 the same each | kept | 12b9ebc |
 | 2026-11-21 | wasm | a page (`bench/wasm/page`): the emulator in a worker, the picture on a canvas, keys; its emulator object driven from Node too (`smoke.mjs`) | under Node 22, `loose`, by the page's own object in 16 ms slices, drawing every frame: Lemmings 60 s emulated in 5.0 s (12 times real time, 46 M instructions a second, 4,649 frames); One Must Fall 100 s in 15.2 s (6.6 times) with Enter at 45 s, its main menu on the picture. The page itself not opened in a browser | kept | 4b3cda7 |
 | 2026-11-21 | measurement | how many runs the WebAssembly writer refuses (a 128-bit value: the double shifts, the wide divides) | `loose`, 600 M instructions from power-on, `MACHINE_JIT_WASM_CHECK`: Lemmings 95 runs of 95 written, Jetpack 105 of 105, One Must Fall 90 of 90 | nothing to gain in these games; 128-bit values not written | - |
+| 2026-11-22 | measurement | how compiled runs are left and what follows (the pool a run's shape could reach) | `loose`, 300 M to 600 M instructions from power-on: entries 2.5, 20.7, 13.4 M (Lemmings, Jetpack, One Must Fall): at 320 host instructions each 3%, 19%, 11% of the window. 96 to 100% of them go on to a compiled run; a way out has one target (two at most); none stopped for a deadline. Runs are 3 to 21 steps: a recording stops where a compiled run starts | measured; `experiments/2026-11-22-how-runs-are-left.patch` | - |
 
 ## Entries
 
@@ -3030,6 +3031,54 @@ bus cycles, the devices caught up to it) and the hops between runs.
   a 128-bit value (since a local's variable is declared only when
   used, 2026-11-21); writing them would gain nothing here. To be done
   when a program is found that refuses runs: the check says so.
+
+### 2026-11-22: how compiled runs are left, and what follows
+
+- Why: an entry into a compiled run is some 320 host instructions
+  (2026-11-20). Before a run is given another shape (both ways of a
+  branch in one run), how many entries that could take away: how runs
+  are left, and where to.
+- How: the generated `loose` crate with its dispatcher counting
+  (`experiments/2026-11-22-how-runs-are-left.patch`): at each return
+  from a run, whether at its end, at a step within it whose branch
+  went another way (a side exit), or stopped; the instruction left
+  at; whether what follows is a compiled run, and by what pc. A run to
+  600 M instructions less one to 300 M (the boot is not in it); host
+  instructions of the same window by `perf stat` of the build without
+  the counting.
+- Measured (Lemmings, Jetpack, One Must Fall):
+  entries 2.47, 20.65, 13.36 M; host instructions 26.5, 34.4, 39.8 G
+  (88.5, 114.5, 132.5 a guest instruction); so entries at 320 are 3.0,
+  19.2, 10.8% of the window.
+  What follows is a compiled run in 96 to 100% of each kind that
+  counts; a way out leads to one pc in 99 to 100% (to two in what is
+  left). Stopped within a run: 0, 0, 45.
+  Steps an entry: at the end 125, 20, 20; at a side exit 10, 4.7, 25.
+  Jetpack: a `ret` within a run 26% of entries (one routine, two
+  callers in turn: the run goes through the `ret` to the caller it was
+  recorded with), a near call at a run's end 26%, a far call 14%, a
+  far return 14%, a `jcc` within a run 14% (97% of them the way out
+  its run takes more than half the time).
+  One Must Fall: a `jcc` within a run 39% (56% of them over half of
+  their run's entries), a run ending at an `inc` 30% and at an ALU
+  instruction 11% (straight on into another run), a `jcc` at the end
+  9%.
+  Lemmings: a `loop` at the end 50%, a run ending at `cli` 35%.
+  Runs at the 64-step cap: none of these but one (1% of One Must
+  Fall).
+- What it says: almost the whole pool can be reached: no share of it
+  is interrupts or jumps to many places. And the runs are short (3 to
+  21 steps) not for the cap but because a recording stops where a
+  compiled run starts (`jit_lookup` closes it), so hot code is cut
+  where the first runs happened to begin, and a routine's return is
+  recorded into one caller. Three things, by size: runs that end
+  straight on into another, or at a call into one (Jetpack 40%, One
+  Must Fall 41%, Lemmings 35%); returns to a caller not the recorded
+  one (Jetpack 26%); a branch that goes both ways (One Must Fall some
+  17%, Jetpack little). The first two are how runs are recorded, not
+  what a run can hold.
+- Outcome: measured. Next: a recording that goes on through a
+  compiled run's start.
 
 ## Open leads
 

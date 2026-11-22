@@ -1,0 +1,147 @@
+# Applies to the crate `machine build --system At386Vga --profile loose` generates at 328e837 (bench/wasm/build.sh loose: target/wasm/gen-loose),
+# and to its runner's main.rs: how each compiled run is left and what follows (machine_at386_vga::exits::report).
+--- a/gen-loose/src/lib.rs	2026-11-21 18:15:57.764285269 -0800
++++ b/gen-loose/src/lib.rs	2026-11-22 00:11:53.989613237 -0800
+@@ -33079,16 +33079,24 @@
+             // a change since makes links and entries look at the key.)
+             self.tr_bus();
+             let found = if self.tr_prev != u32::MAX { self.jit_follow() } else { None };
++            let by_link = found.is_some();
+             let found = match found {
+                 Some(f) => Some(f),
+                 None if !self.tr_on => self.jit_lookup(),
+                 None => None,
+             };
++            exits::next(if found.is_none() { 0 } else if by_link { 1 } else { 2 }, self.r.EIP);
+             if let Some((c, len)) = found {
+                 if budget >= len {
+                     self.jit_left = budget;
+                     let slot = self.tr_cur as usize;
+                     let n = self.jit_enter(c, 0) as u64;
++                    if let Some(t) = self.traces.get(slot).and_then(|t| t.as_ref()) {
++                        let r = if len == 0 { 0 } else { (n % len) as usize };
++                        let kind = if n == 0 { 3 } else if r == 0 { 0 } else if t.steps.get(r).is_some_and(|s| s.l_start_ip == self.r.EIP) { 2 } else { 1 };
++                        let at = if kind == 0 { t.steps.len().saturating_sub(1) } else { r.saturating_sub(1) };
++                        exits::left(t.phys, at as u32, kind, n, len, || t.steps.get(at).map_or(String::new(), |s| format!("{:?}", s.instr)));
++                    }
+                     self.tr_stat[8] += n;
+                     self.tr_stat[9] += 1;
+                     if let Some(e) = self.jit_err.take() {
+@@ -33118,6 +33126,7 @@
+                 }
+             }
+         }
++        exits::stepped();
+         let was_halted = self.halted;
+         let r = self.step();
+         if was_halted && self.halted { self.bus.halted_cycle(); }
+@@ -52607,3 +52616,99 @@
+         }
+     }
+ }
++
++/// Measurement: how compiled runs are left and what follows.
++pub mod exits {
++    use std::cell::RefCell;
++    use std::collections::HashMap;
++    #[derive(Default)]
++    pub struct Site { pub n: u64, pub steps: u64, pub rounds: u64, pub next: [u64; 3], pub name: String, pub len: u64, pub targets: HashMap<u32, [u64; 2]> }
++    #[derive(Default)]
++    pub struct All { pub sites: HashMap<(u64, u32, u8), Site>, pub pending: Option<(u64, u32, u8)>, pub steps_between: u64, pub single: u64 }
++    thread_local! { pub static ALL: RefCell<All> = RefCell::new(All::default()); }
++    pub fn left(phys: u64, at: u32, kind: u8, n: u64, len: u64, name: impl FnOnce() -> String) {
++        ALL.with(|a| {
++            let mut a = a.borrow_mut();
++            let s = a.sites.entry((phys, at, kind)).or_insert_with(|| Site { name: name(), len, ..Default::default() });
++            s.n += 1;
++            s.steps += n;
++            if n > len { s.rounds += 1; }
++            a.pending = Some((phys, at, kind));
++        });
++    }
++    pub fn next(how: usize, pc: u32) {
++        ALL.with(|a| {
++            let mut a = a.borrow_mut();
++            if let Some(k) = a.pending.take() {
++                if let Some(s) = a.sites.get_mut(&k) {
++                    s.next[how] += 1;
++                    if s.targets.len() < 64 || s.targets.contains_key(&pc) {
++                        s.targets.entry(pc).or_default()[(how != 0) as usize] += 1;
++                    }
++                }
++            }
++        });
++    }
++    pub fn stepped() {
++        ALL.with(|a| a.borrow_mut().single += 1);
++    }
++    pub fn report() {
++        ALL.with(|a| {
++            let a = a.borrow();
++            let kinds = ["end", "side", "stopped", "refused"];
++            let total: u64 = a.sites.values().map(|s| s.n).sum();
++            println!("EXITS entries {total} dispatcher_steps {}", a.single);
++            for k in 0..4u8 {
++                let (mut n, mut st, mut nx, mut rounds) = (0u64, 0u64, [0u64; 3], 0u64);
++                for ((_, _, kk), s) in a.sites.iter() { if *kk == k { n += s.n; st += s.steps; rounds += s.rounds; for i in 0..3 { nx[i] += s.next[i]; } } }
++                println!("KIND {} entries {n} steps {st} went_round {rounds} next_uncompiled {} next_by_link {} next_by_lookup {}", kinds[k as usize], nx[0], nx[1], nx[2]);
++            }
++            // By the instruction left at, and how fixed the target is.
++            let mut by: HashMap<(u8, String), [u64; 6]> = HashMap::new();
++            // Each run's entries, over all the ways it is left.
++            let mut of_run: HashMap<u64, u64> = HashMap::new();
++            for ((phys, _, _), s) in a.sites.iter() { *of_run.entry(*phys).or_default() += s.n; }
++            // By the instruction left at: the entries of runs at the cap; those where this
++            // way out is over half of its run's entries, and over nine tenths.
++            let mut more: HashMap<(u8, String), [u64; 3]> = HashMap::new();
++            for ((phys, _, k), s) in a.sites.iter() {
++                let name: String = s.name.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or("").to_string();
++                let e = more.entry((*k, name)).or_default();
++                let all = of_run[phys];
++                if s.len >= 64 { e[0] += s.n; }
++                if s.n * 2 > all { e[1] += s.n; }
++                if s.n * 10 > all * 9 { e[2] += s.n; }
++            }
++            for ((k, name), e) in more.iter() {
++                println!("MORE {} {name} cap {} half {} most {}", kinds[*k as usize], e[0], e[1], e[2]);
++            }
++            for ((_, _, k), s) in a.sites.iter() {
++                let name: String = s.name.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or("").to_string();
++                let e = by.entry((*k, name)).or_default();
++                e[0] += s.n;
++                e[1] += s.next[1] + s.next[2];
++                // The entries that went to the site's most usual target, and to its two most usual.
++                let mut t: Vec<u64> = s.targets.values().map(|v| v[0] + v[1]).collect();
++                t.sort_unstable_by(|x, y| y.cmp(x));
++                e[2] += t.first().copied().unwrap_or(0);
++                e[3] += t.iter().take(2).sum::<u64>();
++                // ...to a compiled run, at the most usual target and the two.
++                let mut c: Vec<u64> = s.targets.values().map(|v| v[1]).collect();
++                c.sort_unstable_by(|x, y| y.cmp(x));
++                e[4] += c.first().copied().unwrap_or(0);
++                e[5] += c.iter().take(2).sum::<u64>();
++            }
++            let mut rows: Vec<_> = by.into_iter().collect();
++            rows.sort_by(|x, y| y.1[0].cmp(&x.1[0]));
++            for ((k, name), e) in rows.iter().take(40) {
++                println!("INSTR {} {name} entries {} next_compiled {} top1 {} top2 {} top1_compiled {} top2_compiled {}", kinds[*k as usize], e[0], e[1], e[2], e[3], e[4], e[5]);
++            }
++            let mut sites: Vec<_> = a.sites.iter().collect();
++            sites.sort_by(|x, y| y.1.n.cmp(&x.1.n));
++            for ((phys, at, k), s) in sites.iter().take(25) {
++                let name: String = s.name.chars().take(60).collect();
++                println!("SITE {phys:x}+{at}/{} {} entries {} steps {} round {} next {:?} targets {} {name}", s.len, kinds[*k as usize], s.n, s.steps, s.rounds, s.next, s.targets.len());
++            }
++        });
++    }
++}
+--- a/run-loose/src/main.rs	2026-11-21 22:41:54.481773008 -0800
++++ b/run-loose/src/main.rs	2026-11-22 00:03:01.499771008 -0800
+@@ -16,6 +16,7 @@
+     // gathering the observations is itself something the state holds.)
+     let (now, state) = (sys.now() as u64, at386_run::state_hash(&mut sys));
+     let seen = if a.len() > 6 { format!(" observed {:016x}", at386_run::observed(&mut sys)) } else { String::new() };
++    machine_at386_vga::exits::report();
+     println!("instructions {made} now {now} state {state:016x}{seen}");
+     // (`AT386_SAVE`: the saved state written there, as `run.mjs` writes it.)
+     if let Some(path) = std::env::var_os("AT386_SAVE") {

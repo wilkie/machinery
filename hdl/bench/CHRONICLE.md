@@ -217,6 +217,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-21 | measurement | where Node's time goes, and the threshold there (`jit_set_hot` for a host with no environment; `run.mjs` times the modules it makes) | `loose`, 600 M instructions from power-on, natively and under Node, at 16384, 4096, 1024, 256, 64 entries: One Must Fall 8.3 and 11.6 s, 6.8 and 12.4, 7.8 and 14.8, 11.2 and 18.5, 14.0 and 25.5; Jetpack 7.4 and 11.0, 6.6 and 12.0, 9.1 and 14.2, 10.2 and 21.2, 15.0 and 28.9; the same saved state by both in all ten. A module made in 0.7 to 1.6 ms (20 to 33 KB a run). One Must Fall under Node by where: the runner's loop (dispatcher, replay, devices in line) 36%, compiled runs 27%, the VGA's `write_byte` 10% | kept | 9f10759 |
 | 2026-11-21 | wasm | the corpus under Node (`bench/wasm/corpus.sh`): each stretch from its saved state by the native program and by the module, the instructions made, the time, the saved state and what was observed compared | `jit`, `coarse`, `loose`: 36 stretches of 36 the same each | kept | 12b9ebc |
 | 2026-11-21 | wasm | a page (`bench/wasm/page`): the emulator in a worker, the picture on a canvas, keys; its emulator object driven from Node too (`smoke.mjs`) | under Node 22, `loose`, by the page's own object in 16 ms slices, drawing every frame: Lemmings 60 s emulated in 5.0 s (12 times real time, 46 M instructions a second, 4,649 frames); One Must Fall 100 s in 15.2 s (6.6 times) with Enter at 45 s, its main menu on the picture. The page itself not opened in a browser | kept | 4b3cda7 |
+| 2026-11-21 | measurement | how many runs the WebAssembly writer refuses (a 128-bit value: the double shifts, the wide divides) | `loose`, 600 M instructions from power-on, `MACHINE_JIT_WASM_CHECK`: Lemmings 95 runs of 95 written, Jetpack 105 of 105, One Must Fall 90 of 90 | nothing to gain in these games; 128-bit values not written | - |
 
 ## Entries
 
@@ -3014,6 +3015,21 @@ bus cycles, the devices caught up to it) and the hops between runs.
 - Not tested: the page in a browser (none here): the worker's
   messages, the canvas, the keyboard's focus.
 - Outcome: kept.
+
+### 2026-11-21: how many runs the WebAssembly writer refuses
+
+- Why: the writer does not write a 128-bit value (`SHLD`, `SHRD`, the
+  wide divides): a run that needs one is refused and stays with the
+  interpreter under WebAssembly. Before writing them (an `I128` as two
+  `i64`s through every operation), how many runs that is.
+- Measured (`MACHINE_JIT_WASM_CHECK`, the native `loose`, free ROMs,
+  600 M instructions from power-on; each run compiled is written by
+  the writer too and what it needs said): Lemmings 95 runs of 95
+  written, Jetpack 105 of 105, One Must Fall 90 of 90.
+- Outcome: nothing changed. No run that gets hot in these games needs
+  a 128-bit value (since a local's variable is declared only when
+  used, 2026-11-21); writing them would gain nothing here. To be done
+  when a program is found that refuses runs: the check says so.
 
 ## Open leads
 

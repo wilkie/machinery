@@ -1,0 +1,93 @@
+# Applies to 417f0fa. MACHINE_GEN_THROUGH=1 at generation: every recording goes on through another run's start.
+diff --git a/hdl/crates/machine-model/src/gen/jit.rs b/hdl/crates/machine-model/src/gen/jit.rs
+index 991779d..d4e42a6 100644
+--- a/hdl/crates/machine-model/src/gen/jit.rs
++++ b/hdl/crates/machine-model/src/gen/jit.rs
+@@ -105,6 +105,7 @@ impl Gen<'_> {
+         }
+         let sync_run = self.sync_run;
+         let quantum = self.sync_quantum.unwrap_or(0);
++        let through = std::env::var_os("MACHINE_GEN_THROUGH").is_some();
+         let sync_block = self.sync_block;
+         let address = ident(&self.fns[&ist.address].name);
+         let Some(plan) = self.trace.as_ref() else { return Ok(()) };
+@@ -386,10 +387,19 @@ impl Gen<'_> {
+             // (The board's address key, looked at before a run is entered:
+             // a change since makes links and entries look at the key.)
+             self.tr_bus();
+-            let found = if self.tr_prev != u32::MAX {{ self.jit_follow() }} else {{ None }};
++            // (`MACHINE_GEN_THROUGH`: a run being recorded goes on through a
++            // compiled run's start: the step is made and recorded.)
++            let through = {through} && self.tr_rec.is_some() && self.fn_{address}().ok().is_some_and(|s| self.tr_follows(s as u64));
++            let found = if through {{
++                None
++            }} else if self.tr_prev != u32::MAX {{
++                self.jit_follow()
++            }} else {{
++                None
++            }};
+             let found = match found {{
+                 Some(f) => Some(f),
+-                None if !self.tr_on => self.jit_lookup(),
++                None if !self.tr_on && !through => self.jit_lookup(),
+                 None => None,
+             }};
+             if let Some((c, len)) = found {{
+diff --git a/hdl/crates/machine-model/src/gen/trace.rs b/hdl/crates/machine-model/src/gen/trace.rs
+index 40f0043..3692d3b 100644
+--- a/hdl/crates/machine-model/src/gen/trace.rs
++++ b/hdl/crates/machine-model/src/gen/trace.rs
+@@ -594,6 +594,7 @@ impl Gen<'_> {
+         // (`MACHINE_GEN_STEPS`: runs of at most so many instructions, to
+         // measure what entering a run costs.)
+         let steps_cap: usize = std::env::var("MACHINE_GEN_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(STEPS);
++        let through = std::env::var_os("MACHINE_GEN_THROUGH").is_some();
+         let (mut_t, count_replayed) = if self.jit { ("mut ", "        t.replayed += n;\n") } else { ("", "") };
+         // The replay loop under the JIT core's concessions, as compiled
+         // code has them: `events: block`, the boundary asked at a run's
+@@ -860,6 +861,11 @@ impl Gen<'_> {
+     /// linked from the run before), and its first instruction.
+     #[inline]
+     fn trace_enter(&mut self, start: u64) -> Option<(u64, Result<(), Fault>)> {{
++        // (`MACHINE_GEN_THROUGH`: a run being recorded goes on through
++        // another's start.)
++        if {through} && self.tr_follows(start) {{
++            return None;
++        }}
+         let slot = Self::tr_slot(start, self.tr_bkey);
+         let pc = self.r.{pc0} as u64;
+         let ep = self.tr_epoch;
+@@ -888,6 +894,18 @@ impl Gen<'_> {
+         self.tr_w = u64::MAX;
+         self.trace_go()
+     }}
++    /// The instruction at `start` follows on in the run being recorded
++    /// (`trace_note`).
++    #[inline]
++    fn tr_follows(&mut self, start: u64) -> bool {{
++        match self.tr_rec.as_ref() {{
++            Some(t) => {{
++                let off = start.wrapping_sub(t.phys);
++                t.steps.len() < {steps_cap} && start >> 12 == t.phys >> 12 && self.r.{pc0} as u64 == t.pc.wrapping_add(off) && self.tr_epoch == self.tr_rec_ep && !t.steps.iter().any(|s| s.off as i64 as u64 == off) && (self.bus.{sp}_code_stamp(t.page) == t.stamp || self.bus.{sp}_code_fresh(t.page, t.mask, t.stamp))
++            }}
++            None => false,
++        }}
++    }}
+     /// The instruction at `start` is about to be decoded: record it, in the
+     /// run being recorded if it follows on, else in a new one. It follows
+     /// on wherever the step before led in the run's page (a jump, a call
+@@ -902,13 +920,7 @@ impl Gen<'_> {
+         self.tr_prev = u32::MAX;
+         // (Its code as recorded holds: the page unwritten, or none of the
+         // blocks it has so far, as `tr_fresh` asks of a run.)
+-        let follows = match self.tr_rec.as_ref() {{
+-            Some(t) => {{
+-                let off = start.wrapping_sub(t.phys);
+-                t.steps.len() < {steps_cap} && start >> 12 == t.phys >> 12 && self.r.{pc0} as u64 == t.pc.wrapping_add(off) && self.tr_epoch == self.tr_rec_ep && !t.steps.iter().any(|s| s.off as i64 as u64 == off) && (self.bus.{sp}_code_stamp(t.page) == t.stamp || self.bus.{sp}_code_fresh(t.page, t.mask, t.stamp))
+-            }}
+-            None => false,
+-        }};
++        let follows = self.tr_follows(start);
+         if follows {{
+             if let Some(t) = self.tr_rec.as_mut() {{
+                 t.stamp = self.bus.{sp}_code_stamp(t.page);

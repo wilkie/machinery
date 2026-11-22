@@ -1,0 +1,205 @@
+# Applies to 417f0fa. MACHINE_GEN_THROUGH=N at generation: a compiled run whose code has made N steps a step is
+# recorded again from its start, through other runs' starts, and compiled again (the chronicle's third form; the
+# second marked the run in jit_lookup where it is first compiled, cold == Some(true), not by t.exec).
+diff --git a/hdl/crates/machine-model/src/gen.rs b/hdl/crates/machine-model/src/gen.rs
+index 6a44c40..9c69252 100644
+--- a/hdl/crates/machine-model/src/gen.rs
++++ b/hdl/crates/machine-model/src/gen.rs
+@@ -2030,6 +2030,9 @@ impl<'a> Gen<'a> {
+             None => "u8",
+         };
+         if self.jit {
++            if std::env::var_os("MACHINE_GEN_THROUGH").is_some() {
++                self.out.push_str("thread_local! {\n    /// (`MACHINE_GEN_THROUGH`) A hot run is being recorded again, through\n    /// other runs' starts; and the run it was.\n    static TR_THROUGH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };\n    static TR_OLD: std::cell::RefCell<Option<Trace>> = const { std::cell::RefCell::new(None) };\n}\n");
++            }
+             self.out.push_str("/// The entries before a run is compiled, given by the host (`jit_set_hot`;\n/// 0: not given).\nstatic JIT_HOT_GIVEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);\n");
+             self.out.push_str("/// How a board keeps time, for the JIT core's compiled steps to keep it\n/// too (`Bus::jit_board`). Offsets are within the bus.\n#[derive(Clone, Copy, Debug)]\npub struct JitBoard {\n    /// The time (a `u64`), the time spent fetching code (`u64`), and the\n    /// unit code was last fetched from (`u64`).\n    pub now: usize,\n    pub code_time: usize,\n    pub direct_code: usize,\n    /// Code-write counters (`u64`): their sum is the code-write count.\n    pub writes: &'static [usize],\n    /// The time of a processor clock.\n    pub clock: u64,\n    /// Code fetches are serial: the instruction's cycles follow them.\n    pub serial: bool,\n    /// `after_step` has nothing to do before this deadline (a `u64`)\n    /// unless a signal edge waits; None: it always may.\n    pub due: Option<usize>,\n    /// Whether a signal edge waits (a bool).\n    pub pending: usize,\n    /// Signal edges can be waiting (after a bus access).\n    pub events: bool,\n    /// No device is caught up by `after_step`: it only delivers edges.\n    pub idle: bool,\n}\n/// A range of the istream space's direct memory, for the JIT core's\n/// compiled accesses (`Bus::jit_mems`): addresses (after `amask`) from `lo`\n/// to `hi` are bytes at `cells[addr & mask]`, `cells` the pointer in slot\n/// `cells` of `Bus::jit_mem_ptrs`. A read costs `read`, a write `write` (None:\n/// not written directly); a write to recorded code hits the code bitmap in\n/// slot `code` (`Bus::jit_code_hit` with `mem`).\n#[derive(Clone, Copy, Debug)]\npub struct JitMem {\n    pub amask: u64,\n    pub lo: u64,\n    pub hi: u64,\n    pub mask: u64,\n    pub read: u64,\n    pub write: Option<u64>,\n    /// Bytes a bus unit holds (an access costs each unit it spans).\n    pub unit: u64,\n    pub cells: usize,\n    pub code: Option<usize>,\n    pub mem: u32,\n}\nthread_local! {\n    /// The mask the processor's address hook makes for the run being\n    /// compiled (`Bus::<space>_addr_mask`): its direct accesses go through\n    /// it (0: by the bus).\n    pub static JIT_GATE: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };\n    /// For `MACHINE_JIT_STEPS`: the IR's length where the step being\n    /// emitted passed its gate, its fetch and its semantics.\n    pub static JIT_PHASE: std::cell::Cell<[usize; 3]> = const { std::cell::Cell::new([0; 3]) };\n}\n");
+         }
+diff --git a/hdl/crates/machine-model/src/gen/jit.rs b/hdl/crates/machine-model/src/gen/jit.rs
+index 991779d..affc0b8 100644
+--- a/hdl/crates/machine-model/src/gen/jit.rs
++++ b/hdl/crates/machine-model/src/gen/jit.rs
+@@ -67,14 +67,14 @@ impl Gen<'_> {
+         if !self.jit {
+             return "";
+         }
+-        "    /// Compiled code for the run after its first instruction, what each\n    /// of its steps was compiled with, and how often the run has been\n    /// entered.\n    pub code: machine_jit::Code,\n    pub jit_steps: Vec<JitStep>,\n    pub hits: u32,\n    /// Entries its guard turned away: past a few, it is compiled again\n    /// for the values then.\n    pub guard_fails: u32,\n    /// The steps its compiled code has made, and the tier it is compiled\n    /// at (0 quick; past `HOT2` steps a step, compiled again optimised).\n    pub exec: u64,\n    pub tier: u8,\n    /// Every entry at its start, and how often it was recorded again over\n    /// itself, kept through that (`trace_report`).\n    pub seen: u64,\n    pub again: u32,\n    /// The steps of it made by the replay loop, not by compiled code.\n    pub replayed: u64,\n"
++        "    /// Compiled code for the run after its first instruction, what each\n    /// of its steps was compiled with, and how often the run has been\n    /// entered.\n    pub code: machine_jit::Code,\n    pub jit_steps: Vec<JitStep>,\n    pub hits: u32,\n    /// Entries its guard turned away: past a few, it is compiled again\n    /// for the values then.\n    pub guard_fails: u32,\n    /// The steps its compiled code has made, and the tier it is compiled\n    /// at (0 quick; past `HOT2` steps a step, compiled again optimised).\n    pub exec: u64,\n    pub tier: u8,\n    /// Every entry at its start, and how often it was recorded again over\n    /// itself, kept through that (`trace_report`).\n    pub seen: u64,\n    pub again: u32,\n    /// The steps of it made by the replay loop, not by compiled code.\n    pub replayed: u64,\n    /// Recorded again when it became hot (`MACHINE_GEN_THROUGH`).\n    pub reformed: bool,\n"
+     }
+ 
+     pub(crate) fn jit_trace_init(&self) -> &'static str {
+         if !self.jit {
+             return "";
+         }
+-        "code: machine_jit::Code::default(), jit_steps: Vec::new(), hits: 0, guard_fails: 0, exec: 0, tier: 0, seen: 0, again: 0, replayed: 0, "
++        "code: machine_jit::Code::default(), jit_steps: Vec::new(), hits: 0, guard_fails: 0, exec: 0, tier: 0, seen: 0, again: 0, replayed: 0, reformed: false, "
+     }
+ 
+     /// What a compiled step is compiled with (beside the trace types).
+@@ -105,6 +105,24 @@ impl Gen<'_> {
+         }
+         let sync_run = self.sync_run;
+         let quantum = self.sync_quantum.unwrap_or(0);
++        // (`MACHINE_GEN_THROUGH`: a run that becomes hot is recorded again
++        // from its start, through other runs' starts, and that is what is
++        // compiled.)
++        let through = std::env::var_os("MACHINE_GEN_THROUGH").is_some();
++        let through_on = if through { "TR_THROUGH.get()" } else { "false" };
++        // (Its value: the steps a step a compiled run has made when it is
++        // recorded again.)
++        let through_at: u64 = std::env::var("MACHINE_GEN_THROUGH").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
++        let reform = if through {
++            format!("                            }} else if !t.reformed && t.exec >= {through_at}u64.saturating_mul(t.steps.len() as u64) {{\n                                reform = true;\n                                false\n")
++        } else {
++            String::new()
++        };
++        let reform_do = if through {
++            "                    if reform {\n                        self.trace_close();\n                        self.tr_old_back();\n                        let o = self.traces[slot].take();\n                        TR_OLD.with(|c| *c.borrow_mut() = o);\n                        self.tr_on = false;\n                        self.tr_prev = u32::MAX;\n                    }\n"
++        } else {
++            ""
++        };
+         let sync_block = self.sync_block;
+         let address = ident(&self.fns[&ist.address].name);
+         let Some(plan) = self.trace.as_ref() else { return Ok(()) };
+@@ -386,10 +404,19 @@ impl Gen<'_> {
+             // (The board's address key, looked at before a run is entered:
+             // a change since makes links and entries look at the key.)
+             self.tr_bus();
+-            let found = if self.tr_prev != u32::MAX {{ self.jit_follow() }} else {{ None }};
++            // (`MACHINE_GEN_THROUGH`: a run being recorded goes on through a
++            // compiled run's start: the step is made and recorded.)
++            let through = {through_on} && self.tr_rec.is_some() && self.fn_{address}().ok().is_some_and(|s| self.tr_follows(s as u64));
++            let found = if through {{
++                None
++            }} else if self.tr_prev != u32::MAX {{
++                self.jit_follow()
++            }} else {{
++                None
++            }};
+             let found = match found {{
+                 Some(f) => Some(f),
+-                None if !self.tr_on => self.jit_lookup(),
++                None if !self.tr_on && !through => self.jit_lookup(),
+                 None => None,
+             }};
+             if let Some((c, len)) = found {{
+@@ -404,13 +431,15 @@ impl Gen<'_> {
+                     }}
+                     // Hot enough to pay for the optimiser: compiled again,
+                     // at the optimised tier.
++                    #[allow(unused_mut, unused_variables)]
++                    let mut reform = false;
+                     let again = match self.traces.get_mut(slot).and_then(|t| t.as_mut()) {{
+                         Some(t) if t.tier == 0 && t.code.addr() == Some(c) => {{
+                             t.exec = t.exec.saturating_add(n);
+                             if t.exec >= Self::jit_hot2().saturating_mul(t.steps.len() as u64) {{
+                                 t.tier = 1;
+                                 true
+-                            }} else {{
++{reform}                            }} else {{
+                                 false
+                             }}
+                         }}
+@@ -420,7 +449,7 @@ impl Gen<'_> {
+                         self.tr_stat[6] += 1;
+                         self.jit_compile(slot);
+                     }}
+-                    if n > 0 {{
++{reform_do}                    if n > 0 {{
+                         return Ok(n);
+                     }}
+                 }}
+diff --git a/hdl/crates/machine-model/src/gen/trace.rs b/hdl/crates/machine-model/src/gen/trace.rs
+index 40f0043..e2e4aa8 100644
+--- a/hdl/crates/machine-model/src/gen/trace.rs
++++ b/hdl/crates/machine-model/src/gen/trace.rs
+@@ -594,6 +594,22 @@ impl Gen<'_> {
+         // (`MACHINE_GEN_STEPS`: runs of at most so many instructions, to
+         // measure what entering a run costs.)
+         let steps_cap: usize = std::env::var("MACHINE_GEN_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(STEPS);
++        let through = std::env::var_os("MACHINE_GEN_THROUGH").is_some() && self.jit;
++        let through_on = if through { "TR_THROUGH.get()" } else { "false" };
++        // A hot run recorded again: begun (the run it was is in hand), and
++        // closed: kept if it is no shorter than the run it was, which else
++        // goes back; either is compiled at its next entry.
++        let through_begin = if through { "            if self.tr_rec.is_some() && TR_OLD.with(|o| o.borrow().is_some()) { TR_THROUGH.set(true); } else { self.tr_old_back(); }\n" } else { "" };
++        let through_close = if through {
++            "        if TR_THROUGH.replace(false) {\n            if let Some(mut o) = TR_OLD.with(|o| o.borrow_mut().take()) {\n                let better = matches!(self.tr_rec.as_ref(), Some(t) if t.phys == o.phys && t.pc == o.pc && t.key == o.key && t.steps.len() >= o.steps.len());\n                if better {\n                    if let Some(t) = self.tr_rec.as_mut() { t.hits = Self::jit_hot() - 1; t.seen = o.seen; t.replayed = o.replayed; t.reformed = true; }\n                } else {\n                    self.tr_rec = None;\n                    o.reformed = true;\n                    let slot = Self::tr_slot(o.phys, o.key.bus);\n                    if self.traces[slot].is_none() { self.traces[slot] = Some(o); }\n                    return;\n                }\n            }\n        }\n"
++        } else { "" };
++        // (A run recorded again when hot is not recorded over: a loop's
++        // next round starts a recording at its start before the first is
++        // kept.)
++        let through_keep = if through { "                if matches!(self.traces[slot].as_ref(), Some(o) if o.reformed && o.phys == t.phys && o.pc == t.pc && o.key == t.key) { return; }\n" } else { "" };
++        let through_fns = if through {
++            "    /// The run a recording was to replace, back in its place.\n    fn tr_old_back(&mut self) {\n        if let Some(mut o) = TR_OLD.with(|o| o.borrow_mut().take()) {\n            o.reformed = true;\n            let slot = Self::tr_slot(o.phys, o.key.bus);\n            if self.traces[slot].is_none() { self.traces[slot] = Some(o); }\n        }\n    }\n"
++        } else { "" };
+         let (mut_t, count_replayed) = if self.jit { ("mut ", "        t.replayed += n;\n") } else { ("", "") };
+         // The replay loop under the JIT core's concessions, as compiled
+         // code has them: `events: block`, the boundary asked at a run's
+@@ -860,6 +876,11 @@ impl Gen<'_> {
+     /// linked from the run before), and its first instruction.
+     #[inline]
+     fn trace_enter(&mut self, start: u64) -> Option<(u64, Result<(), Fault>)> {{
++        // (`MACHINE_GEN_THROUGH`: a run being recorded goes on through
++        // another's start.)
++        if {through_on} && self.tr_follows(start) {{
++            return None;
++        }}
+         let slot = Self::tr_slot(start, self.tr_bkey);
+         let pc = self.r.{pc0} as u64;
+         let ep = self.tr_epoch;
+@@ -888,6 +909,18 @@ impl Gen<'_> {
+         self.tr_w = u64::MAX;
+         self.trace_go()
+     }}
++    /// The instruction at `start` follows on in the run being recorded
++    /// (`trace_note`).
++    #[inline]
++    fn tr_follows(&mut self, start: u64) -> bool {{
++        match self.tr_rec.as_ref() {{
++            Some(t) => {{
++                let off = start.wrapping_sub(t.phys);
++                t.steps.len() < {steps_cap} && start >> 12 == t.phys >> 12 && self.r.{pc0} as u64 == t.pc.wrapping_add(off) && self.tr_epoch == self.tr_rec_ep && !t.steps.iter().any(|s| s.off as i64 as u64 == off) && (self.bus.{sp}_code_stamp(t.page) == t.stamp || self.bus.{sp}_code_fresh(t.page, t.mask, t.stamp))
++            }}
++            None => false,
++        }}
++    }}
+     /// The instruction at `start` is about to be decoded: record it, in the
+     /// run being recorded if it follows on, else in a new one. It follows
+     /// on wherever the step before led in the run's page (a jump, a call
+@@ -902,13 +935,7 @@ impl Gen<'_> {
+         self.tr_prev = u32::MAX;
+         // (Its code as recorded holds: the page unwritten, or none of the
+         // blocks it has so far, as `tr_fresh` asks of a run.)
+-        let follows = match self.tr_rec.as_ref() {{
+-            Some(t) => {{
+-                let off = start.wrapping_sub(t.phys);
+-                t.steps.len() < {steps_cap} && start >> 12 == t.phys >> 12 && self.r.{pc0} as u64 == t.pc.wrapping_add(off) && self.tr_epoch == self.tr_rec_ep && !t.steps.iter().any(|s| s.off as i64 as u64 == off) && (self.bus.{sp}_code_stamp(t.page) == t.stamp || self.bus.{sp}_code_fresh(t.page, t.mask, t.stamp))
+-            }}
+-            None => false,
+-        }};
++        let follows = self.tr_follows(start);
+         if follows {{
+             if let Some(t) = self.tr_rec.as_mut() {{
+                 t.stamp = self.bus.{sp}_code_stamp(t.page);
+@@ -921,16 +948,16 @@ impl Gen<'_> {
+                 self.tr_rec = Some(Trace {{ phys: start, pc: self.r.{pc0} as u64, key: self.tkey(), page, stamp, mask: 0, ok_ep: self.tr_epoch, links: [TLink::default(); 2], {jit_init}steps: Vec::new() }});
+                 self.tr_rec_ep = self.tr_epoch;
+             }}
+-        }}
++{through_begin}        }}
+         self.tr_phys = start;
+         self.tr_rec_now = self.tr_rec.is_some();
+     }}
+     /// The run being recorded, kept.
+-    fn trace_close(&mut self) {{
+-        if let Some(mut t) = self.tr_rec.take() {{
++{through_fns}    fn trace_close(&mut self) {{
++{through_close}        if let Some(mut t) = self.tr_rec.take() {{
+             if !t.steps.is_empty() {{
+                 let slot = Self::tr_slot(t.phys, t.key.bus);
+-                if (self.tr_on && self.tr_cur as usize == slot) || self.tr_prev as usize == slot {{
++{through_keep}                if (self.tr_on && self.tr_cur as usize == slot) || self.tr_prev as usize == slot {{
+                     self.tr_on = false;
+                     self.tr_prev = u32::MAX;
+                 }}

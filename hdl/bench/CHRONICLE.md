@@ -219,6 +219,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-21 | wasm | a page (`bench/wasm/page`): the emulator in a worker, the picture on a canvas, keys; its emulator object driven from Node too (`smoke.mjs`) | under Node 22, `loose`, by the page's own object in 16 ms slices, drawing every frame: Lemmings 60 s emulated in 5.0 s (12 times real time, 46 M instructions a second, 4,649 frames); One Must Fall 100 s in 15.2 s (6.6 times) with Enter at 45 s, its main menu on the picture. The page itself not opened in a browser | kept | 4b3cda7 |
 | 2026-11-21 | measurement | how many runs the WebAssembly writer refuses (a 128-bit value: the double shifts, the wide divides) | `loose`, 600 M instructions from power-on, `MACHINE_JIT_WASM_CHECK`: Lemmings 95 runs of 95 written, Jetpack 105 of 105, One Must Fall 90 of 90 | nothing to gain in these games; 128-bit values not written | - |
 | 2026-11-22 | measurement | how compiled runs are left and what follows (the pool a run's shape could reach) | `loose`, 300 M to 600 M instructions from power-on: entries 2.5, 20.7, 13.4 M (Lemmings, Jetpack, One Must Fall): at 320 host instructions each 3%, 19%, 11% of the window. 96 to 100% of them go on to a compiled run; a way out has one target (two at most); none stopped for a deadline. Runs are 3 to 21 steps: a recording stops where a compiled run starts | measured; `experiments/2026-11-22-how-runs-are-left.patch` | - |
+| 2026-11-22 | JIT | longer runs: a recording that goes on through another run's start (every recording; a run when first compiled; a compiled run after N steps a step) | corpus, `loose`, host instructions a guest instruction (Jetpack, Lemmings, One Must Fall), 117.3, 107.1, 141.7 before: every recording 113.8, 106.8, 169.1; when first compiled 110.6, 109.1, 145.5; after 100,000 111.9, 110.4, 143.3; 20,000 129.5, 111.3, 153.6; 500,000 126.9, 108.2, 141.8; 2,000,000 118.1, 107.5, 142.3. Entries fall 35 to 44%; the longer compiles and the code recorded anew cost what they save | not kept; `experiments/2026-11-22-record-through-starts.patch`, `2026-11-22-rerecord-hot-runs.patch` | - |
 
 ## Entries
 
@@ -3079,6 +3080,52 @@ bus cycles, the devices caught up to it) and the hops between runs.
   what a run can hold.
 - Outcome: measured. Next: a recording that goes on through a
   compiled run's start.
+
+### 2026-11-22: longer runs, by recording through other runs' starts
+
+- Why: entries into compiled runs are 3, 19 and 11% of the games'
+  windows, and runs are short because a recording stops where a run
+  already starts (the entry before).
+- Three forms, each a switch at generation (`MACHINE_GEN_THROUGH`),
+  all measured by the corpus benchmark (`loose`; host instructions a
+  guest instruction; Jetpack, Lemmings, One Must Fall; 117.3, 107.1,
+  141.7 without):
+  1. Every recording goes on through another run's start (to the cap,
+     the page's end, a step already in it): 113.8, 106.8, 169.1
+     (`coarse` 128.2, 111.5, 161.9 to 123.0, 111.1, 191.2). One Must
+     Fall to 600 M instructions: entries 20.4 M to 13.2 M, but steps
+     replayed 80 M to 127 M: a run not hot enough to compile now
+     replays up to 64 steps of code that ran compiled.
+  2. A run recorded again, so, when it is first compiled (the run it
+     was kept if the new one is shorter; a run recorded again not
+     recorded over, or a loop goes cold for ever: first tried without,
+     260 to 470): 110.6, 109.1, 145.5 (`coarse` 121.4, 113.4, 174.0).
+     One Must Fall to 600 M: entries 20.4 M to 11.3 M, steps replayed
+     and compiles as before (79 M; 243 for 234). In play better (One
+     Must Fall's last three windows 74, 80, 77 to 72, 77, 71; Jetpack's
+     dearest 131, 122, 203 to 110, 107, 170), loading worse: 300 M to
+     360 M of One Must Fall, 10.7 G host instructions to 12.2 G: the
+     compiles there 34 of 575 steps in 267 ms to 41 of 1,341 steps in
+     557 ms, the entries saved 0.9 M (0.3 G). A step more in a run is
+     some 2 M host instructions to compile. With runs capped at 32:
+     111.7, 108.6, 146.3; at 20: 116.1, 110.3, 151.3.
+  3. A compiled run recorded again when its code has made N steps a
+     step (two compiles for such a run): N 20,000: 129.5, 111.3, 153.6;
+     100,000: 111.9, 110.4, 143.3; 500,000: 126.9, 108.2, 141.8;
+     2,000,000: 118.1, 107.5, 142.3. Not monotonic: at 20,000 and
+     500,000 four of Jetpack's windows are 30 to 60% dearer (99, 163,
+     70, 113 to 139, 189, 116, 145), at 100,000 they are not. Not run
+     down; the likely cause is that the new recording is one sample of
+     the path, and where it takes the less usual way the run is left
+     early for code that has no run and is replayed until hot.
+- Exactness: not looked at (nothing kept).
+- Outcome: not kept. The entries can be taken away (35 to 44% of them
+  by this alone), and Jetpack gains 5% and up to 16% in play; but a
+  longer run is paid for at compile, and where the code is new
+  (loading) or the entries few (Lemmings) that is a loss; and a run
+  recorded once more is as much at the mercy of when it is recorded
+  as the first. What this needs is what the first tier needed: a
+  compile that costs a tenth of what it does.
 
 ## Open leads
 

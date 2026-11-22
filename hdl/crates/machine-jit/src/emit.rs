@@ -736,6 +736,14 @@ impl<'a> Em<'a> {
         cv.budget(self.b, m);
     }
 
+    /// The time field was moved on by other than ticks (a kernel's
+    /// elements' time added to it): the field holds what is owed, and the
+    /// ticks left before the deadline are worked out again from it.
+    pub fn clock_again(&mut self) {
+        self.clock_settle();
+        self.clock_budget();
+    }
+
     /// The code reads or writes the bytes at `off` (`len` wide): the field
     /// holds the time first when they meet it (the ticks left counted
     /// from it).

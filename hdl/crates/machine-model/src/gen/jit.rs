@@ -1406,6 +1406,10 @@ impl Gen<'_> {
                     let n0 = e.read(&now_p);
                     let n1 = e.op(machine_jit::Op::Add, n0, dt, machine_jit::N::U64);
                     e.store(bus + b.now, machine_jit::N::U64, n1);
+                    // (The ticks left before the devices' deadline, from the
+                    // time as it now is: the elements after the kernel's
+                    // stop at it.)
+                    e.clock_again();
                     let r = e.cast(r, machine_jit::N::U64, machine_jit::N::U32);
                     let tt = e.get(times);
                     let tt = e.op(machine_jit::Op::Add, tt, r, machine_jit::N::U32);

@@ -1,0 +1,45 @@
+// The emulator in a worker: it runs emulated time as the clock passes,
+// posts the picture when the VGA has drawn another frame, and takes keys.
+import { createEmulator, keyCodes } from './emu.js';
+
+let emu = null;
+let last = 0;
+let shown = -1;
+let steps = 0;
+let since = 0;
+
+function tick() {
+  const now = performance.now();
+  // As much emulated time as has passed (not more than 50 ms at once: a
+  // host that cannot keep up runs slow, it does not fall further behind).
+  const ms = Math.min(now - last, 50);
+  last = now;
+  steps += emu.runMs(ms);
+  const f = emu.frames();
+  if (f !== shown) {
+    shown = f;
+    const { width, height, data } = emu.picture();
+    if (width > 0) postMessage({ type: 'frame', width, height, data: data.slice() });
+  }
+  if (now - since >= 1000) {
+    postMessage({ type: 'status', mips: steps / (now - since) / 1e3, seconds: emu.seconds(), ...emu.stats });
+    steps = 0;
+    since = now;
+  }
+  setTimeout(tick, 0);
+}
+
+onmessage = async ({ data }) => {
+  if (data.type === 'start') {
+    try {
+      emu = await createEmulator(data.module, data.media);
+      last = since = performance.now();
+      postMessage({ type: 'started' });
+      tick();
+    } catch (e) {
+      postMessage({ type: 'error', message: String(e) });
+    }
+  } else if (data.type === 'key' && emu) {
+    for (const c of keyCodes(data.code, data.down)) emu.key(c);
+  }
+};

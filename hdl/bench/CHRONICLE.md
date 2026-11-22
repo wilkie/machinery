@@ -216,6 +216,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-21 | JIT | after a bulk kernel the ticks left before the devices' deadline are worked out again (`Em::clock_again`): the elements after the kernel's stop at it | the corpus from power-on (Jetpack, Lemmings, One Must Fall): `coarse` 128.2, 111.5, 163.3 to 128.2, 111.6, 161.9; `loose` 117.3, 107.1, 146.1 to 117.3, 107.1, 141.7; `jit` the same; `blocks` 134.0, 150.3, 177.8 with it. The contracts hold; `coarse` and `loose` under Node as natively | kept | 3d8c252 |
 | 2026-11-21 | measurement | where Node's time goes, and the threshold there (`jit_set_hot` for a host with no environment; `run.mjs` times the modules it makes) | `loose`, 600 M instructions from power-on, natively and under Node, at 16384, 4096, 1024, 256, 64 entries: One Must Fall 8.3 and 11.6 s, 6.8 and 12.4, 7.8 and 14.8, 11.2 and 18.5, 14.0 and 25.5; Jetpack 7.4 and 11.0, 6.6 and 12.0, 9.1 and 14.2, 10.2 and 21.2, 15.0 and 28.9; the same saved state by both in all ten. A module made in 0.7 to 1.6 ms (20 to 33 KB a run). One Must Fall under Node by where: the runner's loop (dispatcher, replay, devices in line) 36%, compiled runs 27%, the VGA's `write_byte` 10% | kept | 9f10759 |
 | 2026-11-21 | wasm | the corpus under Node (`bench/wasm/corpus.sh`): each stretch from its saved state by the native program and by the module, the instructions made, the time, the saved state and what was observed compared | `jit`, `coarse`, `loose`: 36 stretches of 36 the same each | kept | 12b9ebc |
+| 2026-11-21 | wasm | a page (`bench/wasm/page`): the emulator in a worker, the picture on a canvas, keys; its emulator object driven from Node too (`smoke.mjs`) | under Node 22, `loose`, by the page's own object in 16 ms slices, drawing every frame: Lemmings 60 s emulated in 5.0 s (12 times real time, 46 M instructions a second, 4,649 frames); One Must Fall 100 s in 15.2 s (6.6 times) with Enter at 45 s, its main menu on the picture. The page itself not opened in a browser | kept | THIS |
 
 ## Entries
 
@@ -2982,6 +2983,36 @@ bus cycles, the devices caught up to it) and the hops between runs.
   machine in these profiles. Not built for `wasm32`: `blocks`, `lazy`,
   `trusting`. Natively the contracts hold and the round passes
   (`Run::bytes`).
+- Outcome: kept.
+
+### 2026-11-21: a page
+
+- Why: the machine runs under Node as it does natively; the first
+  thing to look at.
+- Change: `at386_wasm.rs` exports what a page needs: `at_run_ms` (so
+  much emulated time), `at_seconds`, `at_key` (a set-1 code),
+  `at_draw`, the picture (`at_frame`, its width and height,
+  `at_frames`). `bench/wasm/page`: `emu.js` (the module as an object:
+  run, keys, the picture as RGBA; the JIT core's host side, a run's
+  module made and installed synchronously; a keyboard event's `code`
+  as set-1 codes); `worker.js` (the emulator in a worker: emulated
+  time as the clock passes, at most 50 ms at once; a frame posted when
+  the VGA has drawn one; keys taken); `index.html` and `main.js` (a
+  module and a disk chosen, a canvas, a line of status); `serve.sh`
+  (a directory of links to the page, the modules and the media,
+  served on localhost by Python); `smoke.mjs` (the same `emu.js`
+  driven from Node, keys at their times, the last picture written).
+  No sound. A worker, because a page's main thread may not make a
+  module synchronously.
+- Measured (`smoke.mjs`, Node 22, `loose`, free ROMs, 16 ms slices,
+  drawing every frame, one run each): Lemmings to 60 s emulated in
+  5.0 s (12 times real time; 46 M instructions a second; 4,649
+  frames; 68 runs compiled); One Must Fall to 100 s in 15.2 s (6.6
+  times; 29 M a second; 228 runs) with Enter at 45 s, and in 7.7 s
+  without it. The pictures looked at: Lemmings' menu; One Must Fall's
+  main menu with the key and its launcher's without: the key arrives.
+- Not tested: the page in a browser (none here): the worker's
+  messages, the canvas, the keyboard's focus.
 - Outcome: kept.
 
 ## Open leads

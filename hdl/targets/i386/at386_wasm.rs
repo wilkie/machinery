@@ -69,6 +69,26 @@ pub fn machine(bios: &[u8], vga: &[u8], disk: &[u8], hd: &[u8]) -> System {
     sys
 }
 
+/// So much emulated time more, in milliseconds (at most `steps`
+/// instructions): the instructions made.
+pub fn run_ms(sys: &mut System, ms: f64, steps: u64) -> u64 {
+    let until = sys.seconds() + ms / 1000.0;
+    let mut made = 0;
+    while made < steps && sys.seconds() < until {
+        match sys.run_until(steps - made, |s| s.seconds() >= until) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => made += n,
+        }
+    }
+    made
+}
+
+/// A key's code to the keyboard (set 1: a make code, or with bit 7 a
+/// break code; `E0` before an extended key's).
+pub fn key(sys: &mut System, code: u8) {
+    sys.with_kbc(|kb, ctx| kb.fn_key(ctx, code));
+}
+
 /// The machine goes on from a saved state (`System::save_state`: any
 /// profile's), what an observer sees of it recorded from here
 /// (`observed`), drawing every frame. False if the state does not load.
@@ -191,6 +211,58 @@ mod exports {
         let s = |p: *const u8, n: usize| if n == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(p, n) } };
         let sys = machine(s(bios, bios_len), s(vga, vga_len), s(disk, disk_len), s(hd, hd_len));
         SYS.with(|c| *c.borrow_mut() = Some(sys));
+    }
+
+    #[no_mangle]
+    pub extern "C" fn at_run_ms(ms: f64, steps: u64) -> u64 {
+        SYS.with(|c| c.borrow_mut().as_mut().map_or(0, |s| run_ms(s, ms, steps)))
+    }
+
+    #[no_mangle]
+    pub extern "C" fn at_seconds() -> f64 {
+        SYS.with(|c| c.borrow().as_ref().map_or(0.0, |s| s.seconds()))
+    }
+
+    #[no_mangle]
+    pub extern "C" fn at_key(code: u32) {
+        SYS.with(|c| {
+            if let Some(s) = c.borrow_mut().as_mut() {
+                key(s, code as u8);
+            }
+        });
+    }
+
+    /// The VGA draws one frame in so many (0: none).
+    #[no_mangle]
+    pub extern "C" fn at_draw(every: u32) {
+        SYS.with(|c| {
+            if let Some(s) = c.borrow_mut().as_mut() {
+                s.board().vga.draw_every = every;
+            }
+        });
+    }
+
+    /// The picture: the address of its dots (a `u32` each: red, green
+    /// and blue, 0 to 63, in bits 16, 8 and 0; 720 a line), its width and
+    /// height in dots, and the frames drawn so far.
+    #[no_mangle]
+    pub extern "C" fn at_frame() -> *const u32 {
+        SYS.with(|c| c.borrow_mut().as_mut().map_or(std::ptr::null(), |s| s.board().vga.frame.as_ptr()))
+    }
+
+    #[no_mangle]
+    pub extern "C" fn at_frame_width() -> u32 {
+        SYS.with(|c| c.borrow_mut().as_mut().map_or(0, |s| s.board().vga.frame_width))
+    }
+
+    #[no_mangle]
+    pub extern "C" fn at_frame_height() -> u32 {
+        SYS.with(|c| c.borrow_mut().as_mut().map_or(0, |s| s.board().vga.frame_height))
+    }
+
+    #[no_mangle]
+    pub extern "C" fn at_frames() -> u32 {
+        SYS.with(|c| c.borrow_mut().as_mut().map_or(0, |s| s.board().vga.frames))
     }
 
     #[no_mangle]

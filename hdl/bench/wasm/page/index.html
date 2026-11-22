@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>386 AT</title>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 1.5rem; background: #111; color: #ddd; }
+  canvas { display: block; background: #000; image-rendering: pixelated; width: 720px; outline: none; }
+  canvas:focus { box-shadow: 0 0 0 2px #468; }
+  label { margin-right: 1rem; }
+  #status { margin: .5rem 0; min-height: 1.2em; color: #9ab; }
+  select, button { font: inherit; }
+</style>
+<p>
+  <label>Module <select id="profile"><option>loose</option><option>coarse</option><option>jit</option><option>reference</option></select></label>
+  <label>Disk <select id="disk"><option value="lemm">Xmas Lemmings</option><option value="jetpack">Jetpack</option><option value="omf">One Must Fall 2097</option></select></label>
+  <button id="start">Start</button>
+</p>
+<canvas id="screen" width="720" height="400" tabindex="0"></canvas>
+<p id="status">Choose a module and a disk, then Start. Click the picture to type into the machine.</p>
+<script type="module" src="main.js"></script>

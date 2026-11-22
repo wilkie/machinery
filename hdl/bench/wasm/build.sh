@@ -25,7 +25,9 @@ path = "src/main.rs"
 machine_at386_vga = { path = "../gen-$pr" }
 
 [features]
-# (The profile has the JIT core's bulk repeats: `place` shows their notes.)
+# (The profile has the JIT core: its counts, its threshold; and its bulk
+# repeats: `place` shows their notes.)
+jit = []
 bulk = []
 
 [profile.release]
@@ -42,6 +44,10 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let read = |p: &str| if p == "-" { Vec::new() } else { std::fs::read(p).unwrap_or_else(|e| panic!("{p}: {e}")) };
     let mut sys = at386_run::machine(&read(&a[1]), &read(&a[2]), &read(&a[3]), &read(&a[4]));
+    // (`AT386_HOT`: the entries before a run is compiled, as `run.mjs` says it.)
+    if let Some(h) = std::env::var("AT386_HOT").ok().and_then(|v| v.parse().ok()) {
+        at386_run::set_hot(h);
+    }
     let made = at386_run::run(&mut sys, a[5].parse().expect("steps"));
     println!("instructions {made} now {} state {:016x}", sys.now() as u64, at386_run::state_hash(&mut sys));
     // (`AT386_PLACE`: where the processor is, as `run.mjs` prints it.)
@@ -53,7 +59,8 @@ RS
 cd $W/run-$pr
 # (The module's table of functions exported and growable: a compiled run's
 # function is put in it by the host, `run.mjs`.)
-feat=""; grep -q "pub jit_bulk_mark" $W/gen-$pr/src/lib.rs && feat="--features bulk"
+feat=""; grep -q "pub fn jit_set_hot" $W/gen-$pr/src/lib.rs && feat="--features jit"
+grep -q "pub jit_bulk_mark" $W/gen-$pr/src/lib.rs && feat="--features jit,bulk"
 RUSTFLAGS="-C link-arg=--export-table -C link-arg=--growable-table" CARGO_TARGET_DIR=$W/tgt-$pr cargo build -q --release --lib --target wasm32-unknown-unknown $feat
 CARGO_TARGET_DIR=$W/tgt-$pr cargo build -q --release --bin at386_run $feat
 cp $W/tgt-$pr/wasm32-unknown-unknown/release/at386_run.wasm $W/at386-$pr.wasm

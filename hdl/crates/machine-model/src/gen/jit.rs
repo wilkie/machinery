@@ -247,7 +247,21 @@ impl Gen<'_> {
     }}
     fn jit_hot() -> u32 {{
         static H: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-        *H.get_or_init(|| std::env::var("MACHINE_JIT_HOT").ok().and_then(|v| v.parse().ok()).unwrap_or({HOT}))
+        *H.get_or_init(|| match JIT_HOT_GIVEN.load(std::sync::atomic::Ordering::Relaxed) {{
+            0 => std::env::var("MACHINE_JIT_HOT").ok().and_then(|v| v.parse().ok()).unwrap_or({HOT}),
+            n => n,
+        }})
+    }}
+    /// The entries before a run is compiled, for a host with no
+    /// environment to say it by (`MACHINE_JIT_HOT`): before any run is
+    /// entered. True if it was taken.
+    pub fn jit_set_hot(entries: u32) -> bool {{
+        static SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if SET.swap(true, std::sync::atomic::Ordering::Relaxed) {{
+            return false;
+        }}
+        JIT_HOT_GIVEN.store(entries, std::sync::atomic::Ordering::Relaxed);
+        true
     }}
     /// Runs `c`, compiled code of this machine's current run, from step
     /// `from`; the steps it made.

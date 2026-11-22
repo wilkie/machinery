@@ -109,14 +109,26 @@ fn bulk(_: &machine_at386_vga::I386<machine_at386_vga::system::Board>) -> String
 
 /// The dispatcher's counts (`System::trace_counts`): steps compiled code
 /// made, its entries, steps made one at a time, steps replayed.
-#[cfg(feature = "bulk")]
+#[cfg(feature = "jit")]
 fn counts(sys: &mut System) -> String {
     let c = sys.trace_counts();
     format!("compiled {} entries {} single {} replayed {}", c[8], c[9], c[10], c[11])
 }
-#[cfg(not(feature = "bulk"))]
+#[cfg(not(feature = "jit"))]
 fn counts(_: &mut System) -> String {
     String::new()
+}
+
+/// The entries before a run is compiled (profiles with the JIT core; to
+/// be said before the machine runs). False where it means nothing.
+pub fn set_hot(entries: u32) -> bool {
+    #[cfg(feature = "jit")]
+    return machine_at386_vga::I386::<machine_at386_vga::system::Board>::jit_set_hot(entries);
+    #[cfg(not(feature = "jit"))]
+    {
+        let _ = entries;
+        false
+    }
 }
 
 /// FNV-1a of the machine's saved state.
@@ -156,6 +168,11 @@ mod exports {
         let s = |p: *const u8, n: usize| if n == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(p, n) } };
         let sys = machine(s(bios, bios_len), s(vga, vga_len), s(disk, disk_len), s(hd, hd_len));
         SYS.with(|c| *c.borrow_mut() = Some(sys));
+    }
+
+    #[no_mangle]
+    pub extern "C" fn at_set_hot(entries: u32) -> u32 {
+        set_hot(entries) as u32
     }
 
     #[no_mangle]

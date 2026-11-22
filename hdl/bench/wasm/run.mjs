@@ -11,17 +11,20 @@ const [mod, bios, vga, disk, hd, steps] = process.argv.slice(2);
 let x;
 const installed = [];
 const free = [];
-let compiled = 0, failed = 0;
+let compiled = 0, failed = 0, installMs = 0, moduleBytes = 0;
 const env = {
   machine_jit_install(ptr, len) {
     try {
+      const t = process.hrtime.bigint();
       const bytes = new Uint8Array(x.memory.buffer, ptr, len).slice();
+      moduleBytes += len;
       const run = new WebAssembly.Instance(new WebAssembly.Module(bytes), { env: { memory: x.memory, table: x.__indirect_function_table } }).exports.run;
       let i = free.pop();
       if (i === undefined) i = x.__indirect_function_table.grow(1);
       x.__indirect_function_table.set(i, run);
       installed.push(i);
       compiled++;
+      installMs += Number(process.hrtime.bigint() - t) / 1e6;
       return i;
     } catch (e) {
       if (failed++ === 0) console.error(`a run's module was refused: ${e}`);
@@ -46,6 +49,8 @@ const put = (path) => {
   return [p, bytes.length];
 };
 x.at_new(...put(bios), ...put(vga), ...put(disk), ...put(hd));
+// (`AT386_HOT`: the entries before a run is compiled.)
+if (process.env.AT386_HOT) x.at_set_hot(Number(process.env.AT386_HOT));
 const t0 = process.hrtime.bigint();
 const made = x.at_run(BigInt(steps));
 const ms = Number(process.hrtime.bigint() - t0) / 1e6;
@@ -56,4 +61,4 @@ if (process.env.AT386_PLACE) {
   const p = x.at_place();
   console.log(new TextDecoder().decode(new Uint8Array(x.memory.buffer, p, x.at_place_len())));
 }
-console.error(`${(Number(made) / ms / 1e3).toFixed(2)} M instructions a second (${ms.toFixed(0)} ms); runs compiled ${compiled}, refused ${failed}`);
+console.error(`${(Number(made) / ms / 1e3).toFixed(2)} M instructions a second (${ms.toFixed(0)} ms); runs compiled ${compiled}, refused ${failed}; making their modules ${installMs.toFixed(0)} ms (${(installMs / Math.max(compiled, 1)).toFixed(2)} ms and ${(moduleBytes / Math.max(compiled, 1) / 1024).toFixed(1)} KB a run)`);

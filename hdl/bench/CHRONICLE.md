@@ -214,6 +214,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-21 | wasm | the JIT core under Node: `machine-jit` without Cranelift for `wasm32` (an engine that hands a run's module to the host), the host's side in `run.mjs`, the board's host pointers 64 bits wide everywhere; a local's variable declared when it first holds a value not known | `jit`, 400 M instructions from power-on, the native program and Node: the time and the saved state's hash the same in Lemmings, Jetpack and One Must Fall; 75, 100 and 79 runs installed, none refused; 9.2, 11.6 and 22.5 s under Node for 5.6, 5.7 and 10.2 natively. The corpus natively: `jit` 161.4, 168.5, 252.4 to 161.0, 168.2, 251.2; `coarse` 128.5, 111.9, 164.4 to 128.2, 111.5, 163.3; `loose` 117.6, 107.4, 147.0 to 117.3, 107.1, 146.1 | kept | 58cf517 |
 | 2026-11-21 | wasm | `coarse` and `loose` under Node; the writer counts instructions as Cranelift does (the emitter sizes its trials of inlining by the count) | 400 M instructions from power-on, the native program and Node, the time and the saved state's hash: `jit`, `coarse` and `loose` the same in Lemmings, Jetpack and One Must Fall (`loose` differed in two before the count was Cranelift's). Under Node: `coarse` 6.1, 9.0, 12.1 s for 3.4, 4.7, 6.9 natively; `loose` 5.6, 7.9, 9.4 s for 3.3, 4.3, 5.1 | kept | 2d43ce6 |
 | 2026-11-21 | JIT | after a bulk kernel the ticks left before the devices' deadline are worked out again (`Em::clock_again`): the elements after the kernel's stop at it | the corpus from power-on (Jetpack, Lemmings, One Must Fall): `coarse` 128.2, 111.5, 163.3 to 128.2, 111.6, 161.9; `loose` 117.3, 107.1, 146.1 to 117.3, 107.1, 141.7; `jit` the same; `blocks` 134.0, 150.3, 177.8 with it. The contracts hold; `coarse` and `loose` under Node as natively | kept | 3d8c252 |
+| 2026-11-21 | measurement | where Node's time goes, and the threshold there (`jit_set_hot` for a host with no environment; `run.mjs` times the modules it makes) | `loose`, 600 M instructions from power-on, natively and under Node, at 16384, 4096, 1024, 256, 64 entries: One Must Fall 8.3 and 11.6 s, 6.8 and 12.4, 7.8 and 14.8, 11.2 and 18.5, 14.0 and 25.5; Jetpack 7.4 and 11.0, 6.6 and 12.0, 9.1 and 14.2, 10.2 and 21.2, 15.0 and 28.9; the same saved state by both in all ten. A module made in 0.7 to 1.6 ms (20 to 33 KB a run). One Must Fall under Node by where: the runner's loop (dispatcher, replay, devices in line) 36%, compiled runs 27%, the VGA's `write_byte` 10% | kept | THIS |
 
 ## Entries
 
@@ -2907,6 +2908,46 @@ bus cycles, the devices caught up to it) and the hops between runs.
   recorded; the round passes. Under Node (`bench/wasm`, 400 M
   instructions from power-on, three games): `coarse` and `loose` give
   the native program's time and saved state.
+- Outcome: kept.
+
+### 2026-11-21: where Node's time goes, and the threshold there
+
+- Why: under Node the host compiles a run's module; if a module is
+  cheap to make, a run could be compiled after far fewer entries
+  there than natively (where a compile is some 30 M host
+  instructions).
+- Change: `jit_set_hot(entries)` in the generated machine (a host
+  with no environment says the threshold by it, before anything
+  runs; `MACHINE_JIT_HOT` as before where there is one);
+  `at386_wasm.rs` exports it (`at_set_hot`; `AT386_HOT` for
+  `run.mjs` and the native program alike); `run.mjs` times the
+  modules it makes and counts their bytes.
+- Measured (`loose`, free ROMs, 600 M instructions from power-on,
+  wall time, one run each, natively and under Node 22; the runs
+  compiled under Node):
+  One Must Fall: 16384: 8.3 and 11.6 s (90 runs); 4096: 6.8 and 12.4
+  (153); 1024: 7.8 and 14.8 (303); 256: 11.2 and 18.5 (446); 64: 14.0
+  and 25.5 (853).
+  Jetpack: 16384: 7.4 and 11.0 (105); 4096: 6.6 and 12.0 (231); 1024:
+  9.1 and 14.2 (421); 256: 10.2 and 21.2 (757); 64: 15.0 and 28.9
+  (1,162).
+  The saved state's hash the same natively and under Node in all ten.
+  A module made and put in the table: 0.65 to 1.6 ms a run (58 ms in
+  all at 16384, 1.1 and 1.9 s at 64), 20 to 33 KB a run.
+- Under Node by where (`node --cpu-prof`, One Must Fall at 16384,
+  12.4 s): the runner's `run` (the dispatcher, the replay loop and
+  the devices' sync in line in it) 36%; the runs' code
+  (`wasm-function[0]` of each module) 27%; the VGA's `write_byte`
+  10%; `jit_sp_mem_write16` 3.5%; the rest under 2% each.
+- What it says: making a module is not what a compile costs there
+  either: at 64 entries One Must Fall takes 14 s more and the modules
+  1.1 s of it; the rest is the emitter building the run and writing
+  it (itself WebAssembly there) and the runs running in the host's
+  first tier. The threshold stays. And under Node the runs' code is a
+  quarter of the time: what is slower than natively is mostly the
+  Rust around it.
+- Exactness: the setter changes nothing unless called; the corpus
+  contracts hold for the six profiles and the round passes.
 - Outcome: kept.
 
 ## Open leads

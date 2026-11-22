@@ -145,27 +145,34 @@ pub struct Run {
 }
 
 impl Run {
-    pub fn write(&self, path: impl AsRef<std::path::Path>) -> io::Result<()> {
-        let mut out = io::BufWriter::new(std::fs::File::create(path)?);
-        out.write_all(b"MOBS3\n")?;
-        out.write_all(&(self.observables.len() as u32).to_le_bytes())?;
+    /// The run as the bytes of its file (`write`, `read`).
+    pub fn bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"MOBS3\n");
+        out.extend_from_slice(&(self.observables.len() as u32).to_le_bytes());
         for (name, entries) in &self.observables {
-            out.write_all(&(name.len() as u32).to_le_bytes())?;
-            out.write_all(name.as_bytes())?;
-            out.write_all(&(entries.len() as u32).to_le_bytes())?;
+            out.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
             for e in entries {
-                out.write_all(&e.hash.to_le_bytes())?;
-                out.write_all(&[e.partial as u8])?;
-                out.write_all(&(e.rows.len() as u32).to_le_bytes())?;
+                out.extend_from_slice(&e.hash.to_le_bytes());
+                out.push(e.partial as u8);
+                out.extend_from_slice(&(e.rows.len() as u32).to_le_bytes());
                 for r in &e.rows {
-                    out.write_all(&r.to_le_bytes())?;
+                    out.extend_from_slice(&r.to_le_bytes());
                 }
-                out.write_all(&(e.cells.len() as u32).to_le_bytes())?;
+                out.extend_from_slice(&(e.cells.len() as u32).to_le_bytes());
                 for c in &e.cells {
-                    out.write_all(&c.to_le_bytes())?;
+                    out.extend_from_slice(&c.to_le_bytes());
                 }
             }
         }
+        out
+    }
+
+    pub fn write(&self, path: impl AsRef<std::path::Path>) -> io::Result<()> {
+        let mut out = io::BufWriter::new(std::fs::File::create(path)?);
+        out.write_all(&self.bytes())?;
         out.flush()
     }
 

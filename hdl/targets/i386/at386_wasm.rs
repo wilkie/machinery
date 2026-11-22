@@ -69,6 +69,28 @@ pub fn machine(bios: &[u8], vga: &[u8], disk: &[u8], hd: &[u8]) -> System {
     sys
 }
 
+/// The machine goes on from a saved state (`System::save_state`: any
+/// profile's), what an observer sees of it recorded from here
+/// (`observed`), drawing every frame. False if the state does not load.
+pub fn resume(sys: &mut System, state: &[u8]) -> bool {
+    sys.observe(true);
+    if sys.load_state(state).is_err() {
+        return false;
+    }
+    sys.board().vga.draw_every = 1;
+    true
+}
+
+/// FNV-1a of what the board's `observe` recorded of the run (the bytes
+/// `machine conform` compares profiles by).
+pub fn observed(sys: &mut System) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for b in sys.observe_run().bytes() {
+        h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
 /// So many instructions more (fewer if the machine stops): those made.
 pub fn run(sys: &mut System, steps: u64) -> u64 {
     let mut made = 0;
@@ -151,6 +173,7 @@ mod exports {
     thread_local! {
         static SYS: RefCell<Option<System>> = const { RefCell::new(None) };
         static PLACE: RefCell<String> = const { RefCell::new(String::new()) };
+        static STATE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     }
 
     /// So many bytes for the host to fill.
@@ -168,6 +191,34 @@ mod exports {
         let s = |p: *const u8, n: usize| if n == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(p, n) } };
         let sys = machine(s(bios, bios_len), s(vga, vga_len), s(disk, disk_len), s(hd, hd_len));
         SYS.with(|c| *c.borrow_mut() = Some(sys));
+    }
+
+    #[no_mangle]
+    pub extern "C" fn at_resume(state: *const u8, len: usize) -> u32 {
+        // SAFETY: the host filled these with `at_alloc`'s bytes.
+        let state = unsafe { std::slice::from_raw_parts(state, len) };
+        SYS.with(|c| c.borrow_mut().as_mut().is_some_and(|s| resume(s, state))) as u32
+    }
+
+    /// The saved state, as bytes for the host: their address;
+    /// `at_state_len` their length (of the last asked for).
+    #[no_mangle]
+    pub extern "C" fn at_state() -> *const u8 {
+        let bytes = SYS.with(|c| c.borrow_mut().as_mut().map_or(Vec::new(), |s| s.save_state()));
+        STATE.with(|p| {
+            *p.borrow_mut() = bytes;
+            p.borrow().as_ptr()
+        })
+    }
+
+    #[no_mangle]
+    pub extern "C" fn at_state_len() -> usize {
+        STATE.with(|p| p.borrow().len())
+    }
+
+    #[no_mangle]
+    pub extern "C" fn at_observed() -> u64 {
+        SYS.with(|c| c.borrow_mut().as_mut().map_or(0, observed))
     }
 
     #[no_mangle]

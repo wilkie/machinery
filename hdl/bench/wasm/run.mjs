@@ -1,10 +1,10 @@
-// usage: node run.mjs MODULE.wasm BIOS VGABIOS DISK HD|- STEPS
+// usage: node run.mjs MODULE.wasm BIOS VGABIOS DISK HD|- STEPS [STATE]
 // Runs the 386 AT module (bench/wasm/build.sh) so many instructions and
 // prints what the native program prints: the instructions made, the
 // time, a hash of the saved state; and the host's time for it.
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 
-const [mod, bios, vga, disk, hd, steps] = process.argv.slice(2);
+const [mod, bios, vga, disk, hd, steps, state] = process.argv.slice(2);
 // The JIT core's host side (`machine-jit`, `wasm_engine.rs`): a run's
 // bytes made a module, linked to the emulator's memory and table, its
 // function put in the table; its index is the run's code.
@@ -49,13 +49,20 @@ const put = (path) => {
   return [p, bytes.length];
 };
 x.at_new(...put(bios), ...put(vga), ...put(disk), ...put(hd));
+// (STATE: from that saved state, what is observed recorded.)
+if (state && !x.at_resume(...put(state))) throw new Error('the saved state does not load');
 // (`AT386_HOT`: the entries before a run is compiled.)
 if (process.env.AT386_HOT) x.at_set_hot(Number(process.env.AT386_HOT));
 const t0 = process.hrtime.bigint();
 const made = x.at_run(BigInt(steps));
 const ms = Number(process.hrtime.bigint() - t0) / 1e6;
 const hex = (n) => BigInt.asUintN(64, n).toString(16).padStart(16, '0');
-console.log(`instructions ${made} now ${BigInt.asUintN(64, x.at_now())} state ${hex(x.at_state_hash())}`);
+console.log(`instructions ${made} now ${BigInt.asUintN(64, x.at_now())} state ${hex(x.at_state_hash())}${state ? ` observed ${hex(x.at_observed())}` : ''}`);
+// (`AT386_SAVE`: the saved state written there, as the native program writes it.)
+if (process.env.AT386_SAVE) {
+  const p = x.at_state();
+  writeFileSync(process.env.AT386_SAVE, new Uint8Array(x.memory.buffer, p, x.at_state_len()));
+}
 // (`AT386_PLACE`: where the processor is, as the native program prints it.)
 if (process.env.AT386_PLACE) {
   const p = x.at_place();

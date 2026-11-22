@@ -39,7 +39,8 @@ codegen-units = 1
 TOML
 cp $I/at386_wasm.rs $W/run-$pr/src/lib.rs
 cat > $W/run-$pr/src/main.rs <<'RS'
-//! at386_run BIOS VGABIOS DISK HD|- STEPS: as `run.mjs` does with the module.
+//! at386_run BIOS VGABIOS DISK HD|- STEPS [STATE]: as `run.mjs` does with the
+//! module (STATE: from that saved state, what is observed recorded).
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let read = |p: &str| if p == "-" { Vec::new() } else { std::fs::read(p).unwrap_or_else(|e| panic!("{p}: {e}")) };
@@ -48,8 +49,19 @@ fn main() {
     if let Some(h) = std::env::var("AT386_HOT").ok().and_then(|v| v.parse().ok()) {
         at386_run::set_hot(h);
     }
+    if let Some(state) = a.get(6) {
+        assert!(at386_run::resume(&mut sys, &read(state)), "the saved state loads");
+    }
     let made = at386_run::run(&mut sys, a[5].parse().expect("steps"));
-    println!("instructions {made} now {} state {:016x}", sys.now() as u64, at386_run::state_hash(&mut sys));
+    // (The state first, then what was observed, as `run.mjs` asks for them:
+    // gathering the observations is itself something the state holds.)
+    let (now, state) = (sys.now() as u64, at386_run::state_hash(&mut sys));
+    let seen = if a.len() > 6 { format!(" observed {:016x}", at386_run::observed(&mut sys)) } else { String::new() };
+    println!("instructions {made} now {now} state {state:016x}{seen}");
+    // (`AT386_SAVE`: the saved state written there, as `run.mjs` writes it.)
+    if let Some(path) = std::env::var_os("AT386_SAVE") {
+        std::fs::write(path, sys.save_state()).expect("AT386_SAVE");
+    }
     // (`AT386_PLACE`: where the processor is, as `run.mjs` prints it.)
     if std::env::var_os("AT386_PLACE").is_some() {
         println!("{}", at386_run::place(&mut sys));

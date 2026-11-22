@@ -215,6 +215,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-21 | wasm | `coarse` and `loose` under Node; the writer counts instructions as Cranelift does (the emitter sizes its trials of inlining by the count) | 400 M instructions from power-on, the native program and Node, the time and the saved state's hash: `jit`, `coarse` and `loose` the same in Lemmings, Jetpack and One Must Fall (`loose` differed in two before the count was Cranelift's). Under Node: `coarse` 6.1, 9.0, 12.1 s for 3.4, 4.7, 6.9 natively; `loose` 5.6, 7.9, 9.4 s for 3.3, 4.3, 5.1 | kept | 2d43ce6 |
 | 2026-11-21 | JIT | after a bulk kernel the ticks left before the devices' deadline are worked out again (`Em::clock_again`): the elements after the kernel's stop at it | the corpus from power-on (Jetpack, Lemmings, One Must Fall): `coarse` 128.2, 111.5, 163.3 to 128.2, 111.6, 161.9; `loose` 117.3, 107.1, 146.1 to 117.3, 107.1, 141.7; `jit` the same; `blocks` 134.0, 150.3, 177.8 with it. The contracts hold; `coarse` and `loose` under Node as natively | kept | 3d8c252 |
 | 2026-11-21 | measurement | where Node's time goes, and the threshold there (`jit_set_hot` for a host with no environment; `run.mjs` times the modules it makes) | `loose`, 600 M instructions from power-on, natively and under Node, at 16384, 4096, 1024, 256, 64 entries: One Must Fall 8.3 and 11.6 s, 6.8 and 12.4, 7.8 and 14.8, 11.2 and 18.5, 14.0 and 25.5; Jetpack 7.4 and 11.0, 6.6 and 12.0, 9.1 and 14.2, 10.2 and 21.2, 15.0 and 28.9; the same saved state by both in all ten. A module made in 0.7 to 1.6 ms (20 to 33 KB a run). One Must Fall under Node by where: the runner's loop (dispatcher, replay, devices in line) 36%, compiled runs 27%, the VGA's `write_byte` 10% | kept | 9f10759 |
+| 2026-11-21 | wasm | the corpus under Node (`bench/wasm/corpus.sh`): each stretch from its saved state by the native program and by the module, the instructions made, the time, the saved state and what was observed compared | `jit`, `coarse`, `loose`: 36 stretches of 36 the same each | kept | THIS |
 
 ## Entries
 
@@ -2948,6 +2949,39 @@ bus cycles, the devices caught up to it) and the hops between runs.
   Rust around it.
 - Exactness: the setter changes nothing unless called; the corpus
   contracts hold for the six profiles and the round passes.
+- Outcome: kept.
+
+### 2026-11-21: the corpus under Node
+
+- Why: the module under Node had been compared with the native
+  program at one point a run from power-on; the corpus is the test
+  the profiles' contracts are checked by.
+- How: the native program is what `machine conform --corpus` checks
+  the contracts on. So the module need only be shown to do as the
+  native program does on every stretch, in all an observer sees: then
+  what holds of one holds of the other.
+- Change: `at386_wasm.rs`: `resume` (the machine from a saved state,
+  observing, drawing every frame) and `observed` (FNV-1a of
+  `observe_run`'s bytes: what `machine conform` compares profiles
+  by); both targets, and the saved state written out
+  (`AT386_SAVE`). `machine-runtime`: `observe::Run::bytes` (the file's
+  bytes; `write` writes them). `bench/wasm/corpus.sh PROFILE...`: for
+  each manifest's media, stretch and states, both programs; the lines
+  they print must be the same.
+- A mistake on the way: the native program gathered the observations
+  and then hashed the state, `run.mjs` the other way round; the
+  states were said to differ. Their bytes were the same: gathering
+  the observations changes what the state holds. Both now take the
+  state first.
+- Measured: `jit`, `coarse`, `loose`: 36 stretches of 36 the same
+  natively and under Node (12 states of each of Lemmings, Jetpack and
+  One Must Fall; a stretch 2 M instructions): the instructions made,
+  the time, the saved state's hash and the observations' hash.
+- Exactness: with the runs from power-on (400 M and 600 M
+  instructions, five thresholds), the module is the native program's
+  machine in these profiles. Not built for `wasm32`: `blocks`, `lazy`,
+  `trusting`. Natively the contracts hold and the round passes
+  (`Run::bytes`).
 - Outcome: kept.
 
 ## Open leads

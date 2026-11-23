@@ -1,0 +1,59 @@
+# Applies to b5e4705. In place of making `chunky` again when the sequencer leaves chain-4: a flag for a stale `chunky`,
+# cleared by a chain-4 write and made good before a line is drawn out of chain-4. The write then writes state the
+# beam's tick reads, and the device is caught up before every write (One Must Fall 54.86 G to 70.64 G).
+diff --git a/hdl/targets/pc/vga.machine b/hdl/targets/pc/vga.machine
+index 31c9304..5cfec11 100644
+--- a/hdl/targets/pc/vga.machine
++++ b/hdl/targets/pc/vga.machine
+@@ -90,6 +90,8 @@ component Vga {
+         /// from the planes when the sequencer leaves chain-4 (`write_io`),
+         /// so out of chain-4 it is always as the planes give it.
+         mem chunky: [u32; 0x10000];
++        /// `chunky` is as the planes give it: false while it is stale.
++        state chunky_ok: bool = true;
+         mem bios: [u8; 0x10000] { media };
+         mem frame: [u32; 345600];
+         mem dac: [u8; 768];
+@@ -187,6 +189,7 @@ component Vga {
+                 let oo = o as u32;
+                 chunky[oo] = chunky_of(planes[oo]);
+             }
++            chunky_ok = true;
+         }
+ 
+         /// The offset of `addr` in the processor's window, or 0x10000.
+@@ -231,6 +234,7 @@ component Vga {
+                 if m4 == 0 { return; }
+                 let o4 = w & 0xFFFC;
+                 planes[o4] = (planes[o4] & ~m4) | (((data as u32) << sh) & m4);
++                chunky_ok = false;
+                 return;
+             }
+             // The planes written, as a word.
+@@ -268,7 +272,9 @@ component Vga {
+             }
+             let nv = (planes[off] & ~mask) | (v & mask);
+             planes[off] = nv;
+-            if seq[4][3] == 0 {
++            if seq[4][3] == 1 {
++                chunky_ok = false;
++            } else if chunky_ok {
+                 chunky[off] = spread[nv & 0xFF] | (spread[(nv >> 8) & 0xFF] << 1) | (spread[(nv >> 16) & 0xFF] << 2) | (spread[nv >> 24] << 3);
+             }
+         }
+@@ -535,6 +541,7 @@ component Vga {
+                 } else {
+                     left = left - (next - pos);
+                     if next == mark && line < t.shown_lines && line < 480 && draw_every != 0 && frames % draw_every == 0 {
++                        if !chunky_ok && seq[4][3] == 0 { chunky_again(); }
+                         render(line);
+                     }
+                     pos = next;
+@@ -666,7 +673,6 @@ component Vga {
+                 if seq_index < 5 {
+                     let chained = seq[4][3] == 1;
+                     seq[seq_index] = d;
+-                    if chained && seq[4][3] == 0 { chunky_again(); }
+                 }
+                 st_hi = 0;
+             } else if r == 0x3C6 {

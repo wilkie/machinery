@@ -4,7 +4,6 @@ import { createEmulator, keyCodes } from './emu.js';
 
 let emu = null;
 let last = 0;
-let shown = -1;
 let steps = 0;
 let since = 0;
 
@@ -14,13 +13,12 @@ function tick() {
   // host that cannot keep up runs slow, it does not fall further behind).
   const ms = Math.min(now - last, 50);
   last = now;
-  steps += emu.runMs(ms);
-  const f = emu.frames();
-  if (f !== shown) {
-    shown = f;
-    const { width, height, data } = emu.picture();
-    if (width > 0) postMessage({ type: 'frame', width, height, data: data.slice() });
-  }
+  // (The last frame completed in the slice is the one shown.)
+  let done = null;
+  steps += emu.runMs(ms, ({ width, height, data }) => {
+    if (width > 0) done = { type: 'frame', width, height, data: data.slice() };
+  });
+  if (done) postMessage(done);
   if (now - since >= 1000) {
     postMessage({ type: 'status', mips: steps / (now - since) / 1e3, seconds: emu.seconds(), ...emu.stats });
     steps = 0;

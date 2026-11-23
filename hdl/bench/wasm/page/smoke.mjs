@@ -19,6 +19,28 @@ while (emu.seconds() < Number(seconds)) {
   }
   steps += emu.runMs(16);
 }
+// (`SMOKE_FRAMES=N`: N frames more, each as the page is given it, and the
+// lines that differ from the frame before: a still picture has none.)
+if (process.env.SMOKE_FRAMES) {
+  let before = null;
+  const lines = new Map();
+  let frames = 0;
+  while (frames < Number(process.env.SMOKE_FRAMES)) {
+    emu.runMs(16, ({ width, height, data }) => {
+      frames++;
+      if (before && before.length === data.length) {
+        for (let y = 0; y < height; y++) {
+          for (let i = y * width * 4; i < (y + 1) * width * 4; i++) {
+            if (data[i] !== before[i]) { lines.set(y, (lines.get(y) || 0) + 1); break; }
+          }
+        }
+      }
+      before = data.slice();
+    });
+  }
+  const ys = [...lines.keys()].sort((a, b) => a - b);
+  console.log(`${frames} frames: ${ys.length} lines differed from the frame before` + (ys.length ? `: ${ys.slice(0, 48).map((y) => `${y} (${lines.get(y)})`).join(', ')}` : ''));
+}
 const ms = Number(process.hrtime.bigint() - t0) / 1e6;
 const { width, height, data } = emu.picture();
 let lit = 0;

@@ -70,12 +70,15 @@ pub fn machine(bios: &[u8], vga: &[u8], disk: &[u8], hd: &[u8]) -> System {
 }
 
 /// So much emulated time more, in milliseconds (at most `steps`
-/// instructions): the instructions made.
+/// instructions), or until the VGA completes a frame if that is sooner
+/// (the picture is drawn a line at a time as the beam goes: it is whole
+/// only then): the instructions made.
 pub fn run_ms(sys: &mut System, ms: f64, steps: u64) -> u64 {
     let until = sys.seconds() + ms / 1000.0;
+    let frames = sys.board().vga.frames;
     let mut made = 0;
-    while made < steps && sys.seconds() < until {
-        match sys.run_until(steps - made, |s| s.seconds() >= until) {
+    while made < steps && sys.seconds() < until && sys.board().vga.frames == frames {
+        match sys.run_until(steps - made, |s| s.seconds() >= until || s.board().vga.frames != frames) {
             Ok(0) | Err(_) => break,
             Ok(n) => made += n,
         }

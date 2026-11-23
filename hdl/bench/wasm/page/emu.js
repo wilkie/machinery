@@ -48,8 +48,26 @@ export async function createEmulator(moduleBytes, { bios, vga, disk, hd }) {
   let rgba = new Uint8ClampedArray(0);
   return {
     stats,
-    /** So much emulated time more (at most so many instructions): those made. */
-    runMs: (ms, steps = 50_000_000) => Number(x.at_run_ms(ms, BigInt(steps))),
+    /**
+     * So much emulated time more (at most so many instructions), `frame`
+     * called with the picture each time the VGA completes one: the picture
+     * is drawn a line at a time as the beam goes, and is whole only then.
+     * The instructions made.
+     */
+    runMs(ms, frame, steps = 50_000_000) {
+      const until = x.at_seconds() + ms / 1000;
+      let made = 0;
+      for (;;) {
+        const left = (until - x.at_seconds()) * 1000;
+        if (left <= 0 || made >= steps) break;
+        const before = x.at_frames();
+        const n = Number(x.at_run_ms(left, BigInt(steps - made)));
+        made += n;
+        if (x.at_frames() !== before && frame) frame(this.picture());
+        else if (n === 0) break;
+      }
+      return made;
+    },
     seconds: () => x.at_seconds(),
     /** Frames the VGA has drawn. */
     frames: () => x.at_frames(),

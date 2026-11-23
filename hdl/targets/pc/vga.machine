@@ -142,6 +142,12 @@ component Vga {
         derived xbit: u32 = (gc[8] as u32) * 0x01010101;
         state crtc_index: u8 = 0;
         state crtc: [u8; 25];
+        /// The start address as the program last wrote it (R0Ch, R0Dh): the
+        /// CRTC takes it up when vertical retrace starts, so `crtc` holds
+        /// the one the frame is shown from until then (a program sets the
+        /// next frame's while this one is shown, a byte at a time).
+        state start_hi: u8 = 0;
+        state start_lo: u8 = 0;
         /// What the CRTC's registers give.
         derived t: VgaCrtcFrame = VgaCrtcTiming(crtc);
         state attr_flip: bool = false;
@@ -481,19 +487,33 @@ component Vga {
             if total == 0 || seq[0] & 3 != 3 {
                 return 0xFFFFFFFF;
             }
+            // A line is drawn when the beam leaves its display area, not at
+            // the line's end: what a program writes in the horizontal
+            // blanking that follows (a palette for the lines below, say)
+            // is for the next line, as on the hardware.
+            let sd0 = t.shown_chars * char_dots();
+            let sd = if sd0 == 0 || sd0 > ld { ld } else { sd0 };
             let mut left = n;
             while left > 0 {
                 let line = pos / ld;
+                let mark = line * ld + sd;
                 let end = (line + 1) * ld;
-                if pos + left < end {
+                let next = if pos < mark { mark } else { end };
+                if pos + left < next {
                     pos = pos + left;
                     left = 0;
                 } else {
-                    left = left - (end - pos);
-                    if line < t.shown_lines && line < 480 && draw_every != 0 && frames % draw_every == 0 {
+                    left = left - (next - pos);
+                    if next == mark && line < t.shown_lines && line < 480 && draw_every != 0 && frames % draw_every == 0 {
                         render(line);
                     }
-                    pos = end;
+                    pos = next;
+                    // Vertical retrace starts (or the frame ends, if it
+                    // has none): the start address written is taken up.
+                    if next == end && (line + 1 == t.retrace_line || (pos >= total && t.retrace_line >= t.frame_lines)) {
+                        crtc[12] = start_hi;
+                        crtc[13] = start_lo;
+                    }
                     if pos >= total {
                         pos = 0;
                         frames = frames + 1;
@@ -502,7 +522,8 @@ component Vga {
                     }
                 }
             }
-            adv_end = (pos / ld + 1) * ld;
+            let at = pos / ld * ld;
+            adv_end = if pos < at + sd { at + sd } else { at + ld };
             adv_total = total;
             return total - pos;
         }
@@ -590,7 +611,11 @@ component Vga {
             if r == 0x3CE { return gc_index; }
             if r == 0x3CF { return if gc_index < 9 { gc[gc_index] } else { 0xFF }; }
             if r == 0x3D4 || r == 0x3B4 { return crtc_index; }
-            if r == 0x3D5 || r == 0x3B5 { return if crtc_index < 25 { crtc[crtc_index] } else { 0xFF }; }
+            if r == 0x3D5 || r == 0x3B5 {
+                if crtc_index == 12 { return start_hi; }
+                if crtc_index == 13 { return start_lo; }
+                return if crtc_index < 25 { crtc[crtc_index] } else { 0xFF };
+            }
             return 0xFF;
         }
 
@@ -635,6 +660,10 @@ component Vga {
                 if crtc_index < 25 {
                     if crtc[17][7] == 1 && crtc_index < 8 {
                         if crtc_index == 7 { crtc[7] = (crtc[7] & 0xEF) | (d & 0x10); }
+                    } else if crtc_index == 12 {
+                        start_hi = d;
+                    } else if crtc_index == 13 {
+                        start_lo = d;
                     } else {
                         crtc[crtc_index] = d;
                     }

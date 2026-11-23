@@ -220,6 +220,8 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-21 | measurement | how many runs the WebAssembly writer refuses (a 128-bit value: the double shifts, the wide divides) | `loose`, 600 M instructions from power-on, `MACHINE_JIT_WASM_CHECK`: Lemmings 95 runs of 95 written, Jetpack 105 of 105, One Must Fall 90 of 90 | nothing to gain in these games; 128-bit values not written | - |
 | 2026-11-22 | measurement | how compiled runs are left and what follows (the pool a run's shape could reach) | `loose`, 300 M to 600 M instructions from power-on: entries 2.5, 20.7, 13.4 M (Lemmings, Jetpack, One Must Fall): at 320 host instructions each 3%, 19%, 11% of the window. 96 to 100% of them go on to a compiled run; a way out has one target (two at most); none stopped for a deadline. Runs are 3 to 21 steps: a recording stops where a compiled run starts | measured; `experiments/2026-11-22-how-runs-are-left.patch` | - |
 | 2026-11-22 | JIT | longer runs: a recording that goes on through another run's start (every recording; a run when first compiled; a compiled run after N steps a step) | corpus, `loose`, host instructions a guest instruction (Jetpack, Lemmings, One Must Fall), 117.3, 107.1, 141.7 before: every recording 113.8, 106.8, 169.1; when first compiled 110.6, 109.1, 145.5; after 100,000 111.9, 110.4, 143.3; 20,000 129.5, 111.3, 153.6; 500,000 126.9, 108.2, 141.8; 2,000,000 118.1, 107.5, 142.3. Entries fall 35 to 44%; the longer compiles and the code recorded anew cost what they save | not kept; `experiments/2026-11-22-record-through-starts.patch`, `2026-11-22-rerecord-hot-runs.patch` | - |
+| 2026-11-22 | measurement | a compile by function, where compiling is most of the run (`loose`, One Must Fall, threshold 64); another allocator | of a compile: Cranelift's register allocator a quarter, the rest of Cranelift 22%, `malloc` and `free` 16%, the emitter 14%, collections 10%, our passes 6%; no fn of ours over 5% of it. jemalloc preloaded: 97.13 G to 95.76 G at 64, 56.47 G to 56.38 G at 16384 | measured: nothing to take out but IR | - |
+| 2026-11-23 | device | the VGA's plain chain-4 write (a byte stored, by a derived flag of the registers), and the 16-colour chunky word not kept in chain-4 (made again when the sequencer leaves it) | exact (the picture and all a program reads; the saved state's bytes differ). One Must Fall, `loose`, 400 M from power-on: 56.47 G to 52.21 G; Lemmings 40.11 G to 40.30 G. The corpus (Jetpack, Lemmings, One Must Fall): `jit` 161.5, 169.3, 251.7 to 161.3, 169.8, 248.8; `coarse` 128.6, 112.1, 162.3 to 128.3, 112.6, 159.3; `loose` 117.7, 107.7, 142.1 to 117.5, 108.1, 139.1 | kept; a stale flag in its place not (`experiments/2026-11-22-chunky-stale-flag.patch`) | b5e4705 |
 
 ## Entries
 
@@ -3126,6 +3128,60 @@ bus cycles, the devices caught up to it) and the hops between runs.
   recorded once more is as much at the mercy of when it is recorded
   as the first. What this needs is what the first tier needed: a
   compile that costs a tenth of what it does.
+
+### 2026-11-22: a compile by function
+
+- Why: a compile's cost stands in the way of three things (code not
+  yet compiled, longer runs, a lower threshold under Node), and half
+  of it is ours.
+- Measured (`perf record`, the native `loose`, One Must Fall to 400 M
+  with `AT386_HOT=64`: 851 compiles, some 60% of the run): of a
+  compile, regalloc2 a quarter, the rest of Cranelift 22%, `malloc`
+  and `free` 16%, `machine_jit::emit` 14% (`enter_pads` 5.5% of a
+  compile, the largest fn of ours), `std`'s collections and iterators
+  10%, `machine_jit::sink` 6%, `memmove` 4%.
+- Tried: jemalloc for glibc's allocator (`LD_PRELOAD`): 97.13 G host
+  instructions to 95.76 G at 64 entries, 56.47 G to 56.38 G at 16384.
+- What it says: flat. Every part goes with the IR a guest instruction
+  makes (200 instructions, 40 blocks: 2026-11-20); there is no fn to
+  take out. Left there.
+
+### 2026-11-23: the VGA's plain chain-4 write
+
+- Why: `Vga::write_byte` was 13% of One Must Fall's host instructions
+  (`loose`, 400 M from power-on; 10% under Node): every byte a program
+  writes goes through the planar write (the modes, the rotation, the
+  function, set/reset, the bit mask), and every plane word stored made
+  the 16-colour chunky word again (four loads of `spread`).
+- Change (`targets/pc/vga.machine`): `derived plain4` (chain-4, write
+  mode 0, no rotation or function, no set/reset enabled, the bit mask
+  all ones): then a byte written is stored in its plane word and no
+  more. And `chunky` is a memory the model keeps, not a derived one:
+  kept as planes are written out of chain-4, left alone in chain-4
+  (256 colours draw from the planes), and made again from the planes
+  when a sequencer write leaves chain-4. The plane word stored in line
+  in both ways (a fn for it cost Lemmings 0.8%).
+- Not kept, on the way: a flag for a stale `chunky`, made good before
+  a line is drawn. In `render` it is refused (a `memo fn` writes what
+  it reads). Before `render`, in `advance`: One Must Fall 54.86 G to
+  70.64 G: a write that writes state the beam's tick reads has the
+  device caught up before it, at every byte
+  (`experiments/2026-11-22-chunky-stale-flag.patch`).
+- Measured (`perf stat`, `loose`, 400 M instructions from power-on):
+  One Must Fall 56.47 G to 54.86 G with `plain4` alone, 52.21 G with
+  both (7.5%); Lemmings 40.11 G to 40.30 G (two tests more a byte
+  written). The corpus from power-on, host instructions a guest
+  instruction (Jetpack, Lemmings, One Must Fall): `jit` 161.5, 169.3,
+  251.7 to 161.3, 169.8, 248.8; `coarse` 128.6, 112.1, 162.3 to 128.3,
+  112.6, 159.3; `loose` 117.7, 107.7, 142.1 to 117.5, 108.1, 139.1.
+  (The first 400 M of One Must Fall are its intro and loading screens;
+  the corpus's windows go on into play.)
+- Exactness: the machine's: with `plain4` alone the saved state at
+  400 M is the one before but for the flag's byte. The corpus's
+  states are recorded again (their bytes hold `chunky` and the flag);
+  the six profiles keep their contracts in every stretch; the round
+  passes.
+- Outcome: kept (b5e4705).
 
 ## Open leads
 

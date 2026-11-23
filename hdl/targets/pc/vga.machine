@@ -85,7 +85,11 @@ component Vga {
         /// in each nibble's bit p), what the 16-colour modes draw, a word a
         /// character clock rather than four bytes and eight gatherings of
         /// four bits.
-        derived mem chunky: [u32; 0x10000] [o] = spread[planes[o] & 0xFF] | (spread[(planes[o] >> 8) & 0xFF] << 1) | (spread[(planes[o] >> 16) & 0xFF] << 2) | (spread[planes[o] >> 24] << 3);
+        /// Kept as the planes are written, but not in chain-4 (256 colours
+        /// draw from the planes, and write a byte a dot): it is made again
+        /// from the planes when the sequencer leaves chain-4 (`write_io`),
+        /// so out of chain-4 it is always as the planes give it.
+        mem chunky: [u32; 0x10000];
         mem bios: [u8; 0x10000] { media };
         mem frame: [u32; 345600];
         mem dac: [u8; 768];
@@ -140,6 +144,9 @@ component Vga {
         derived xsr: u32 = VgaPlanes((gc[0] & 15) as u4);
         derived xesr: u32 = VgaPlanes((gc[1] & 15) as u4);
         derived xbit: u32 = (gc[8] as u32) * 0x01010101;
+        /// Chain-4 with write mode 0, no rotation or function, no set/reset
+        /// and every bit let through: a byte written is a byte stored.
+        derived plain4: bool = seq[4][3] == 1 && (gc[5] & 3) == 0 && gc[3] == 0 && (gc[1] & 15) == 0 && gc[8] == 0xFF;
         state crtc_index: u8 = 0;
         state crtc: [u8; 25];
         /// The start address as the program last wrote it (R0Ch, R0Dh): the
@@ -170,8 +177,17 @@ component Vga {
         // -- the processor's side --------------------------------------------------
 
         fn plane(p: u2, off: u32) -> u8 { return (planes[off & 0xFFFF] >> ((p as u32) * 8)) as u8; }
-        fn set_planes(off: u32, v: u32) { planes[off] = v; }
+        fn chunky_of(v: u32) -> u32 {
+            return spread[v & 0xFF] | (spread[(v >> 8) & 0xFF] << 1) | (spread[(v >> 16) & 0xFF] << 2) | (spread[v >> 24] << 3);
+        }
         fn chunk(off: u32) -> u32 { return chunky[off & 0xFFFF]; }
+        /// `chunky` made again from the planes.
+        fn chunky_again() {
+            for o in 0..0x10000 {
+                let oo = o as u32;
+                chunky[oo] = chunky_of(planes[oo]);
+            }
+        }
 
         /// The offset of `addr` in the processor's window, or 0x10000.
         fn window(addr: u24) -> u32 {
@@ -207,6 +223,16 @@ component Vga {
         fn write_byte(addr: u24, data: u8) {
             let w = window(addr);
             if w > 0xFFFF || misc[1] == 0 { return; }
+            if plain4 {
+                // A byte a dot, written as it comes (mode 13h as programs
+                // use it): the general way below, with nothing to do.
+                let sh = (w & 3) * 8;
+                let m4 = xmap & (0xFF_u32 << sh);
+                if m4 == 0 { return; }
+                let o4 = w & 0xFFFC;
+                planes[o4] = (planes[o4] & ~m4) | (((data as u32) << sh) & m4);
+                return;
+            }
             // The planes written, as a word.
             let mut mask = xmap;
             let mut off = w;
@@ -240,7 +266,11 @@ component Vga {
                 let bitmask: u32 = if mode == 3 { ((rotated & gc[8]) as u32) * 0x01010101 } else { xbit };
                 v = (v & bitmask) | (latch & ~bitmask);
             }
-            set_planes(off, (planes[off] & ~mask) | (v & mask));
+            let nv = (planes[off] & ~mask) | (v & mask);
+            planes[off] = nv;
+            if seq[4][3] == 0 {
+                chunky[off] = spread[nv & 0xFF] | (spread[(nv >> 8) & 0xFF] << 1) | (spread[(nv >> 16) & 0xFF] << 2) | (spread[nv >> 24] << 3);
+            }
         }
 
         // -- the display -----------------------------------------------------------------
@@ -633,7 +663,11 @@ component Vga {
             } else if r == 0x3C4 {
                 seq_index = d & 7;
             } else if r == 0x3C5 {
-                if seq_index < 5 { seq[seq_index] = d; }
+                if seq_index < 5 {
+                    let chained = seq[4][3] == 1;
+                    seq[seq_index] = d;
+                    if chained && seq[4][3] == 0 { chunky_again(); }
+                }
                 st_hi = 0;
             } else if r == 0x3C6 {
                 pel_mask = d;

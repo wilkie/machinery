@@ -177,7 +177,7 @@ impl<B: Bus> rt::bulk::Element for Bulk_{n}<'_, B> {{
     fn poke(&mut self, a: u64, n: u64, v: u128) -> bool {{
         self.0.bus.direct_poke(a, n, v)
     }}
-    fn span(&mut self, a: u64, len: u64, write: bool) -> Option<(u32, usize)> {{
+{far}    fn span(&mut self, a: u64, len: u64, write: bool) -> Option<(u32, usize)> {{
         self.0.bus.direct_span(a, len, write)
     }}
     fn cells(&mut self, mem: u32) -> &mut [u8] {{
@@ -185,6 +185,14 @@ impl<B: Bus> rt::bulk::Element for Bulk_{n}<'_, B> {{
     }}
 }}
 ",
+            // (The JIT core's kernels make a write that is not to direct
+            // memory by the bus, a device's as it would be made: the
+            // interpreter's make none.)
+            far = if self.jit {
+                "    fn far_poke(&mut self, a: u64, n: u64, v: u128) -> bool {\n        self.0.bus.mem_write_far(a, (n * 8) as u32, v);\n        true\n    }\n    fn far(&mut self) -> bool {\n        self.0.jit_bulk_far\n    }\n"
+            } else {
+                ""
+            },
             name = i.name,
             nm = k.moving.len(),
             widths = widths.join(", "),

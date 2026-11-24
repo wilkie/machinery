@@ -1231,6 +1231,15 @@ elements are made on the memory's cells as a block: a fill, a copy (in
 element order where source and destination overlap), a scan testing the
 closed form; a load makes nothing but the registers.
 
+A fill's or a copy's write that is not to direct memory (a device's: video
+memory) the JIT core's kernel makes by the bus, as the element's write
+would be made, in order; a copy's reads are then from one direct memory.
+The bus charges each such write what it takes there, and the periods'
+time is less that: the block takes what its periods would have, by the
+one measured, but the writes within it are not each at their own tick (a
+profile with `repeat: bulk` does not keep the time, section 13). The
+interpreter's kernels make no such write.
+
 ### 11.2a Prefixes and latches
 
 ```

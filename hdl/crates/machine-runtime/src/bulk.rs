@@ -81,6 +81,17 @@ pub trait Element {
     fn cost(&mut self, a: u64, n: u64, write: bool) -> Option<(u32, u128)>;
     fn peek(&mut self, a: u64, n: u64) -> Option<u128>;
     fn poke(&mut self, a: u64, n: u64, v: u128) -> bool;
+    /// A write where it is not direct memory (a device's): made by the
+    /// bus, which charges what it takes there. False: the kernel does not
+    /// make such writes (then an element that has one is not its).
+    #[allow(unused_variables)]
+    fn far_poke(&mut self, a: u64, n: u64, v: u128) -> bool {
+        false
+    }
+    /// Whether it does (`far_poke`).
+    fn far(&mut self) -> bool {
+        false
+    }
     /// The direct memory holding all `len` bytes from `a` (for a write,
     /// when `write`: none of them code, so a store is all a write does),
     /// and where `a` is in its cells; within it, an access costs by its
@@ -148,9 +159,16 @@ pub fn run<E: Element>(e: &mut E, max: u64, per: u64) -> u64 {
     // Where the element is, and whether it reaches direct memory at all.
     let Some(d0) = e.dry() else { return 0 };
     let n = sh.bytes;
+    // (A write not to direct memory is the bus's to make, where the
+    // element says so: `far_poke`. Its cost is the bus's too: not looked
+    // at here.)
+    let mut far = [false; 2];
     for q in 0..sh.accesses {
         if e.cost(d0.addrs[q], n, sh.writes[q]).is_none() {
-            return 0;
+            if !(sh.writes[q] && sh.kind != Kind::Read && e.far()) {
+                return 0;
+            }
+            far[q] = true;
         }
     }
     // How it moves them (the count by one down); from the period measured
@@ -187,6 +205,19 @@ pub fn run<E: Element>(e: &mut E, max: u64, per: u64) -> u64 {
         }
     }
     let at = |q: usize, j: i128| (d0.addrs[q] as i128 + j * step[q]) as u64;
+    // A write that is the bus's, what it writes from one direct memory.
+    let far_made = if far[0] || far[1] { far_block(e, &d0, &step, m, per, &far) } else { None };
+    if let Some(made) = far_made {
+        if made == 0 {
+            return 0;
+        }
+        let mut end = r0;
+        for q in 0..nm {
+            end[q] = (r0[q] as i128 + made as i128 * s[q]) as u64;
+        }
+        e.commit(&end);
+        return made;
+    }
     // In one direct memory whose costs repeat with the period: a block.
     if let Some(made) = block(e, &d0, &step, m, per) {
         if made == 0 {
@@ -205,7 +236,9 @@ pub fn run<E: Element>(e: &mut E, max: u64, per: u64) -> u64 {
         let j = jj as i128 - per as i128;
         for q in 0..sh.accesses {
             match e.cost(at(q, j), n, sh.writes[q]) {
+                Some(_) if far[q] => return 0,
                 Some(x) => paid[jj * 2 + q] = x,
+                None if far[q] => {}
                 None => return 0,
             }
         }
@@ -215,7 +248,8 @@ pub fn run<E: Element>(e: &mut E, max: u64, per: u64) -> u64 {
         for jj in 0..per as usize {
             let j = (made as usize + jj) as i128;
             for q in 0..sh.accesses {
-                if e.cost(at(q, j), n, sh.writes[q]) != Some(paid[jj * 2 + q]) {
+                let c = e.cost(at(q, j), n, sh.writes[q]);
+                if if far[q] { c.is_some() } else { c != Some(paid[jj * 2 + q]) } {
                     break 'run;
                 }
             }
@@ -236,11 +270,19 @@ pub fn run<E: Element>(e: &mut E, max: u64, per: u64) -> u64 {
             let j = (made + jj) as i128;
             match sh.kind {
                 Kind::Fill => {
-                    e.poke(at(0, j), n, d0.value);
+                    if far[0] {
+                        e.far_poke(at(0, j), n, d0.value);
+                    } else {
+                        e.poke(at(0, j), n, d0.value);
+                    }
                 }
                 Kind::Copy => {
                     let x = e.peek(at(0, j), n).unwrap_or(0);
-                    e.poke(at(1, j), n, x);
+                    if far[1] {
+                        e.far_poke(at(1, j), n, x);
+                    } else {
+                        e.poke(at(1, j), n, x);
+                    }
                 }
                 Kind::Read => {}
             }
@@ -353,6 +395,60 @@ fn block<E: Element>(e: &mut E, d0: &Dry, step: &[i128; 2], m: u64, per: u64) ->
             Some(m)
         }
     }
+}
+
+/// Elements `0..m` of a fill or a copy whose write is the bus's
+/// (`Element::far_poke`): a copy's reads from the cells of the one direct
+/// memory that holds them all (`Element::span`), each write made by the
+/// bus in order, a period at a time while its writes are still not to
+/// direct memory. The elements made (whole periods), or None: the loop
+/// makes them.
+fn far_block<E: Element>(e: &mut E, d0: &Dry, step: &[i128; 2], m: u64, per: u64, far: &[bool; 2]) -> Option<u64> {
+    let sh = E::SHAPE;
+    let n = sh.bytes as usize;
+    if n == 0 || n > 16 || per == 0 || m % per != 0 {
+        return None;
+    }
+    let w = match sh.kind {
+        Kind::Fill if far[0] => 0,
+        Kind::Copy if sh.accesses == 2 && far[1] && !far[0] => 1,
+        _ => return None,
+    };
+    // A copy's source: its memory, and where element 0's bytes are in it.
+    let from = if w == 1 {
+        let a0 = d0.addrs[0] as i128;
+        let last = a0 + (m as i128 - 1) * step[0];
+        let lo = a0.min(last);
+        let hi = a0.max(last) + n as i128 - 1;
+        if lo < 0 || hi > u64::MAX as i128 {
+            return None;
+        }
+        let (k, o) = e.span(lo as u64, (hi - lo + 1) as u64, false)?;
+        if o.checked_add((hi - lo) as usize)? >= e.cells(k).len() {
+            return None;
+        }
+        Some((k, o as i128 + (a0 - lo)))
+    } else {
+        None
+    };
+    let to = |j: u64| (d0.addrs[w] as i128 + j as i128 * step[w]) as u64;
+    let mut made = 0;
+    while made < m {
+        for j in made..made + per {
+            if e.cost(to(j), n as u64, true).is_some() {
+                return Some(made);
+            }
+        }
+        for j in made..made + per {
+            let x = match from {
+                Some((k, off)) => get(e.cells(k), (off + j as i128 * step[0]) as usize, n),
+                None => d0.value,
+            };
+            e.far_poke(to(j), n as u64, x);
+        }
+        made += per;
+    }
+    Some(made)
 }
 
 #[cfg(test)]

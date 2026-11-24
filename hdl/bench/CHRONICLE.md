@@ -226,6 +226,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-24 | JIT | a repeat's kernel, asked, leaves the run (the dispatcher comes back for the rest); not asked again in a repeat it made nothing of | the corpus (Jetpack, Lemmings, One Must Fall): `jit` 161.3, 169.8, 248.8 as before; `coarse` 128.3, 112.6, 159.3 to 126.8, 112.9, 157.5; `loose` 117.5, 108.1, 139.1 to 117.1, 108.0, 135.3. One Must Fall to 600 M: `loose` 75.74 G to 72.38 G, `coarse` 94.36 G to 92.47 G | kept; held by the instruction's address not (`experiments/2026-11-24-kernel-skipped-by-address.patch`) | be89a30 |
 | 2026-11-24 | JIT | the JIT core's kernels make a fill's or a copy's write that is not to direct memory by the bus (a copy to video memory as a block), the periods' time less what the bus charged | One Must Fall to 600 M, `loose`: 72.38 G to 62.87 G, the saved state and the time the same (Jetpack and Lemmings level, the same). The corpus (Jetpack, Lemmings, One Must Fall): `jit` 161.3, 169.7, 248.8 as before; `coarse` 126.8, 112.9, 157.5 to 126.7, 112.9, 151.9; `loose` 117.1, 108.0, 135.3 to 117.0, 108.0, 132.9 | kept | 6a54491 |
 | 2026-11-25 | description, JIT | a program's access is a user access only under paging (`user_access`: `CR0.PG == 1 && cpl() == 3`), so without it the level is not worked out; and a repeat's loop, where its second build does not know a constant the plan keeps, asks the machine for it and goes round while it is so (it was not made at all) | exact. The corpus (Jetpack, Lemmings, One Must Fall): `jit` 161.3, 169.7, 248.8 to 157.6, 168.2, 235.2; `coarse` 126.7, 112.9, 151.9 to 123.5, 110.5, 147.3; `loose` 117.0, 108.0, 132.9 to 113.4, 105.7, 128.0. With the level's change alone `coarse` One Must Fall was 162.9: a loop not made | kept | 1a43272 |
+| 2026-11-25 | measurement, generator, device | Jetpack in play by function; a local given an array of constants and not assigned is a reference to the constant (the OPL's two tables were built at each call); the OPL's `listen` (the host's: off, no sample is made) | Jetpack, `loose`, 300 M to 600 M, 110.2 a guest instruction: compiled runs 48.4, the dispatcher and interpreter 17.2, the OPL 10.8, the VGA's status reads some 10, the PIT's catch-up 4.4. The tables: Jetpack to 600 M 64.08 G to 63.20 G, the others the same. `listen` off, by the page's emulator under Node, 120 s emulated: 8.9 s to 8.7 s | kept | b24255e |
 
 ## Entries
 
@@ -3355,6 +3356,39 @@ bus cycles, the devices caught up to it) and the hops between runs.
 - Outcome: kept (1a43272). One Must Fall since 2026-11-23, the corpus:
   `coarse` 159.3 to 147.3, `loose` 139.1 to 128.0, `jit` 248.8 to
   235.2.
+
+### 2026-11-25: Jetpack's devices; a unit's table; the OPL heard or not
+
+- Measured (`perf record`, `loose`, a run to 600 M less one to 300 M,
+  by symbol; host instructions a guest instruction): Jetpack 110.2:
+  compiled runs 48.4; `main` (the dispatcher, the replay loop and the
+  interpreter in line) 17.2; the OPL 10.8 (`catch_up_opl` with its
+  sample loop 5.7, `unit_OplExp` 2.1, `fn_op_clock` 1.6,
+  `unit_OplLogSin` 1.5); the VGA's status port some 10
+  (`jit_sp_io_read8` 4.1, `fn_advance` 2.3, `fn_read_io` 2.2,
+  `catch_up_vga` 1.6); `catch_up_pit` 4.4; `board_sync_due` 2.5;
+  `Segment`'s `eq` 2.1 (the dispatcher's keys).
+- The tables: `OplExp` and `OplLogSin` are each a `let t: [u16; 256] =
+  [...]` and an index; the Rust had the array a local, built at each
+  call. Change (`gen.rs`): a local not assigned, given an array of 16
+  or more integer constants, is `&'static` to the array. Jetpack to
+  600 M (`loose`): 64.08 G to 63.20 G; Lemmings and One Must Fall the
+  same; the saved states the same.
+- `listen` (`targets/pc/opl.machine`): the host's, as the VGA's
+  `draw_every`: off, a tick makes no samples (`played` counts them
+  still; the timers and the status as they were; the voices stand).
+  On unless the host says: the profiles and the benchmarks as they
+  were. `at386_wasm.rs` exports it (`at_listen`); the page, which
+  plays no sound, turns it off. By the page's emulator under Node,
+  Jetpack, 120 s emulated from power-on, one run each: 8.9 s to 8.7 s
+  (the boot and the titles are most of it; in play the OPL is a
+  tenth).
+- Exactness: the tables' values are the same. `listen` is a state
+  more: the corpus's states recorded again; the six profiles keep
+  their contracts; the round passes.
+- Outcome: kept (b24255e). Left: the PIT caught up some 100,000 times an
+  emulated second under `devices: lazy(10 us)` whatever it has to do;
+  the status port's read.
 
 ## Open leads
 

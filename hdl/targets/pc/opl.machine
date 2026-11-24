@@ -189,6 +189,11 @@ component Opl2 {
         /// how many have been made.
         mem pcm: [u16; 65536];
         state played: u32 = 0;
+        /// The host: whether anyone hears the chip. Off, no sample is made
+        /// (`played` still counts them): a program sees none of them, so
+        /// nothing the machine does depends on it; the voices stand where
+        /// they were, to go on from there when it is on again.
+        state listen: bool = true;
         /// Per operator (0-17, the chip's order: channel c's modulator is
         /// c % 3 + 6 * (c / 3), its carrier the third after): its phase (19
         /// bits), its envelope's attenuation (9 bits, 511 silent) and stage
@@ -505,10 +510,14 @@ component Opl2 {
             // The samples of the periods passed: a program hears them, but
             // sees nothing of them, so they are made as the chip is caught
             // up (a register written, the status read, the host's turn).
-            let mut i: u32 = 0;
-            while i < n {
-                sample();
-                i = i + 1;
+            if listen {
+                let mut i: u32 = 0;
+                while i < n {
+                    sample();
+                    i = i + 1;
+                }
+            } else {
+                played = played + n;
             }
             if t1_on || t2_on {
                 let mut left: u32 = n;

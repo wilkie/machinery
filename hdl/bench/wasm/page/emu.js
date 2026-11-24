@@ -44,6 +44,8 @@ export async function createEmulator(moduleBytes, { bios, vga, disk, hd }) {
   };
   x.at_new(...put(bios), ...put(vga), ...put(disk), ...put(hd));
   x.at_draw(1);
+  // (The page plays no sound yet: the FM chip's samples are not made.)
+  x.at_listen(0);
 
   let rgba = new Uint8ClampedArray(0);
   return {

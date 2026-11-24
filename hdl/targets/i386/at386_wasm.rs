@@ -235,6 +235,17 @@ mod exports {
         });
     }
 
+    /// Whether anyone hears the FM chip (a host that plays no sound says
+    /// not: its samples are then not made).
+    #[no_mangle]
+    pub extern "C" fn at_listen(on: u32) {
+        SYS.with(|c| {
+            if let Some(s) = c.borrow_mut().as_mut() {
+                s.board().opl.listen = on != 0;
+            }
+        });
+    }
+
     /// The VGA draws one frame in so many (0: none).
     #[no_mangle]
     pub extern "C" fn at_draw(every: u32) {

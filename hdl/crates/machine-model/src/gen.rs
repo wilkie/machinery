@@ -1183,6 +1183,16 @@ impl<'a> Gen<'a> {
             S::SpaceWrite(d, bits, addr, v) if self.probing.get() => {
                 format!("{{ let a = ({}) as u64; let v = ({}) as u128; {}.probe_access({}, a, {bits}, v); }}\n", self.expr(cx, addr)?, self.expr(cx, v)?, cx.recv, (self.space_index(*d) << 1) | 1)
             }
+            // A table: a local that is not assigned, given an array of
+            // constants. Read where it lies, not built each time the fn
+            // runs (a reference to the promoted constant: the local is
+            // indexed).
+            S::Let(LetTarget::Local(id), Some(e))
+                if !cx.locals[*id as usize].mutable
+                    && matches!(&e.kind, H::Array(items) if items.len() >= 16 && items.iter().all(|x| matches!(x.kind, H::Int(_)))) =>
+            {
+                format!("let {}: &'static {} = &{};\n", self.local_name(cx, *id), self.rty(&cx.locals[*id as usize].ty)?, self.expr(cx, e)?)
+            }
             S::Let(t, Some(e)) => {
                 format!("let {} = {};\n", self.let_target(cx, t), self.expr(cx, e)?)
             }

@@ -225,6 +225,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-24 | measurement | where a game's host instructions go in play, and compiled code's by the scope that emitted it (`MACHINE_JIT_SCOPES`, `bench/jit_scopes.py`) | `loose`, 300 M to 600 M: One Must Fall 118.5 a guest instruction, 72.6 of them compiled code; Jetpack 114.6, 55.0. Of One Must Fall's compiled code 28.2 has no tag: one run, a program's `rep movsw`, is 44% of it, and at every element passes 33 values to a join its kernel's call also reaches | measured | be89a30 |
 | 2026-11-24 | JIT | a repeat's kernel, asked, leaves the run (the dispatcher comes back for the rest); not asked again in a repeat it made nothing of | the corpus (Jetpack, Lemmings, One Must Fall): `jit` 161.3, 169.8, 248.8 as before; `coarse` 128.3, 112.6, 159.3 to 126.8, 112.9, 157.5; `loose` 117.5, 108.1, 139.1 to 117.1, 108.0, 135.3. One Must Fall to 600 M: `loose` 75.74 G to 72.38 G, `coarse` 94.36 G to 92.47 G | kept; held by the instruction's address not (`experiments/2026-11-24-kernel-skipped-by-address.patch`) | be89a30 |
 | 2026-11-24 | JIT | the JIT core's kernels make a fill's or a copy's write that is not to direct memory by the bus (a copy to video memory as a block), the periods' time less what the bus charged | One Must Fall to 600 M, `loose`: 72.38 G to 62.87 G, the saved state and the time the same (Jetpack and Lemmings level, the same). The corpus (Jetpack, Lemmings, One Must Fall): `jit` 161.3, 169.7, 248.8 as before; `coarse` 126.8, 112.9, 157.5 to 126.7, 112.9, 151.9; `loose` 117.1, 108.0, 135.3 to 117.0, 108.0, 132.9 | kept | 6a54491 |
+| 2026-11-25 | description, JIT | a program's access is a user access only under paging (`user_access`: `CR0.PG == 1 && cpl() == 3`), so without it the level is not worked out; and a repeat's loop, where its second build does not know a constant the plan keeps, asks the machine for it and goes round while it is so (it was not made at all) | exact. The corpus (Jetpack, Lemmings, One Must Fall): `jit` 161.3, 169.7, 248.8 to 157.6, 168.2, 235.2; `coarse` 126.7, 112.9, 151.9 to 123.5, 110.5, 147.3; `loose` 117.0, 108.0, 132.9 to 113.4, 105.7, 128.0. With the level's change alone `coarse` One Must Fall was 162.9: a loop not made | kept | 1a43272 |
 
 ## Entries
 
@@ -3298,6 +3299,62 @@ bus cycles, the devices caught up to it) and the hops between runs.
 - Outcome: kept (6a54491). With the two entries before, One Must Fall's
   first 600 M under `loose`: 75.74 G to 62.87 G; over the corpus 139.1
   to 132.9.
+
+### 2026-11-25: the privilege level only under paging; a repeat's loop that was not made
+
+- Why: by scope, `cpl` was 2.3 to 3.4 host instructions a guest
+  instruction in compiled code and 4% of the IR: every access of a
+  program's works out whether it is a user's (`cpl() == 3`) for
+  `page`, which asks only under paging.
+- Change (`targets/i386/i386.machine`): `user_access()`, `CR0.PG == 1
+  && cpl() == 3`, where `seg_read`, `seg_write` and the stack's said
+  `cpl() == 3`. CR0 is one of the registers a run is compiled for:
+  without paging the level is never worked out. The machine's in
+  every profile; the saved state as it was.
+- Measured, that alone (`loose`, 600 M from power-on): One Must Fall
+  62.96 G to 60.92 G, Jetpack 66.28 G to 64.16 G, Lemmings 58.59 G to
+  57.14 G, the saved state and the time the same; the IR compiled
+  232.5 K to 221.1 K, 199.5 K to 191.7 K, 179.1 K to 172.8 K. The
+  corpus: `jit` 161.3, 169.7, 248.8 to 157.6, 168.2, 235.2; `loose`
+  117.0, 108.0, 132.9 to 113.4, 105.7, 128.0; but `coarse` 126.7,
+  112.9, 151.9 to 123.7, 110.5, 162.9: One Must Fall's 120 M to 180 M
+  (its intro, copies to video memory) 132 to 252.
+- What that was. `Movs<16>`'s kernel was never asked there (4,000
+  times before, for 5,000 to 8,000 words each), with the kernel
+  there, the dry code not failing, the same steps compiled and the
+  same entries. A repeat goes round within its step (`repeat_head`,
+  `repeat_tail`), counting its elements, and asks its kernel at the
+  sixth. A run is built twice: the first build says which fields are
+  the same known constant at the loop's head and where it goes round,
+  the second keeps them known at the head and makes the loop only if
+  they hold at its end. Here the second build did not know twelve of
+  them there (CS as cached: the element's way went through a call
+  that forgets, which in the first build it had not: a trial of
+  inlining `movs` kept in one build and over its budget in the
+  other), so no loop was made: the run itself went round for each
+  element, the count began again each time, and every element was a
+  call of the interpreter's `movs` (under `coarse`, where `movs` with
+  its limit checks does not fit a trial). Nothing fails; it is slow.
+  `coarse`'s One Must Fall had gone 159, 168, 157, 152, 163 through
+  the entries before: this, in and out.
+- Change (`machine-jit`, `Em::repeat_tail`): a constant the plan keeps
+  that the second build does not know at the loop's end is read (the
+  value it has, or the field loaded), compared, and the loop goes
+  round while it is so (known again there); one known to be another,
+  or in pieces: no loop, as before. `MACHINE_JIT_STATS` says a loop
+  not made, and the field.
+- Measured, both: One Must Fall `coarse` 120 M to 180 M: 127. To
+  600 M: One Must Fall `coarse` 67.30 G, `loose` 60.83 G; Jetpack
+  70.13 G, 64.08 G; Lemmings 59.87 G, 57.07 G. The corpus: `jit`
+  157.6, 168.2, 235.2; `coarse` 123.5, 110.5, 147.3; `loose` 113.4,
+  105.7, 128.0.
+- Exactness: the description's change is the machine's (the same
+  answer, one half not asked). The loop asks more than it assumed.
+  The six profiles keep their contracts in every stretch; the
+  emitter's tests and the round pass.
+- Outcome: kept (1a43272). One Must Fall since 2026-11-23, the corpus:
+  `coarse` 159.3 to 147.3, `loose` 139.1 to 128.0, `jit` 248.8 to
+  235.2.
 
 ## Open leads
 

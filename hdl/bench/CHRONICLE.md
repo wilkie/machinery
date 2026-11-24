@@ -224,6 +224,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-23 | device | the VGA's plain chain-4 write (a byte stored, by a derived flag of the registers), and the 16-colour chunky word not kept in chain-4 (made again when the sequencer leaves it) | exact (the picture and all a program reads; the saved state's bytes differ). One Must Fall, `loose`, 400 M from power-on: 56.47 G to 52.21 G; Lemmings 40.11 G to 40.30 G. The corpus (Jetpack, Lemmings, One Must Fall): `jit` 161.5, 169.3, 251.7 to 161.3, 169.8, 248.8; `coarse` 128.6, 112.1, 162.3 to 128.3, 112.6, 159.3; `loose` 117.7, 107.7, 142.1 to 117.5, 108.1, 139.1 | kept; a stale flag in its place not (`experiments/2026-11-22-chunky-stale-flag.patch`) | b5e4705 |
 | 2026-11-24 | measurement | where a game's host instructions go in play, and compiled code's by the scope that emitted it (`MACHINE_JIT_SCOPES`, `bench/jit_scopes.py`) | `loose`, 300 M to 600 M: One Must Fall 118.5 a guest instruction, 72.6 of them compiled code; Jetpack 114.6, 55.0. Of One Must Fall's compiled code 28.2 has no tag: one run, a program's `rep movsw`, is 44% of it, and at every element passes 33 values to a join its kernel's call also reaches | measured | be89a30 |
 | 2026-11-24 | JIT | a repeat's kernel, asked, leaves the run (the dispatcher comes back for the rest); not asked again in a repeat it made nothing of | the corpus (Jetpack, Lemmings, One Must Fall): `jit` 161.3, 169.8, 248.8 as before; `coarse` 128.3, 112.6, 159.3 to 126.8, 112.9, 157.5; `loose` 117.5, 108.1, 139.1 to 117.1, 108.0, 135.3. One Must Fall to 600 M: `loose` 75.74 G to 72.38 G, `coarse` 94.36 G to 92.47 G | kept; held by the instruction's address not (`experiments/2026-11-24-kernel-skipped-by-address.patch`) | be89a30 |
+| 2026-11-24 | JIT | the JIT core's kernels make a fill's or a copy's write that is not to direct memory by the bus (a copy to video memory as a block), the periods' time less what the bus charged | One Must Fall to 600 M, `loose`: 72.38 G to 62.87 G, the saved state and the time the same (Jetpack and Lemmings level, the same). The corpus (Jetpack, Lemmings, One Must Fall): `jit` 161.3, 169.7, 248.8 as before; `coarse` 126.8, 112.9, 157.5 to 126.7, 112.9, 151.9; `loose` 117.1, 108.0, 135.3 to 117.0, 108.0, 132.9 | kept | 6a54491 |
 
 ## Entries
 
@@ -3260,6 +3261,43 @@ bus cycles, the devices caught up to it) and the hops between runs.
 - Outcome: kept (be89a30). A way that calls out and comes back makes the
   way beside it pass what it knew: to be looked for elsewhere with the
   scopes.
+
+### 2026-11-24: a kernel's write to a device
+
+- Why: after the entry before, One Must Fall's copy routine going
+  round an element at a time was still 38% of its compiled code: its
+  copies to video memory are not the kernel's (`rt::bulk` moves data
+  through direct memory only), and an element made by compiled code
+  is some 160 blocks: two addresses with their checks, a read, a
+  write with its range and code tests, the bus's time, three
+  registers moved, the deadline, the retiring.
+- Change: `rt::bulk::Element::far_poke` and `far`: a fill's or a
+  copy's write where `cost` says it is not direct memory is made by
+  the bus (`mem_write_far`, as compiled code's own such write), where
+  the element says it may be (`jit_bulk_far`, set by the JIT core's
+  shim while its kernel runs: the interpreter's kernels as they
+  were). `far_block`: a copy's reads from the cells of the one direct
+  memory that holds them, each period's writes checked still not
+  direct, then made in order. The shim takes what the bus charged
+  from the periods' time (`jit_bulk_dt`). SPEC 11.2.
+- Measured (`perf stat`, `loose`, 600 M from power-on): One Must Fall
+  72.38 G; by the kernel's element-by-element loop 69.75 G (the loop,
+  `direct_peek`, `direct_cost` and `far_poke` 23% of the run: wide
+  arithmetic and the general accessors an element); by `far_block`
+  62.87 G (13.1%). Jetpack 66.27 G to 66.20 G, Lemmings 58.52 G the
+  same. The saved state and the time at the end the same as before in
+  all three. The corpus (Jetpack, Lemmings, One Must Fall): `jit`
+  161.3, 169.7, 248.8 as before; `coarse` 126.8, 112.9, 157.5 to
+  126.7, 112.9, 151.9; `loose` 117.1, 108.0, 135.3 to 117.0, 108.0,
+  132.9.
+- Exactness: `jit` the same code. The writes of a block are not each
+  at their own tick (the block ends before the devices' deadline, as
+  any kernel's): the six profiles keep their contracts in every
+  stretch, the picture's among them; the runtime's kernel tests and
+  the round pass.
+- Outcome: kept (6a54491). With the two entries before, One Must Fall's
+  first 600 M under `loose`: 75.74 G to 62.87 G; over the corpus 139.1
+  to 132.9.
 
 ## Open leads
 

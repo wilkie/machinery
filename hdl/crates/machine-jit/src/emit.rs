@@ -2303,7 +2303,24 @@ impl<'a> Em<'a> {
     /// part (`MACHINE_JIT_BIN` writes the map: a profile's samples by step
     /// and part).
     pub fn part(&mut self, p: u32) {
-        self.b.set_srcloc((self.k as u32) << 3 | (p & 7));
+        let base = (self.k as u32) << 3 | (p & 7);
+        if scopes_on() {
+            TAG.with(|t| t.borrow_mut().0 = base);
+            self.tag();
+        } else {
+            self.b.set_srcloc(base);
+        }
+    }
+
+    /// (`MACHINE_JIT_SCOPES`) The code from here is the step's part and
+    /// the innermost scope's: the source location's bits from 12 up are
+    /// the scope's number plus one (`scope_names`).
+    fn tag(&mut self) {
+        let loc = TAG.with(|t| {
+            let t = t.borrow();
+            t.0 | t.1.last().map_or(0, |s| (s + 1) << 12)
+        });
+        self.b.set_srcloc(loc);
     }
 
     /// `MACHINE_JIT_ATTR`: what is emitted from here is `name`'s (a lowered
@@ -2312,11 +2329,20 @@ impl<'a> Em<'a> {
         if crate::attr::on() {
             crate::attr::enter(name, self.b.num_insts());
         }
+        if scopes_on() {
+            let id = scope_id(name);
+            TAG.with(|t| t.borrow_mut().1.push(id));
+            self.tag();
+        }
     }
 
     pub fn scope_exit(&mut self) {
         if crate::attr::on() {
             crate::attr::exit(self.b.num_insts());
+        }
+        if scopes_on() {
+            TAG.with(|t| { t.borrow_mut().1.pop(); });
+            self.tag();
         }
     }
 
@@ -2324,6 +2350,10 @@ impl<'a> Em<'a> {
     pub fn scope_reset(&mut self) {
         if crate::attr::on() {
             crate::attr::reset(self.b.num_insts());
+        }
+        if scopes_on() {
+            TAG.with(|t| t.borrow_mut().1.clear());
+            self.tag();
         }
     }
 
@@ -3311,4 +3341,35 @@ extern "C" fn wide_div(_machine: usize, op: u64, alo: u64, ahi: u64, blo: u64, b
     } else {
         r as u64
     }
+}
+
+thread_local! {
+    /// (`MACHINE_JIT_SCOPES`) The step and part being emitted, and the
+    /// scopes open within it.
+    static TAG: std::cell::RefCell<(u32, Vec<u32>)> = const { std::cell::RefCell::new((0, Vec::new())) };
+}
+static SCOPE_NAMES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+/// `MACHINE_JIT_SCOPES`: compiled code is tagged with the scope it was
+/// emitted in (a lowered fn or unit) as well as its step and part, for a
+/// profile's samples by scope (`MACHINE_JIT_BIN` writes the names).
+pub fn scopes_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MACHINE_JIT_SCOPES").is_some())
+}
+
+fn scope_id(name: &'static str) -> u32 {
+    let mut names = SCOPE_NAMES.lock().unwrap();
+    match names.iter().position(|n| *n == name) {
+        Some(i) => i as u32,
+        None => {
+            names.push(name);
+            names.len() as u32 - 1
+        }
+    }
+}
+
+/// The scopes' names, by number.
+pub fn scope_names() -> Vec<&'static str> {
+    SCOPE_NAMES.lock().unwrap().clone()
 }

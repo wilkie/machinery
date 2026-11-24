@@ -274,6 +274,9 @@ impl Engine {
             let map: String = c.buffer.get_srclocs_sorted().iter()
                 .map(|r| format!("{:x} {:x} {}\n", r.start, r.end, r.loc.bits())).collect();
             let _ = std::fs::write(dir.join(format!("{name}.steps")), map);
+            if emit::scopes_on() {
+                let _ = std::fs::write(dir.join("scopes.txt"), emit::scope_names().join("\n"));
+            }
         }
         let size = ctx.compiled_code().map_or(0, |c| c.code_buffer().len());
         m.clear_context(&mut ctx);

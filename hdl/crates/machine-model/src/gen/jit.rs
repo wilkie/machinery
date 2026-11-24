@@ -52,14 +52,14 @@ impl Gen<'_> {
         if !self.jit {
             return "";
         }
-        "    /// The JIT core: the code generator, whether the step's prologue left\n    /// the step to the instruction, and a fault to return.\n    pub jit: machine_jit::Engine,\n    pub jit_go: bool,\n    pub jit_err: Option<Fault>,\n    /// The instruction of the last step compiled code made and retired\n    /// itself (a pointer into its run), 0 when none since: `last` is set\n    /// from it when the code returns.\n    pub jit_last: u64,\n    /// The board's direct memory pointers (`Bus::jit_mem_ptrs`), as of\n    /// entering compiled code.\n    pub jit_ptrs: [u64; 8],\n    /// A fn compiled code called raised a fault, delivered: the run ends.\n    pub jit_pending: bool,\n    /// A compiled run's entry guard failed (the speculated registers\n    /// differ from what it was compiled for).\n    pub jit_guard_failed: bool,\n    /// The steps compiled code may make before it returns (a run whose\n    /// end leads to its start goes round while they last).\n    pub jit_left: u64,\n    /// A fault an outlined fn raised, for `jit_deliver_c` to deliver.\n    pub jit_fault: Option<Fault>,\n    /// `sync: quantum(...)`: when the devices are next caught up.\n    pub jit_sync_at: u64,\n    /// `repeat: bulk(n)`: the time as an element ended, a period of elements\n    /// before a kernel runs (its low half); the time the kernel's elements\n    /// took.\n    pub jit_bulk_mark: u64,\n    pub jit_bulk_dt: u64,\n    /// A kernel's dry code: it stopped (a path no kernel takes), and its\n    /// accesses (the kind, the bits, the address, a write's value).\n    pub probe_bad: bool,\n    pub probe_n: u8,\n    pub probe_acc: [(u8, u32, u64, u128); 4],\n"
+        "    /// The JIT core: the code generator, whether the step's prologue left\n    /// the step to the instruction, and a fault to return.\n    pub jit: machine_jit::Engine,\n    pub jit_go: bool,\n    pub jit_err: Option<Fault>,\n    /// The instruction of the last step compiled code made and retired\n    /// itself (a pointer into its run), 0 when none since: `last` is set\n    /// from it when the code returns.\n    pub jit_last: u64,\n    /// The board's direct memory pointers (`Bus::jit_mem_ptrs`), as of\n    /// entering compiled code.\n    pub jit_ptrs: [u64; 8],\n    /// A fn compiled code called raised a fault, delivered: the run ends.\n    pub jit_pending: bool,\n    /// A compiled run's entry guard failed (the speculated registers\n    /// differ from what it was compiled for).\n    pub jit_guard_failed: bool,\n    /// The steps compiled code may make before it returns (a run whose\n    /// end leads to its start goes round while they last).\n    pub jit_left: u64,\n    /// A fault an outlined fn raised, for `jit_deliver_c` to deliver.\n    pub jit_fault: Option<Fault>,\n    /// `sync: quantum(...)`: when the devices are next caught up.\n    pub jit_sync_at: u64,\n    /// `repeat: bulk(n)`: the time as an element ended, a period of elements\n    /// before a kernel runs (its low half); the time the kernel's elements\n    /// took.\n    pub jit_bulk_mark: u64,\n    /// The address of a repeated instruction whose kernel made nothing\n    /// when it was asked (a copy to a device, say), while that repeat\n    /// goes on: its kernel is not asked again until it ends.\n    pub jit_bulk_hold: u64,\n    pub jit_bulk_dt: u64,\n    /// A kernel's dry code: it stopped (a path no kernel takes), and its\n    /// accesses (the kind, the bits, the address, a write's value).\n    pub probe_bad: bool,\n    pub probe_n: u8,\n    pub probe_acc: [(u8, u32, u64, u128); 4],\n"
     }
 
     pub(crate) fn jit_init(&self) -> &'static str {
         if !self.jit {
             return "";
         }
-        "            jit: machine_jit::Engine::default(),\n            jit_go: false,\n            jit_err: None,\n            jit_last: 0,\n            jit_ptrs: [0; 8],\n            jit_pending: false,\n            jit_guard_failed: false,\n            jit_left: 0,\n            jit_fault: None,\n            jit_sync_at: 0,\n            jit_bulk_mark: 0,\n            jit_bulk_dt: 0,\n            probe_bad: false,\n            probe_n: 0,\n            probe_acc: [(0, 0, 0, 0); 4],\n"
+        "            jit: machine_jit::Engine::default(),\n            jit_go: false,\n            jit_err: None,\n            jit_last: 0,\n            jit_ptrs: [0; 8],\n            jit_pending: false,\n            jit_guard_failed: false,\n            jit_left: 0,\n            jit_fault: None,\n            jit_sync_at: 0,\n            jit_bulk_mark: 0,\n            jit_bulk_hold: 0,\n            jit_bulk_dt: 0,\n            probe_bad: false,\n            probe_n: 0,\n            probe_acc: [(0, 0, 0, 0); 4],\n"
     }
 
     /// The trace's fields for compiled code (inside `Trace`).
@@ -1397,6 +1397,7 @@ impl Gen<'_> {
             // whole periods, each taking the time the one measured took.
             let kern = Self::jit_bulk_kernel(&instr);
             let per = B::jit_mems().iter().map(|m| m.unit).max().unwrap_or(1).max(1);
+            let kern_asked = kern != 0 && ({repeat_bulk} as u64) > per + 3 && ({sync_block} || {sync_run} || {quantum}u64 != 0);
             if kern != 0 && ({repeat_bulk} as u64) > per + 3 {{
                 let t = e.get(times);
                 let t = e.op(machine_jit::Op::Add, t, machine_jit::V::K(1), machine_jit::N::U32);
@@ -1411,6 +1412,11 @@ impl Gen<'_> {
                 let at = e.op(machine_jit::Op::Eq, t, machine_jit::V::K(2 + per as u128), machine_jit::N::U32);
                 let go = e.op(machine_jit::Op::And, at, again, machine_jit::N::Bool);
                 e.cold(go, |e| {{
+                  // (Not a kernel that made nothing earlier in this repeat.)
+                  let skip_at = std::mem::offset_of!(Self, jit_bulk_hold);
+                  let skip = e.load(skip_at, machine_jit::N::U64);
+                  let ask = e.op(machine_jit::Op::Ne, skip, machine_jit::V::K(j.phys as u128), machine_jit::N::U64);
+                  e.cold(ask, |e| {{
                     let now = e.read(&now_p);
                     let now_lo = e.cast(now, machine_jit::N::U64, machine_jit::N::U64);
                     let left = e.op(machine_jit::Op::Sub, machine_jit::V::K({repeat_bulk} as u128), t, machine_jit::N::U32);
@@ -1431,6 +1437,21 @@ impl Gen<'_> {
                     e.add_made(r);
                     // (Its writes may have hit the run's code.)
                     code_check(e);
+                    // The run is left here, this element made (the
+                    // dispatcher comes back for what is left of the
+                    // repeat): the kernel's call leaves nothing known, and
+                    // a way back into the loop would have the elements
+                    // made one at a time pass at every round all that the
+                    // loop knows. (Where the devices are synced as a run
+                    // returns: not under a profile that asks them a step.)
+                    if {sync_block} || {sync_run} || {quantum}u64 != 0 {{
+                        let none = e.op(machine_jit::Op::Eq, r, machine_jit::V::K(0), machine_jit::N::U32);
+                        let none = e.cast(none, machine_jit::N::Bool, machine_jit::N::U64);
+                        let at = e.op(machine_jit::Op::Mul, none, machine_jit::V::K(j.phys as u128), machine_jit::N::U64);
+                        e.store(skip_at, machine_jit::N::U64, at);
+                        e.exit(true);
+                    }}
+                  }});
                 }});
             }}
             let pc = e.read(&machine_jit::Place::Mem {{ off: std::mem::offset_of!(Self, r.{pc0n}), n: {pc_n}, bump: 0 }});
@@ -1469,6 +1490,10 @@ impl Gen<'_> {
             let c = e.op(machine_jit::Op::And, c, running, machine_jit::N::Bool);
             let c = e.op(machine_jit::Op::And, c, more, machine_jit::N::Bool);
             e.repeat_tail(head, c);
+            // (The repeat is left: its kernel may be asked again.)
+            if kern_asked {{
+                e.store(std::mem::offset_of!(Self, jit_bulk_hold), machine_jit::N::U64, machine_jit::V::K(0));
+            }}
         }}
         if !{sync_run} && {quantum}u64 == 0 && (!{sync_block} || j.last) {{
             // (`sync: block`: at the run's last step only, where it goes

@@ -2489,17 +2489,65 @@ impl<'a> Em<'a> {
                 self.repeat_seen[ctx.idx] = Some(RepeatPlan { vals, konst, konst_owed });
             }
             // A second: it goes round only when the constants it keeps hold.
+            // A constant the plan keeps that this build does not know here
+            // (a call on the way forgot it, say, that the first build did
+            // not make): asked of the machine, and the loop goes round
+            // while it is so. One known to be another, or held in pieces:
+            // no loop.
+            let mut ask: Vec<((usize, N), u128)> = Vec::new();
             let holds = match &ctx.plan {
-                Some(p) => p.konst.iter().all(|(k, c)| self.regs.get(k) == Some(&Known::K(*c)) && !self.pieces.contains_key(k)),
+                Some(p) => p.konst.iter().all(|(k, c)| {
+                    if self.pieces.contains_key(k) {
+                        return false;
+                    }
+                    match self.regs.get(k) {
+                        Some(Known::K(x)) => x == c,
+                        _ => {
+                            ask.push((*k, *c));
+                            true
+                        }
+                    }
+                }),
                 None => true,
             };
+            if !holds {
+                ask.clear();
+            }
+            // (`MACHINE_JIT_STATS`: a loop not made says which constant.)
+            if !holds && std::env::var_os("MACHINE_JIT_STATS").is_some() {
+                if let Some(p) = &ctx.plan {
+                    for (k, c) in &p.konst {
+                        let now = self.regs.get(k).copied();
+                        if now != Some(Known::K(*c)) || self.pieces.contains_key(k) {
+                            eprintln!("machine-jit: a repeat's loop not made: the field at {} ({} bits) was {c:#x} going round, and is {now:?} (in pieces: {})", k.0, k.1.width(), self.pieces.contains_key(k));
+                        }
+                    }
+                }
+            }
             let cv = match c {
                 _ if !holds => None,
                 V::K(0) => None,
                 V::K(_) => Some(self.konst(N::Bool, 1)),
                 V::D(v) => Some(v),
             };
-            if let Some(cv) = cv {
+            if let Some(mut cv) = cv {
+                for (k, c) in &ask {
+                    // (What is owed of it is stored: the head has it as
+                    // the plan does.)
+                    if self.dirty.contains(k) {
+                        self.flush_overlapping(k.0, k.1, None);
+                    }
+                    let v = match self.regs.get(k) {
+                        Some(Known::D(v)) => *v,
+                        _ => {
+                            let x = self.load(k.0, k.1);
+                            self.val(x, k.1)
+                        }
+                    };
+                    let kv = self.konst(k.1, *c);
+                    let eq = self.b.icmp(IntCC::Equal, v, kv);
+                    cv = self.b.band(cv, eq);
+                }
                 let lb = self.b.create_block();
                 let cont = self.b.create_block();
                 self.b.brif(cv, lb, &[], cont, &[]);
@@ -2507,6 +2555,9 @@ impl<'a> Em<'a> {
                 self.b.seal_block(cont);
                 let before = self.state();
                 self.b.switch_to_block(lb);
+                for (k, c) in &ask {
+                    self.regs.insert(*k, Known::K(*c));
+                }
                 let limit = self.trial_limit.take();
                 let args = match &ctx.plan {
                     Some(p) => {

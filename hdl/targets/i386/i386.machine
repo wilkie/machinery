@@ -186,6 +186,10 @@ isa I386 {
         return if CR0.PE == 1 && CS_REAL == 0 { CS.selector[1:0] } else { 0 };
     }
 
+    /// A program's access is a user access: at CPL 3, which only paging
+    /// asks (`page`): without it the level is not worked out.
+    fn user_access() -> bool { return CR0.PG == 1 && cpl() == 3; }
+
     fn operand_size() -> u6 { return if (opsize ^ (CS.big as u1)) == 1 { 32 } else { 16 }; }
     fn address_size() -> u6 { return if (adsize ^ (CS.big as u1)) == 1 { 32 } else { 16 }; }
 
@@ -363,10 +367,10 @@ isa I386 {
 
     /// A program's access through a segment: a user access at CPL 3.
     fn seg_read<const W: width> in [8, 16, 32](s: Segment, off: u32) -> u<W> {
-        return lin_read<W>(translate(s, off, (W / 8) as u8, Access::Read), cpl() == 3);
+        return lin_read<W>(translate(s, off, (W / 8) as u8, Access::Read), user_access());
     }
     fn seg_write<const W: width> in [8, 16, 32](s: Segment, off: u32, v: u<W>) {
-        lin_write<W>(translate(s, off, (W / 8) as u8, Access::Write), cpl() == 3, v);
+        lin_write<W>(translate(s, off, (W / 8) as u8, Access::Write), user_access(), v);
     }
 
     /// The processor's own accesses to the descriptor tables, the IDT and
@@ -395,10 +399,10 @@ isa I386 {
     fn release(n: u32) { set_stack(stack_top(n)); }
 
     fn stack_read<const W: width> in [16, 32](off: u32) -> u<W> {
-        return lin_read<W>(translate_stack(off, (W / 8) as u8, Access::Read), cpl() == 3);
+        return lin_read<W>(translate_stack(off, (W / 8) as u8, Access::Read), user_access());
     }
     fn stack_write<const W: width> in [16, 32](off: u32, v: u<W>) {
-        lin_write<W>(translate_stack(off, (W / 8) as u8, Access::Write), cpl() == 3, v);
+        lin_write<W>(translate_stack(off, (W / 8) as u8, Access::Write), user_access(), v);
     }
 
     /// A push writes before the stack pointer moves, so a faulting push

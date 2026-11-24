@@ -222,6 +222,8 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-22 | JIT | longer runs: a recording that goes on through another run's start (every recording; a run when first compiled; a compiled run after N steps a step) | corpus, `loose`, host instructions a guest instruction (Jetpack, Lemmings, One Must Fall), 117.3, 107.1, 141.7 before: every recording 113.8, 106.8, 169.1; when first compiled 110.6, 109.1, 145.5; after 100,000 111.9, 110.4, 143.3; 20,000 129.5, 111.3, 153.6; 500,000 126.9, 108.2, 141.8; 2,000,000 118.1, 107.5, 142.3. Entries fall 35 to 44%; the longer compiles and the code recorded anew cost what they save | not kept; `experiments/2026-11-22-record-through-starts.patch`, `2026-11-22-rerecord-hot-runs.patch` | - |
 | 2026-11-22 | measurement | a compile by function, where compiling is most of the run (`loose`, One Must Fall, threshold 64); another allocator | of a compile: Cranelift's register allocator a quarter, the rest of Cranelift 22%, `malloc` and `free` 16%, the emitter 14%, collections 10%, our passes 6%; no fn of ours over 5% of it. jemalloc preloaded: 97.13 G to 95.76 G at 64, 56.47 G to 56.38 G at 16384 | measured: nothing to take out but IR | - |
 | 2026-11-23 | device | the VGA's plain chain-4 write (a byte stored, by a derived flag of the registers), and the 16-colour chunky word not kept in chain-4 (made again when the sequencer leaves it) | exact (the picture and all a program reads; the saved state's bytes differ). One Must Fall, `loose`, 400 M from power-on: 56.47 G to 52.21 G; Lemmings 40.11 G to 40.30 G. The corpus (Jetpack, Lemmings, One Must Fall): `jit` 161.5, 169.3, 251.7 to 161.3, 169.8, 248.8; `coarse` 128.6, 112.1, 162.3 to 128.3, 112.6, 159.3; `loose` 117.7, 107.7, 142.1 to 117.5, 108.1, 139.1 | kept; a stale flag in its place not (`experiments/2026-11-22-chunky-stale-flag.patch`) | b5e4705 |
+| 2026-11-24 | measurement | where a game's host instructions go in play, and compiled code's by the scope that emitted it (`MACHINE_JIT_SCOPES`, `bench/jit_scopes.py`) | `loose`, 300 M to 600 M: One Must Fall 118.5 a guest instruction, 72.6 of them compiled code; Jetpack 114.6, 55.0. Of One Must Fall's compiled code 28.2 has no tag: one run, a program's `rep movsw`, is 44% of it, and at every element passes 33 values to a join its kernel's call also reaches | measured | be89a30 |
+| 2026-11-24 | JIT | a repeat's kernel, asked, leaves the run (the dispatcher comes back for the rest); not asked again in a repeat it made nothing of | the corpus (Jetpack, Lemmings, One Must Fall): `jit` 161.3, 169.8, 248.8 as before; `coarse` 128.3, 112.6, 159.3 to 126.8, 112.9, 157.5; `loose` 117.5, 108.1, 139.1 to 117.1, 108.0, 135.3. One Must Fall to 600 M: `loose` 75.74 G to 72.38 G, `coarse` 94.36 G to 92.47 G | kept; held by the instruction's address not (`experiments/2026-11-24-kernel-skipped-by-address.patch`) | be89a30 |
 
 ## Entries
 
@@ -3182,6 +3184,82 @@ bus cycles, the devices caught up to it) and the hops between runs.
   the six profiles keep their contracts in every stretch; the round
   passes.
 - Outcome: kept (b5e4705).
+
+### 2026-11-24: where a game's host instructions go in play; compiled code by scope
+
+- Why: to close on DOSBox (36 to 58 host instructions a guest
+  instruction in these games) the place to look is where ours go once
+  a game runs, not from power-on (the boot is a tenth of 600 M
+  instructions and none of it compiled).
+- Measured (`perf record`, the native `loose`, a run to 600 M less
+  one to 300 M, by symbol; host instructions a guest instruction; One
+  Must Fall and Jetpack): all 118.5 and 114.6; compiled runs 72.6 and
+  55.0; the VGA 13.1 and 6.7; the dispatcher, the replay loop and the
+  interpreter in line 9.9 and 15.3; the memory helpers and the bus 9.1
+  and 1.0; the processor's fns called (far calls and returns) 5.4 and
+  14.3; the board and the other devices 0.2 and 17.4; compiling 4.8
+  and 2.4.
+- So compiled code is half to three fifths, and more by itself than
+  all DOSBox spends; compiling is 2 to 5% in play.
+- Tool: `MACHINE_JIT_SCOPES`: a compiled step's code carries the
+  innermost scope it was emitted in (`Em::scope_enter`: a lowered fn
+  or unit) with its step and part, in the source location's bits from
+  12 up; `MACHINE_JIT_BIN` writes the names; `bench/jit_scopes.py`
+  gives a profile's samples by scope. Nothing changes unless it is
+  set.
+- By scope (the same windows): One Must Fall, 70.5 compiled: no tag
+  28.2, a step's retiring 10.8, `lin_write<16>` 9.2, `lin_read<16>`
+  5.8, the gate 3.3, `cpl` 2.3, a step's own 2.0. Jetpack, 52.1: no
+  tag 14.0, retiring 11.0, `lin_read<16>` 5.2, the gate 3.8, a
+  step's own 3.4, `cpl` 3.1, `lin_write<16>` 2.9.
+- What has no tag, in One Must Fall: one run of one instruction (a
+  `rep movsw` going round, the program's copy routine) is 44% of its
+  compiled code. Its IR: the element's end is a join of 33 parameters
+  that two ways reach: the element made in line, which knows 17 of
+  them as constants (the decode state) and has the rest as values,
+  and the kernel's call (`repeat: bulk`), cold, after which nothing is
+  known and all 33 are loaded. So every element made in line makes 17
+  constants and moves 33 values, between stack slots at the quick
+  tier, for a way that is taken once an entry.
+
+### 2026-11-24: a repeat's kernel leaves the run
+
+- Change (`gen/jit.rs`): after the kernel's call the run is left, the
+  element made (`Em::exit`); the dispatcher comes back to the
+  instruction for what is left of the repeat. A kernel that made
+  nothing is held (`jit_bulk_hold`, the instruction's address) and not
+  asked again while that repeat goes on; the hold is let go where the
+  repeat's loop is left. Only where the devices are synced as a run
+  returns (`sync: block` and after): `jit` as it was.
+- On the way, not kept:
+  1. The run left, nothing held: One Must Fall to 600 M, `loose`,
+     75.74 G to 77.77 G: a copy to video memory asks its kernel, which
+     can make nothing, every few elements, and leaves each time.
+  2. Held by the instruction's address until another's kernel is
+     asked (one slot): `loose` 72.28 G, but `coarse` over the corpus
+     159.3 to 168.3.
+  3. Held by address in 16 slots, forgotten every 65,536 entries:
+     `loose` 86.1 G, `coarse` 94.4 G to 123.5 G; and the same when only
+     a kernel that says its element does not reach direct memory is
+     held. The kernels are asked some 32,000 times in the 600 M
+     (`Stos<16>` 6,000 for 56.8 M elements, `Movs<16>` 2,500 for 83 K,
+     62 of them not to direct memory): it was not the asking. The one
+     run (the copy routine) went from 15.6 G to 26.6 G: the same
+     instruction copies to video memory and to memory by turns, and
+     held by its address it lost the kernel for both
+     (`experiments/2026-11-24-kernel-skipped-by-address.patch`).
+- Measured, as kept (`perf stat`, 600 M from power-on): One Must Fall
+  `loose` 75.74 G to 72.38 G, `coarse` 94.36 G to 92.47 G; Jetpack
+  `loose` 66.51 G to 66.27 G; Lemmings `loose` 58.50 G to 58.52 G.
+  The corpus (Jetpack, Lemmings, One Must Fall): `jit` 161.3, 169.8,
+  248.8 as before; `coarse` 128.3, 112.6, 159.3 to 126.8, 112.9,
+  157.5; `loose` 117.5, 108.1, 139.1 to 117.1, 108.0, 135.3.
+- Exactness: `jit` the same code. The others leave a run where they
+  did not: the six profiles keep their contracts in every stretch;
+  the round passes.
+- Outcome: kept (be89a30). A way that calls out and comes back makes the
+  way beside it pass what it knew: to be looked for elsewhere with the
+  scopes.
 
 ## Open leads
 

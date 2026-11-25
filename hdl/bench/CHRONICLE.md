@@ -227,6 +227,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-24 | JIT | the JIT core's kernels make a fill's or a copy's write that is not to direct memory by the bus (a copy to video memory as a block), the periods' time less what the bus charged | One Must Fall to 600 M, `loose`: 72.38 G to 62.87 G, the saved state and the time the same (Jetpack and Lemmings level, the same). The corpus (Jetpack, Lemmings, One Must Fall): `jit` 161.3, 169.7, 248.8 as before; `coarse` 126.8, 112.9, 157.5 to 126.7, 112.9, 151.9; `loose` 117.1, 108.0, 135.3 to 117.0, 108.0, 132.9 | kept | 6a54491 |
 | 2026-11-25 | description, JIT | a program's access is a user access only under paging (`user_access`: `CR0.PG == 1 && cpl() == 3`), so without it the level is not worked out; and a repeat's loop, where its second build does not know a constant the plan keeps, asks the machine for it and goes round while it is so (it was not made at all) | exact. The corpus (Jetpack, Lemmings, One Must Fall): `jit` 161.3, 169.7, 248.8 to 157.6, 168.2, 235.2; `coarse` 126.7, 112.9, 151.9 to 123.5, 110.5, 147.3; `loose` 117.0, 108.0, 132.9 to 113.4, 105.7, 128.0. With the level's change alone `coarse` One Must Fall was 162.9: a loop not made | kept | 1a43272 |
 | 2026-11-25 | measurement, generator, device | Jetpack in play by function; a local given an array of constants and not assigned is a reference to the constant (the OPL's two tables were built at each call); the OPL's `listen` (the host's: off, no sample is made) | Jetpack, `loose`, 300 M to 600 M, 110.2 a guest instruction: compiled runs 48.4, the dispatcher and interpreter 17.2, the OPL 10.8, the VGA's status reads some 10, the PIT's catch-up 4.4. The tables: Jetpack to 600 M 64.08 G to 63.20 G, the others the same. `listen` off, by the page's emulator under Node, 120 s emulated: 8.9 s to 8.7 s | kept | b24255e |
+| 2026-11-26 | measurement, JIT | the games' port reads in play, and wait loops skipped (a device's `steady(mask, n)` of the read it answers; a run that goes round on one read counts the rounds that would be the same) | 300 M to 600 M: Jetpack 14.9 M reads of Input Status 1 and 8.1 M of the PIT, Lemmings 16.9 M of the status, One Must Fall under 1 M in all; the loops are `in al,dx; test; jcc` (a sixth of the guest's instructions). A status read some 180 host instructions, by the model's layers. Skipping by the whole byte: 70% of Lemmings' rounds skipped, 5.7 a skip, but 57.07 G to 62.79 G (the registers compared whole, 128-bit division in the hint); the round's writes compared: 26 to 37 fields, over the words allowed, nothing asked, the hint alone 61.2 G | not kept; `experiments/2026-11-26-wait-loops-skipped.patch` | - |
 
 ## Entries
 
@@ -3389,6 +3390,69 @@ bus cycles, the devices caught up to it) and the hops between runs.
 - Outcome: kept (b24255e). Left: the PIT caught up some 100,000 times an
   emulated second under `devices: lazy(10 us)` whatever it has to do;
   the status port's read.
+
+### 2026-11-26: the games wait on the status port; skipping the wait, a first form
+
+- Measured (a copy of the generated `loose` crate counting the port
+  shims' calls by port; a run to 600 M less one to 300 M): Jetpack
+  14.9 M reads of 3DAh, 5.4 M of 40h and 2.7 M writes of 43h;
+  Lemmings 16.9 M reads of 3DAh and nothing else to speak of; One
+  Must Fall under 1 M in all. Every compiled run that reads a port
+  and goes round on it is `in al,dx`, a `test` of AL (with a constant,
+  or with a register), a `jcc` back: one in Lemmings, seven in
+  Jetpack. Three instructions a round: a sixth of each game's guest
+  instructions.
+- A status read is some 180 host instructions (by symbol, over the
+  reads): the route from the code through the processor's bus and the
+  AT bus to the port 54, the VGA caught up 32, the beam moved 46, the
+  status 45. The status is cached by its stretch of the line and the
+  beam has its way within a line: no one thing to take out; a route
+  past the buses is not the model's.
+- Tried, the wait skipped. `steady(mask, n)` (or `steady(mask, n,
+  clock)`), a builtin in a component's model: while it answers a read,
+  the bits `mask` of what it returns hold for `n` more ticks. The VGA
+  says it of Input Status 1: the display bit to the end of the
+  status' stretch, the retrace bit to the line vertical retrace starts
+  or ends on, the rest always. `machine_runtime::steady` keeps one
+  read's sayings (the port shims clear it; asking takes it). A run of
+  4 steps or fewer with one step that reaches a bus calls
+  `jit_wait_c` where it goes round (under `repeat: bulk`): if the
+  round left the machine as the one before did, and the read's bits
+  (all eight, in this form) hold, the rounds that fit before then, the
+  devices' deadline and the steps allowed are counted as made, each
+  taking what this round took.
+- Measured (`loose`, 600 M from power-on; 57.07 G, 63.20 G, 60.83 G
+  without; Lemmings, Jetpack, One Must Fall):
+  1. The registers compared whole (`Regs`' `eq`): 62.79 G, 67.53 G,
+     61.07 G. It skips: Lemmings, of 8.5 M rounds asked, 3.4 M skips of
+     19.5 M rounds (5.7 a skip: the display bit changes twice a line),
+     2.9 M not as the round before, 1.9 M whose hold was past (the VGA
+     up to 10 us behind under `devices: lazy`); Jetpack 1.3 M skips of
+     6.9 M rounds. But `Regs` holds the TLB and the like: 3.35 G in
+     the comparison, 0.8 G copying it, and the hint's time by 128-bit
+     division 2 G more in the status read.
+  2. The round's writes compared (`Em::owed_into`: what the code owes
+     where it goes round, stored in a few words): a round owes 26 to
+     37 fields (the decode state each step sets, the registers, the
+     pc), more than the 12 and then 24 words allowed: no run asks, the
+     time at the end is the baseline's. The hint alone, said at every
+     read: 63.31 G and 67.34 G; with its record a cell a saying:
+     61.22 G and 66.10 G (some 150 host instructions a read).
+- What it says: the mechanism is sound and finds the rounds (70% by
+  the whole byte), but as built it costs more than it saves, three
+  ways: (a) the hint must not be worked out at every read: only when
+  a wait asks (the builtin's arguments evaluated on demand); (b) the
+  round's writes are some 40 words, most of them constants of the
+  steps: to be compared as such, not stored each round; (c) by the
+  whole byte a skip is 5 or 6 rounds: the gain is in the mask (a wait
+  for vertical retrace skipped a frame at once), which needs the
+  emitter to know that the read's value reaches the branch only
+  through `value & mask` and that what else the round writes is
+  written before it is read (AL): liveness by bits, at the loop's
+  head.
+- Outcome: not kept (`experiments/2026-11-26-wait-loops-skipped.patch`,
+  the whole of it as it stood). A project of its own: the mask and
+  the on-demand hint together, or not at all.
 
 ## Open leads
 

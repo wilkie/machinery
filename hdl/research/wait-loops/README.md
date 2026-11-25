@@ -5,6 +5,35 @@ review before anything is built. The measurements and the first attempt
 are in `../../bench/CHRONICLE.md` (2026-11-26) and
 `../../bench/experiments/2026-11-26-wait-loops-skipped.patch`.
 
+## What came of it (2026-11-25)
+
+Built as below, and kept: SPEC 8.3c (`steady`) and 12 (`concede:
+waits`); the chronicle's entry of the same date has the figures. Over
+the corpus `loose` went from 105.7 host instructions a guest
+instruction to 97.6 in Lemmings and from 113.4 to 108.6 in Jetpack.
+Where this note was wrong or silent:
+
+- **It is not exact under exact timing**, so it is a concession of its
+  own (`waits`, made by `loose`) and not part of `repeat: bulk`: with
+  it `blocks` no longer kept its picture and FM claims of `jit` in one
+  stretch of Jetpack. Two rounds of equal time do not show that every
+  round takes it (a port access waits on the bus's clock).
+- **No field had to be let off** coming round the same (W4): the
+  rounds' other writes are constants or written before they are read.
+- **The analysis must not depend on the backend.** Reading a local
+  gives back the value set, by Cranelift, and a new one by the
+  WebAssembly writer; a note kept by value then differed, the mask
+  with it, and the corpus under Node in 9 stretches of 36. A local's
+  note is now the local's, by either.
+- **It is on only for runs of eight steps or fewer**, and only in a
+  build that concedes `waits`: followed for every run it more than
+  doubled the time to build one.
+- A step's fetch and its boundary (where an interrupt is taken, the
+  step leaving) are its keeping, not a round's doing: marked so.
+- Left: a loop that reads direct memory alone (step 4), other
+  devices' status ports, and One Must Fall, which has no such loops,
+  1.3% dearer under `loose` for the analysis of its short runs.
+
 ## The problem, in numbers
 
 Two of the three games spend a sixth of their instructions waiting on

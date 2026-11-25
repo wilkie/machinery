@@ -645,6 +645,41 @@ A derived value is not assigned. The rewrite is of the checked program,
 before the backends (`machine_sema::derived`, and bundle literals as they
 are checked), so every profile has the same state.
 
+### 8.3c What a read's value will hold
+
+```
+/// Input Status 1.
+steady(0x01, display_holds());
+steady(0x08, retrace_holds());
+steady(0xF6, 0x7FFFFFFF);
+return status();
+```
+
+`steady(mask, n)` in a component's model, while it answers a read: the
+bits `mask` of the value this read returns stay as they are for `n` more
+ticks of the component's clock, if nothing writes to the component
+meanwhile. With more than one clock, `steady(mask, n, clock)` names the
+`clock`th of the instance's (0 the first). Several may be said of one
+read, of different bits; bits of which nothing is said are not known to
+hold.
+
+It is a hint. The reference machine and every build that makes no use
+of it leave it out, and a model without it is as right as one with it.
+Its arguments are worked out only when something asks (so they may be
+calls that cost), and never change what the model does: they are pure.
+What it says must be true of the model: a read made at any time within
+the `n` ticks, with no write between, returns those bits as this one
+did. A device whose read does something each time (other than to the
+same state: Input Status 1's read resets the attribute flip-flop) says
+nothing of it. `machine conform` checks a profile that uses the hint
+against one that does not, as it checks any profile.
+
+The system says it by its own time: `n` ticks of that instance's clock,
+less a tick (where in its tick the clock is, is not looked at) and less
+what the device may be behind (`devices: lazy`), so what is said is
+never longer than the truth. What uses it is `concede: waits` (section
+12).
+
 ### 8.4 Processors
 
 A processor component declares its ISA:
@@ -2061,6 +2096,31 @@ system PcAt386 {
     frame, sample and FM entry of the corpus `coarse`'s. `loose` is
     `trusting` with `aligned_time` (an access that crosses a dword
     costs no more clocks): 95.0, 136.7 and 84.6.
+    The JIT core asks about one name itself: `waits`. With it, a
+    compiled run that only waits counts the rounds it need not make. A
+    run of eight steps or fewer that goes round on itself is a wait
+    where the emitter shows, as it builds the round, that it makes one
+    bus read (not of memory) and no other access or call on the way
+    round; that the value read reaches the condition for going round,
+    and all the round writes and reads back, only through some of its
+    bits (`in al, dx; test al, 8; jz`: bit 3; a field written from the
+    value and written again before it is read, AL here, does not
+    count); and that the rest it writes and reads first is the same
+    constant each round. Where such a run goes round, and its two
+    rounds before took the same time, it asks the device how long those
+    bits hold (`steady`, section 8.3c: the next read answers) and counts
+    the rounds that fit before then, before the devices' deadline and
+    within the steps allowed as made, each taking what a round took.
+    What the machine does is unchanged and the steps made count them;
+    the time is the rounds' only if every round takes what the measured
+    ones took, which under exact timing it need not (a port access
+    waits on the bus's clock): Jetpack's FM output differs from `jit`'s
+    in 3 samples of 1,779 and a frame by 4 rows, so it is a concession
+    and not part of `repeat: bulk`. `loose` makes it: the corpus from
+    power-on, Xmas Lemmings 105.7 host instructions a guest instruction
+    to 97.6, Jetpack 113.4 to 108.6 (a sixth of their instructions are
+    such loops on the VGA's status), within what `loose` kept of
+    `trusting` before; and the same under Node as natively.
   - `timing: approximate` charges a compiled step its code fetch as if
     the bus were serial and its cycles in one add, with no prefetch
     overlap: emulated time runs differently (on the 386 board, POST

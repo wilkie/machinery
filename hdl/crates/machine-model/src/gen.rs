@@ -1064,6 +1064,11 @@ impl<'a> Gen<'a> {
             Builtin::Repeats => format!("{}.repeats_now()", cx.recv),
             Builtin::Schedule => return Err(GenError::new("`schedule` is lowered by sema")),
             Builtin::Conceded => self.conceded(args)?.to_string(),
+            // (In a component's model: its context says it to the system,
+            // when something asked. A hint: nothing, in a build that makes
+            // no use of it.)
+            Builtin::Steady if !self.concede.iter().any(|n| n == "waits") => "()".to_string(),
+            Builtin::Steady => format!("{{ if ctx.steady_asked() {{ let sm = ({}) as u32; let sn = ({}) as u64; let sc = {}; ctx.steady(sm, sn, sc); }} }}", a[0], a[1], a.get(2).map_or("0".to_string(), |c| format!("({c}) as u32"))),
         })
     }
     /// `conceded("<name>")` in this build.

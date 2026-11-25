@@ -428,6 +428,8 @@ pub enum Op {
 
 /// Builds one compiled run (see the module docs).
 pub struct Em<'a> {
+    /// What a run that only waits is told by (`wait_found`).
+    w: Waits,
     pub(crate) b: &'a mut dyn Back,
     pub(crate) m: Value,
     pub(crate) out: Block,
@@ -523,7 +525,7 @@ pub struct Em<'a> {
 
 impl<'a> Em<'a> {
     pub(crate) fn new(b: &'a mut dyn Back, m: Value, out: Block, made_base: Variable) -> Self {
-        Em { b, m, out, k: 0, live: false, leaving: false, slots: Vec::new(), regs: HashMap::default(), sigs: HashMap::default(), regions: Vec::new(), epochs: None, volatile: Vec::new(), bumped: false, code_calls: 0, trial_limit: None, trial_over: false, wasted: 0, trial_failed: false, dirty: Vec::new(), consts: 0, ret_exits: Vec::new(), next_ret_exit: None, pieces: HashMap::default(), made_base, first: None, steps: 0, plan: None, seen: None, loop_params: Vec::new(), entry_pads: HashMap::default(), repeat_plans: Vec::new(), repeat_seen: Vec::new(), repeat_n: 0, repeat_in_first: false, repeat_stack: Vec::new(), sels: HashMap::default(), facts: HashMap::default(), bits: HashMap::default(), combos: HashMap::default(), clock: None, body: None, gate_leaves: false, dead: Vec::new(), exits: Vec::new() }
+        Em { w: Waits::default(), b, m, out, k: 0, live: false, leaving: false, slots: Vec::new(), regs: HashMap::default(), sigs: HashMap::default(), regions: Vec::new(), epochs: None, volatile: Vec::new(), bumped: false, code_calls: 0, trial_limit: None, trial_over: false, wasted: 0, trial_failed: false, dirty: Vec::new(), consts: 0, ret_exits: Vec::new(), next_ret_exit: None, pieces: HashMap::default(), made_base, first: None, steps: 0, plan: None, seen: None, loop_params: Vec::new(), entry_pads: HashMap::default(), repeat_plans: Vec::new(), repeat_seen: Vec::new(), repeat_n: 0, repeat_in_first: false, repeat_stack: Vec::new(), sels: HashMap::default(), facts: HashMap::default(), bits: HashMap::default(), combos: HashMap::default(), clock: None, body: None, gate_leaves: false, dead: Vec::new(), exits: Vec::new() }
     }
 
     /// Code is being emitted (not after an exit or a return).
@@ -766,7 +768,7 @@ impl<'a> Em<'a> {
 
     /// The field at `off` (no caching: for fields the step's own code does
     /// not write).
-    pub fn load(&mut self, off: usize, n: N) -> V {
+    fn load_raw(&mut self, off: usize, n: N) -> V {
         if !self.live {
             return V::K(0);
         }
@@ -782,6 +784,9 @@ impl<'a> Em<'a> {
         if !self.live {
             return V::K(0);
         }
+        if self.w.cold == 0 {
+            self.w.bad.get_or_insert("a read of memory");
+        }
         let a = self.val(p, N::U64);
         V::D(self.b.load(n.ir(), a, 0))
     }
@@ -791,13 +796,16 @@ impl<'a> Em<'a> {
         if !self.live {
             return;
         }
+        if self.w.cold == 0 {
+            self.w.bad.get_or_insert("a store to memory");
+        }
         let a = self.val(p, N::U64);
         let x = self.val(v, n);
         self.b.store(x, a, 0);
     }
 
     /// Store `v` in the field at `off`.
-    pub fn store(&mut self, off: usize, n: N, v: V) {
+    fn store_raw(&mut self, off: usize, n: N, v: V) {
         if !self.live {
             return;
         }
@@ -946,7 +954,7 @@ impl<'a> Em<'a> {
     }
 
     /// Read a place.
-    pub fn read(&mut self, p: &Place) -> V {
+    fn read_raw(&mut self, p: &Place) -> V {
         self.trial_check();
         if !self.live {
             return V::K(0);
@@ -1041,7 +1049,7 @@ impl<'a> Em<'a> {
     /// Write a place (the value already of the place's type). A write
     /// that bumps epochs bumps them only when the value changes (the
     /// interpreter's assignments do the same).
-    pub fn write(&mut self, p: &Place, v: V) {
+    fn write_raw(&mut self, p: &Place, v: V) {
         if !self.live {
             return;
         }
@@ -1584,7 +1592,7 @@ impl<'a> Em<'a> {
         v
     }
 
-    pub fn get(&mut self, s: Slot) -> V {
+    fn get_raw(&mut self, s: Slot) -> V {
         if !self.live {
             return V::K(0);
         }
@@ -1598,7 +1606,7 @@ impl<'a> Em<'a> {
         }
     }
 
-    pub fn set(&mut self, s: Slot, v: V) {
+    fn set_raw(&mut self, s: Slot, v: V) {
         if !self.live {
             return;
         }
@@ -1620,7 +1628,7 @@ impl<'a> Em<'a> {
     // -- control --------------------------------------------------------------------
 
     /// `if c { t } else { f }`: one of them when `c` is known.
-    pub fn if_(&mut self, c: V, t: impl FnOnce(&mut Self), f: impl FnOnce(&mut Self)) {
+    fn if_raw(&mut self, c: V, t: impl FnOnce(&mut Self), f: impl FnOnce(&mut Self)) {
         if !self.live {
             return;
         }
@@ -1996,7 +2004,7 @@ impl<'a> Em<'a> {
     /// leave the processor's fields alone (the board's, declared volatile,
     /// are forgotten after) and leave the run. The common path keeps what
     /// it knows and the stores it has deferred.
-    pub fn cold(&mut self, c: V, f: impl FnOnce(&mut Self)) {
+    fn cold_raw(&mut self, c: V, f: impl FnOnce(&mut Self)) {
         if !self.live {
             return;
         }
@@ -2082,6 +2090,9 @@ impl<'a> Em<'a> {
         self.regs.clear();
         self.pieces.clear();
         self.dirty.clear();
+        // (The round begins here: what the way in from the dispatcher
+        // read and called is not a round's.)
+        self.w = Waits { on: self.w.on, exempt: std::mem::take(&mut self.w.exempt), ..Waits::default() };
         for ((key, (v, bits)), sh) in plan.carried.iter().zip(params).zip(&plan.shapes) {
             self.regs.insert(*key, Known::D(v));
             if !sh.is_empty() {
@@ -2364,6 +2375,7 @@ impl<'a> Em<'a> {
     }
 
     pub fn repeat_head(&mut self) -> Option<Block> {
+        self.w.bad.get_or_insert("a repeat within a step");
         if !self.live {
             return None;
         }
@@ -2623,7 +2635,7 @@ impl<'a> Em<'a> {
     /// When `c` holds, `then`, and the run again from its first step (the
     /// machine's fields stored, as on entering it); else on. For a run whose
     /// end leads back to its start, where the caller would enter it again.
-    pub fn loop_back(&mut self, c: V, then: impl FnOnce(&mut Self)) {
+    fn loop_back_raw(&mut self, c: V, then: impl FnOnce(&mut Self)) {
         if !self.live {
             return;
         }
@@ -2721,6 +2733,9 @@ impl<'a> Em<'a> {
         if !self.live {
             return;
         }
+        if self.w.cold == 0 && self.w.of(r).is_some() {
+            self.w.bad.get_or_insert("a way out by the value read");
+        }
         match r {
             V::K(0) => {}
             V::K(1) => self.exit(true),
@@ -2816,6 +2831,10 @@ impl<'a> Em<'a> {
         if !self.live {
             return V::K(0);
         }
+        if self.w.cold == 0 {
+            self.w.calls += 1;
+            self.w.called.push(f);
+        }
         if self.gate_leaves && self.may_leave() {
             self.raise_or(|_| unreachable!("clean: it leaves"));
             return V::K(0);
@@ -2904,7 +2923,7 @@ impl<'a> Em<'a> {
 
     /// `a op b`, both of type `n` (a shift's amount of any type); a
     /// comparison's result is a bool.
-    pub fn op(&mut self, op: Op, a: V, b: V, n: N) -> V {
+    fn op_raw(&mut self, op: Op, a: V, b: V, n: N) -> V {
         let v = self.op_inner(op, a, b, n);
         // (A new value only: an identity hands back an operand.)
         if let (Op::And | Op::Or, N::Bool, V::D(r)) = (op, n, v) {
@@ -3139,7 +3158,7 @@ impl<'a> Em<'a> {
     }
 
     /// `!a` (bits), or `!a` of a bool.
-    pub fn not(&mut self, a: V, n: N) -> V {
+    fn not_raw(&mut self, a: V, n: N) -> V {
         if !self.live {
             return V::K(0);
         }
@@ -3169,7 +3188,7 @@ impl<'a> Em<'a> {
     }
 
     /// `a as to` (Rust's `as` between native integers; a bool is 0 or 1).
-    pub fn cast(&mut self, a: V, from: N, to: N) -> V {
+    fn cast_raw(&mut self, a: V, from: N, to: N) -> V {
         if !self.live {
             return V::K(0);
         }
@@ -3195,7 +3214,7 @@ impl<'a> Em<'a> {
     }
 
     /// `c ? a : b`, all of type `n` (`c` a bool).
-    pub fn select(&mut self, c: V, a: V, b: V, n: N) -> V {
+    fn select_raw(&mut self, c: V, a: V, b: V, n: N) -> V {
         if !self.live {
             return V::K(0);
         }
@@ -3233,7 +3252,7 @@ impl<'a> Em<'a> {
     }
 
     /// Whether `v` (of type `n`) matches one of `pats`.
-    pub fn test(&mut self, v: V, n: N, pats: &[Pat]) -> V {
+    fn test_raw(&mut self, v: V, n: N, pats: &[Pat]) -> V {
         if !self.live {
             return V::K(0);
         }
@@ -3421,6 +3440,477 @@ fn scope_id(name: &'static str) -> u32 {
 }
 
 /// The scopes' names, by number.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub fn scope_names() -> Vec<&'static str> {
     SCOPE_NAMES.lock().unwrap().clone()
+}
+
+// -- waits ------------------------------------------------------------------------
+//
+// A run that goes round on one bus read and nothing else only waits: what
+// its rounds do depends on the value read, and (shown here as the round
+// is emitted) on some of its bits alone (`research/wait-loops`).
+
+/// Which bits of the value read can change a value: `bits` of them, each
+/// its own bit of the value where `bitwise` (bit i by bit i alone), and of
+/// those only the ones a host value `dynm` has set, when there is one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Dep {
+    bits: u64,
+    bitwise: bool,
+    dynm: Option<Value>,
+}
+
+impl Dep {
+    /// By either.
+    fn either(a: Option<Dep>, b: Option<Dep>) -> Option<Dep> {
+        match (a, b) {
+            (None, None) => None,
+            (Some(x), None) | (None, Some(x)) => Some(Dep { bitwise: false, ..x }),
+            (Some(x), Some(y)) => Some(Dep { bits: x.bits | y.bits, bitwise: false, dynm: if x.dynm == y.dynm { x.dynm } else { None } }),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Waits {
+    /// Followed at all: a run short enough to be a wait (`Em::wait_on`).
+    on: bool,
+    /// The value read, and the calls and reads made where the code is not
+    /// rare; what rules the run out.
+    read: Option<Value>,
+    reads: u32,
+    calls: u32,
+    called: Vec<usize>,
+    bad: Option<&'static str>,
+    /// Emitting rare code; within a place's own reads; under a branch.
+    cold: u32,
+    inner: u32,
+    ctl: u32,
+    /// What each value, local and range of the machine's bits depends on.
+    vals: HashMap<Value, Dep>,
+    slots: HashMap<usize, Dep>,
+    fields: Vec<(u64, u64, Dep)>,
+    /// The conditions the code is under that depend on the value read.
+    under: Vec<Dep>,
+    /// The machine's bits read before they were written, and written
+    /// (not under a branch).
+    live_in: Vec<(u64, u64)>,
+    written: Vec<(u64, u64)>,
+    /// Fields whose coming round the same is not this analysis' to show
+    /// (the time, the counts: the caller's).
+    exempt: Vec<(usize, usize)>,
+}
+
+impl Waits {
+    fn of(&self, v: V) -> Option<Dep> {
+        match v {
+            V::D(x) => self.vals.get(&x).copied(),
+            V::K(_) => None,
+        }
+    }
+
+    /// `v` depends as `d` too.
+    fn add(&mut self, v: V, d: Option<Dep>) {
+        if let (V::D(x), Some(d)) = (v, d) {
+            let now = match self.vals.get(&x) {
+                Some(o) if *o != d => Dep::either(Some(*o), Some(d)).unwrap(),
+                _ => d,
+            };
+            self.vals.insert(x, now);
+        }
+    }
+
+    /// What a value written here depends on: itself, and the conditions
+    /// (which a host value written under them carries from here on: it is
+    /// read back as itself).
+    fn written_as(&mut self, v: V) -> Option<Dep> {
+        let d = self.under.iter().fold(self.of(v), |a, u| Dep::either(a, Some(*u)));
+        if !self.under.is_empty() {
+            self.add(v, d);
+        }
+        d
+    }
+
+    fn range_dep(&self, lo: u64, hi: u64) -> Option<Dep> {
+        let mut d = None;
+        for (a, b, x) in &self.fields {
+            if *a < hi && lo < *b {
+                d = if d.is_none() && *a == lo && *b == hi { Some(*x) } else { Dep::either(d, Some(*x)) };
+            }
+        }
+        d
+    }
+
+    fn reads_range(&mut self, lo: u64, hi: u64) {
+        // (What of it was not written first.)
+        let mut left = vec![(lo, hi)];
+        for (a, b) in &self.written {
+            left = left.into_iter().flat_map(|(l, h)| if *a >= h || *b <= l { vec![(l, h)] } else { [(l, (*a).max(l)), ((*b).min(h), h)].into_iter().filter(|(x, y)| x < y).collect() }).collect();
+        }
+        self.live_in.extend(left);
+    }
+
+    fn live(&self, lo: u64, hi: u64) -> bool {
+        self.live_in.iter().any(|(a, b)| *a < hi && lo < *b)
+    }
+}
+
+/// The machine's bits a place is (for a place chosen as the code runs,
+/// all it may be), and whether it is surely those.
+fn place_bits(p: &Place, out: &mut Vec<(u64, u64)>) -> bool {
+    match p {
+        Place::Mem { off, n, .. } => {
+            out.push((*off as u64 * 8, *off as u64 * 8 + n.width() as u64));
+            true
+        }
+        Place::Bits { off, shift, width, .. } => {
+            out.push((*off as u64 * 8 + *shift as u64, *off as u64 * 8 + (*shift + *width) as u64));
+            true
+        }
+        Place::Local(_) => true,
+        Place::Elem { base, stride, count, off, index, n, .. } => match index {
+            V::K(k) if (*k as usize) < *count => {
+                let o = (base + (*k as usize) * stride + off) as u64 * 8;
+                out.push((o, o + n.width() as u64));
+                true
+            }
+            _ => {
+                out.push((*base as u64 * 8, (*base + stride * count) as u64 * 8));
+                false
+            }
+        },
+        Place::Switch { arms, .. } => {
+            for (_, p) in arms {
+                place_bits(p, out);
+            }
+            arms.len() == 1
+        }
+    }
+}
+
+/// A wait, as found: the bits of the value read that matter (`bits`, of
+/// them those `dynm` has set).
+#[derive(Clone, Copy, Debug)]
+pub struct Wait {
+    pub bits: u64,
+    pub dynm: Option<V>,
+}
+
+impl<'a> Em<'a> {
+    pub fn op(&mut self, op: Op, a: V, b: V, n: N) -> V {
+        let r = self.op_raw(op, a, b, n);
+        if !self.w.on {
+            return r;
+        }
+        let (da, db) = (self.w.of(a), self.w.of(b));
+        if r != a && r != b && (da.is_some() || db.is_some()) {
+            let d = match (op, da, db, a, b) {
+                // Bit by bit: a mask keeps some, a host value's mask some
+                // of them as the code runs.
+                (Op::And, Some(x), None, _, V::K(k)) | (Op::And, None, Some(x), V::K(k), _) if x.bitwise => Some(Dep { bits: x.bits & k as u64, ..x }),
+                (Op::And, Some(x), None, _, V::D(y)) | (Op::And, None, Some(x), V::D(y), _) if x.bitwise => Some(Dep { dynm: x.dynm.or(Some(y)), ..x }),
+                (Op::Or | Op::Xor, Some(x), None, _, _) | (Op::Or | Op::Xor, None, Some(x), _, _) if x.bitwise => Some(x),
+                _ => Dep::either(da, db),
+            };
+            self.w.add(r, d);
+        }
+        r
+    }
+
+    pub fn not(&mut self, a: V, n: N) -> V {
+        let r = self.not_raw(a, n);
+        if self.w.on && r != a {
+            let d = self.w.of(a).map(|x| Dep { bitwise: x.bitwise && n != N::Bool, ..x });
+            self.w.add(r, d);
+        }
+        r
+    }
+
+    pub fn cast(&mut self, a: V, from: N, to: N) -> V {
+        let r = self.cast_raw(a, from, to);
+        if self.w.on && r != a {
+            let d = self.w.of(a).map(|x| if x.bitwise && !from.signed() && to != N::Bool { Dep { bits: x.bits & to.mask() as u64, ..x } } else { Dep { bitwise: false, ..x } });
+            self.w.add(r, d);
+        }
+        r
+    }
+
+    pub fn select(&mut self, c: V, a: V, b: V, n: N) -> V {
+        let r = self.select_raw(c, a, b, n);
+        if self.w.on {
+            let d = Dep::either(Dep::either(self.w.of(c), self.w.of(a)), self.w.of(b));
+            self.w.add(r, d);
+        }
+        r
+    }
+
+    pub fn test(&mut self, v: V, n: N, pats: &[Pat]) -> V {
+        let r = self.test_raw(v, n, pats);
+        if self.w.on {
+            let d = Dep::either(self.w.of(v), None);
+            self.w.add(r, d);
+        }
+        r
+    }
+
+    pub fn get(&mut self, s: Slot) -> V {
+        let r = self.get_raw(s);
+        // (The local's note, whatever value the backend hands back for it:
+        // the same value as was set, by one backend, a new one by another.)
+        if self.w.on {
+            if let (V::D(x), Some(d)) = (r, self.w.slots.get(&s.0).copied()) {
+                self.w.vals.insert(x, d);
+            }
+        }
+        r
+    }
+
+    pub fn set(&mut self, s: Slot, v: V) {
+        // (A local's dependence only grows: a branch may not have set it.)
+        if !self.w.on {
+            return self.set_raw(s, v);
+        }
+        // (Set where nothing branches, the local's note is the value's;
+        // under a branch it only grows: the other way may not have set it.)
+        let d = self.w.written_as(v);
+        if self.w.ctl == 0 {
+            match d {
+                Some(d) => {
+                    self.w.slots.insert(s.0, d);
+                }
+                None => {
+                    self.w.slots.remove(&s.0);
+                }
+            }
+        } else if let Some(d) = d {
+            let now = match self.w.slots.get(&s.0).copied() {
+                Some(o) if o != d => Dep::either(Some(o), Some(d)).unwrap(),
+                _ => d,
+            };
+            self.w.slots.insert(s.0, now);
+        }
+        self.set_raw(s, v)
+    }
+
+    pub fn read(&mut self, p: &Place) -> V {
+        if !self.w.on {
+            return self.read_raw(p);
+        }
+        let mut bits = Vec::new();
+        place_bits(p, &mut bits);
+        if self.w.inner == 0 && self.live {
+            for (lo, hi) in &bits {
+                self.w.reads_range(*lo, *hi);
+            }
+        }
+        self.w.inner += 1;
+        let r = self.read_raw(p);
+        self.w.inner -= 1;
+        if self.w.of(r).is_none() {
+            for (lo, hi) in &bits {
+                let d = self.w.range_dep(*lo, *hi);
+                self.w.add(r, d);
+            }
+        }
+        r
+    }
+
+    pub fn load(&mut self, off: usize, n: N) -> V {
+        if !self.w.on {
+            return self.load_raw(off, n);
+        }
+        let (lo, hi) = (off as u64 * 8, off as u64 * 8 + n.width() as u64);
+        if self.w.inner == 0 && self.live {
+            self.w.reads_range(lo, hi);
+        }
+        let r = self.load_raw(off, n);
+        if self.w.of(r).is_none() {
+            let d = self.w.range_dep(lo, hi);
+            self.w.add(r, d);
+        }
+        r
+    }
+
+    /// The machine's bits `lo..hi` are written `v` (surely, when `sure`).
+    fn w_wrote(&mut self, lo: u64, hi: u64, v: V, sure: bool) {
+        if !self.w.on {
+            return;
+        }
+        if let Some(d) = self.w.written_as(v) {
+            self.w.fields.push((lo, hi, d));
+        }
+        if sure && self.w.ctl == 0 && self.live {
+            self.w.written.push((lo, hi));
+        }
+    }
+
+    pub fn write(&mut self, p: &Place, v: V) {
+        // (A whole field goes by `store`, a local by `set`, a choice of
+        // places by this again: the bits of a field, and an element
+        // chosen as the code runs, here.)
+        if !self.w.on {
+            return self.write_raw(p, v);
+        }
+        match p {
+            Place::Bits { .. } | Place::Elem { index: V::D(_), .. } => {
+                let mut bits = Vec::new();
+                let sure = place_bits(p, &mut bits);
+                self.w.inner += 1;
+                self.write_raw(p, v);
+                self.w.inner -= 1;
+                for (lo, hi) in bits {
+                    self.w_wrote(lo, hi, v, sure);
+                }
+            }
+            Place::Switch { .. } => {
+                // (Which arm is not known here: under a branch.)
+                self.w.ctl += 1;
+                self.write_raw(p, v);
+                self.w.ctl -= 1;
+            }
+            _ => self.write_raw(p, v),
+        }
+    }
+
+    pub fn store(&mut self, off: usize, n: N, v: V) {
+        self.store_raw(off, n, v);
+        // (Within a place's own write the bits written are the place's.)
+        if self.w.inner == 0 {
+            self.w_wrote(off as u64 * 8, off as u64 * 8 + n.width() as u64, v, true);
+        }
+    }
+
+    pub fn if_(&mut self, c: V, t: impl FnOnce(&mut Self), f: impl FnOnce(&mut Self)) {
+        if !self.w.on {
+            return self.if_raw(c, t, f);
+        }
+        let d = match c {
+            V::D(_) => self.w.of(c),
+            V::K(_) => None,
+        };
+        let branch = matches!(c, V::D(_));
+        if let Some(d) = d {
+            self.w.under.push(d);
+        }
+        self.w.ctl += branch as u32;
+        self.if_raw(c, t, f);
+        self.w.ctl -= branch as u32;
+        if d.is_some() {
+            self.w.under.pop();
+        }
+    }
+
+    pub fn cold(&mut self, c: V, f: impl FnOnce(&mut Self)) {
+        self.w.cold += 1;
+        self.cold_raw(c, f);
+        self.w.cold -= 1;
+    }
+
+    /// What `f` emits is the step's keeping (its fetch's time): no doing
+    /// of a round's, for a wait.
+    pub fn wait_aside(&mut self, f: impl FnOnce(&mut Self)) {
+        self.w.cold += 1;
+        f(self);
+        self.w.cold -= 1;
+    }
+
+    /// The value a bus read's shim answered (the generator says so after
+    /// the call): what a wait waits on.
+    pub fn note_bus_read(&mut self, v: V, n: N) {
+        if !self.w.on || self.w.cold != 0 {
+            return;
+        }
+        self.w.reads += 1;
+        if let V::D(x) = v {
+            self.w.read = Some(x);
+            let bits = if n.width() >= 64 { u64::MAX } else { (1u64 << n.width()) - 1 };
+            self.w.vals.insert(x, Dep { bits, bitwise: true, dynm: None });
+        }
+    }
+
+    /// The run is short enough to be a wait: what it does is followed.
+    pub(crate) fn wait_on(&mut self, on: bool) {
+        self.w.on = on;
+    }
+
+    /// Fields that move every round by design (the time, the counts):
+    /// not asked to come round the same.
+    pub fn wait_exempt(&mut self, ranges: &[(usize, usize)]) {
+        self.w.exempt.extend_from_slice(ranges);
+    }
+
+    /// Whether the run, going round while `c` holds, only waits: the bits
+    /// of the value it read that matter, or why it does not.
+    pub fn wait_found(&mut self, c: V) -> Result<Wait, String> {
+        if let Some(why) = self.w.bad {
+            return Err(why.to_string());
+        }
+        if self.w.reads != 1 || self.w.read.is_none() {
+            return Err(format!("{} bus reads", self.w.reads));
+        }
+        if self.w.calls != 1 {
+            return Err(format!("{} calls where the code is not rare (at {:x?})", self.w.calls, self.w.called));
+        }
+        // The condition, and what it is under.
+        let mut d = self.w.written_as(c);
+        // What the round writes from the value and reads before it writes.
+        for (lo, hi, x) in self.w.fields.clone() {
+            if self.w.live(lo, hi) {
+                d = Dep::either(d, Some(x)).map(|y| if d.is_none() { x } else { y });
+            }
+        }
+        // The rest it writes and reads first: a constant here, as it will
+        // be each round.
+        for (off, n) in self.dirty.clone() {
+            let (lo, hi) = (off as u64 * 8, off as u64 * 8 + n.width() as u64);
+            if !self.w.live(lo, hi) || self.w.range_dep(lo, hi).is_some() {
+                continue;
+            }
+            if self.w.exempt.iter().any(|(o, l)| off >= *o && off + n.width() as usize / 8 <= o + l) {
+                continue;
+            }
+            let konst = matches!(self.regs.get(&(off, n)), Some(Known::K(_))) && self.pieces.get(&(off, n)).is_none_or(|ps| ps.iter().all(|p| matches!(p.v, V::K(_))));
+            if !konst {
+                return Err(format!("the field at {off} ({} bits) is read, then written a value not the read's", n.width()));
+            }
+        }
+        match d {
+            Some(d) => Ok(Wait { bits: d.bits, dynm: d.dynm.map(V::D) }),
+            None => Err("going round does not depend on the value read".to_string()),
+        }
+    }
+
+    pub fn loop_back(&mut self, c: V, then: impl FnOnce(&mut Self)) {
+        self.loop_back_raw(c, then)
+    }
+
+    /// `wait_found`, where the run is one, and said under
+    /// `MACHINE_JIT_STATS` either way.
+    pub fn wait_at(&mut self, c: V) -> Option<Wait> {
+        if !self.live || !self.w.on || self.w.reads + self.w.calls == 0 {
+            return None;
+        }
+        let w = self.wait_found(c);
+        if std::env::var_os("MACHINE_JIT_STATS").is_some() {
+            match &w {
+                Ok(w) => eprintln!("machine-jit: a wait: the bits {:#x} of the value read{}", w.bits, if w.dynm.is_some() { " (of them those a register has set)" } else { "" }),
+                Err(why) => eprintln!("machine-jit: not a wait ({} steps, {} reads, {} calls): {why}", self.steps, self.w.reads, self.w.calls),
+            }
+        }
+        w.ok()
+    }
+
+    /// A wait's bits as a value of 64 bits.
+    pub fn wait_mask(&mut self, w: &Wait) -> V {
+        match w.dynm {
+            None => V::K(w.bits as u128),
+            Some(V::K(k)) => V::K(w.bits as u128 & k),
+            Some(V::D(y)) => {
+                let y = if self.b.ty(y).bits() < 64 { self.b.uextend(types::I64, y) } else { y };
+                let k = self.konst(N::U64, w.bits as u128);
+                V::D(self.b.band(y, k))
+            }
+        }
+    }
 }

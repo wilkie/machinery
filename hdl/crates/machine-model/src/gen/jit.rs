@@ -52,14 +52,14 @@ impl Gen<'_> {
         if !self.jit {
             return "";
         }
-        "    /// The JIT core: the code generator, whether the step's prologue left\n    /// the step to the instruction, and a fault to return.\n    pub jit: machine_jit::Engine,\n    pub jit_go: bool,\n    pub jit_err: Option<Fault>,\n    /// The instruction of the last step compiled code made and retired\n    /// itself (a pointer into its run), 0 when none since: `last` is set\n    /// from it when the code returns.\n    pub jit_last: u64,\n    /// The board's direct memory pointers (`Bus::jit_mem_ptrs`), as of\n    /// entering compiled code.\n    pub jit_ptrs: [u64; 8],\n    /// A fn compiled code called raised a fault, delivered: the run ends.\n    pub jit_pending: bool,\n    /// A compiled run's entry guard failed (the speculated registers\n    /// differ from what it was compiled for).\n    pub jit_guard_failed: bool,\n    /// The steps compiled code may make before it returns (a run whose\n    /// end leads to its start goes round while they last).\n    pub jit_left: u64,\n    /// A fault an outlined fn raised, for `jit_deliver_c` to deliver.\n    pub jit_fault: Option<Fault>,\n    /// `sync: quantum(...)`: when the devices are next caught up.\n    pub jit_sync_at: u64,\n    /// `repeat: bulk(n)`: the time as an element ended, a period of elements\n    /// before a kernel runs (its low half); the time the kernel's elements\n    /// took.\n    pub jit_bulk_mark: u64,\n    /// The address of a repeated instruction whose kernel made nothing\n    /// when it was asked (a copy to a device, say), while that repeat\n    /// goes on: its kernel is not asked again until it ends.\n    pub jit_bulk_hold: u64,\n    /// A kernel asked by compiled code may make writes that are not to\n    /// direct memory, by the bus: while it runs.\n    pub jit_bulk_far: bool,\n    pub jit_bulk_dt: u64,\n    /// A kernel's dry code: it stopped (a path no kernel takes), and its\n    /// accesses (the kind, the bits, the address, a write's value).\n    pub probe_bad: bool,\n    pub probe_n: u8,\n    pub probe_acc: [(u8, u32, u64, u128); 4],\n"
+        "    /// The JIT core: the code generator, whether the step's prologue left\n    /// the step to the instruction, and a fault to return.\n    pub jit: machine_jit::Engine,\n    pub jit_go: bool,\n    pub jit_err: Option<Fault>,\n    /// The instruction of the last step compiled code made and retired\n    /// itself (a pointer into its run), 0 when none since: `last` is set\n    /// from it when the code returns.\n    pub jit_last: u64,\n    /// The board's direct memory pointers (`Bus::jit_mem_ptrs`), as of\n    /// entering compiled code.\n    pub jit_ptrs: [u64; 8],\n    /// A fn compiled code called raised a fault, delivered: the run ends.\n    pub jit_pending: bool,\n    /// A compiled run's entry guard failed (the speculated registers\n    /// differ from what it was compiled for).\n    pub jit_guard_failed: bool,\n    /// The steps compiled code may make before it returns (a run whose\n    /// end leads to its start goes round while they last).\n    pub jit_left: u64,\n    /// A fault an outlined fn raised, for `jit_deliver_c` to deliver.\n    pub jit_fault: Option<Fault>,\n    /// `sync: quantum(...)`: when the devices are next caught up.\n    pub jit_sync_at: u64,\n    /// `repeat: bulk(n)`: the time as an element ended, a period of elements\n    /// before a kernel runs (its low half); the time the kernel's elements\n    /// took.\n    pub jit_bulk_mark: u64,\n    /// The address of a repeated instruction whose kernel made nothing\n    /// when it was asked (a copy to a device, say), while that repeat\n    /// goes on: its kernel is not asked again until it ends.\n    pub jit_bulk_hold: u64,\n    /// A wait, where it last went round (`jit_wait_c`): its pc, the steps\n    /// its entry had made, the time, what the round before took; and how\n    /// often of late it found nothing to skip, and the rounds it then\n    /// lets pass unasked.\n    pub jit_wait_pc: u64,\n    pub jit_wait_made: u64,\n    pub jit_wait_now: u64,\n    pub jit_wait_t: u64,\n    pub jit_wait_miss: u32,\n    pub jit_wait_idle: u32,\n    /// A kernel asked by compiled code may make writes that are not to\n    /// direct memory, by the bus: while it runs.\n    pub jit_bulk_far: bool,\n    pub jit_bulk_dt: u64,\n    /// A kernel's dry code: it stopped (a path no kernel takes), and its\n    /// accesses (the kind, the bits, the address, a write's value).\n    pub probe_bad: bool,\n    pub probe_n: u8,\n    pub probe_acc: [(u8, u32, u64, u128); 4],\n"
     }
 
     pub(crate) fn jit_init(&self) -> &'static str {
         if !self.jit {
             return "";
         }
-        "            jit: machine_jit::Engine::default(),\n            jit_go: false,\n            jit_err: None,\n            jit_last: 0,\n            jit_ptrs: [0; 8],\n            jit_pending: false,\n            jit_guard_failed: false,\n            jit_left: 0,\n            jit_fault: None,\n            jit_sync_at: 0,\n            jit_bulk_mark: 0,\n            jit_bulk_hold: 0,\n            jit_bulk_far: false,\n            jit_bulk_dt: 0,\n            probe_bad: false,\n            probe_n: 0,\n            probe_acc: [(0, 0, 0, 0); 4],\n"
+        "            jit: machine_jit::Engine::default(),\n            jit_go: false,\n            jit_err: None,\n            jit_last: 0,\n            jit_ptrs: [0; 8],\n            jit_pending: false,\n            jit_guard_failed: false,\n            jit_left: 0,\n            jit_fault: None,\n            jit_sync_at: 0,\n            jit_bulk_mark: 0,\n            jit_bulk_hold: 0,\n            jit_wait_pc: u64::MAX,\n            jit_wait_made: 0,\n            jit_wait_now: 0,\n            jit_wait_t: 0,\n            jit_wait_miss: 0,\n            jit_wait_idle: 0,\n            jit_bulk_far: false,\n            jit_bulk_dt: 0,\n            probe_bad: false,\n            probe_n: 0,\n            probe_acc: [(0, 0, 0, 0); 4],\n"
     }
 
     /// The trace's fields for compiled code (inside `Trace`).
@@ -104,6 +104,10 @@ impl Gen<'_> {
             let _ = writeln!(fns, "            Instr::{n}(_) => Self::jit_step_{n} as *const () as usize,");
         }
         let sync_run = self.sync_run;
+        // (`concede: waits`: a run that only waits counts the rounds it
+        // need not make, SPEC 12.)
+        self.conceded_asked.borrow_mut().insert("waits".to_string());
+        let wait_on = self.concede.iter().any(|n| n == "waits");
         let quantum = self.sync_quantum.unwrap_or(0);
         let sync_block = self.sync_block;
         let address = ident(&self.fns[&ist.address].name);
@@ -200,6 +204,7 @@ impl Gen<'_> {
                 // (`MACHINE_JIT_FINE`: in the bus's units, as the bus does),
                 // the devices' deadline as the cycles left before it.
                 let bus = std::mem::offset_of!(Self, bus);
+                machine_jit::follow_waits({wait_on});
                 self.jit.clock = B::jit_board()
                     .filter(|b| b.clock != 0 && std::env::var_os("MACHINE_JIT_FINE").is_none())
                     .map(|b| machine_jit::Clock {{
@@ -546,13 +551,18 @@ impl Gen<'_> {
         }
         // The space shims a lowered access calls.
         let cx = super::Cx { locals: &[], fallible: false, recv: "m", ops: None, comp: None, opt: false };
+        // (`concede: waits`: a read begins with nothing said of it.)
+        let begin = if self.concede.iter().any(|n| n == "waits") { "rt::steady::begin();\n        " } else { "" };
         for s in &self.isa.spaces {
             let n = ident(&s.name);
+            // (Not the instruction stream's space: a read of memory is
+            // no wait's, `Em::wait_found`.)
+            let begin = if s.def == ist.space { "" } else { begin };
             for bits in [8u32, 16, 32, 64] {
                 let split = self.split_charge(&cx, s.def, bits);
                 let _ = write!(
                     out,
-                    "    extern \"C\" fn jit_sp_{n}_read{bits}(m: *mut Self, a: u64) -> u64 {{\n        // SAFETY: called by compiled code with its machine.\n        let m = unsafe {{ &mut *m }};\n        m.accesses = m.accesses.wrapping_add(1); {split}m.bus.{n}_read_far(a, {bits}) as u64\n    }}\n    extern \"C\" fn jit_sp_{n}_write{bits}(m: *mut Self, a: u64, v: u64) -> u64 {{\n        // SAFETY: as for the reads.\n        let m = unsafe {{ &mut *m }};\n        m.accesses = m.accesses.wrapping_add(1); {split}m.bus.{n}_write_far(a, {bits}, v as u128);\n        0\n    }}\n"
+                    "    extern \"C\" fn jit_sp_{n}_read{bits}(m: *mut Self, a: u64) -> u64 {{\n        // SAFETY: called by compiled code with its machine.\n        let m = unsafe {{ &mut *m }};\n        {begin}m.accesses = m.accesses.wrapping_add(1); {split}m.bus.{n}_read_far(a, {bits}) as u64\n    }}\n    extern \"C\" fn jit_sp_{n}_write{bits}(m: *mut Self, a: u64, v: u64) -> u64 {{\n        // SAFETY: as for the reads.\n        let m = unsafe {{ &mut *m }};\n        m.accesses = m.accesses.wrapping_add(1); {split}m.bus.{n}_write_far(a, {bits}, v as u128);\n        0\n    }}\n"
                 );
             }
         }
@@ -959,6 +969,69 @@ impl Gen<'_> {
         m.jit_sync_quantum();
         1
     }}
+    /// A run that only waits goes round (`pc` its start, `steps` its
+    /// length, `made` the steps its entry has made, `mask` the bits of
+    /// the value it read that matter: `Em::wait_found`): the steps that
+    /// may be counted as made without making them, their time in
+    /// `jit_bulk_dt`. So where the two rounds before took the same time,
+    /// and the device read said how long those bits hold (`steady`; not
+    /// said, it is asked, and the next read answers): the rounds until
+    /// then are this one again, each taking what this one took. No
+    /// further than the devices' deadline, or the steps allowed.
+    #[allow(dead_code)]
+    extern "C" fn jit_wait_c(m: *mut Self, pc: u64, steps: u64, made: u64, mask: u64) -> u64 {{
+        // SAFETY: called by compiled code with its machine.
+        let m = unsafe {{ &mut *m }};
+        m.jit_bulk_dt = 0;
+        let now = m.jit_bus_time(|b| Some(b.now));
+        let next = m.jit_wait_pc == pc && m.jit_wait_made.wrapping_add(steps) == made;
+        let t = now.wrapping_sub(m.jit_wait_now);
+        let known = next && t != 0 && t == m.jit_wait_t;
+        m.jit_wait_t = if next {{ t }} else {{ 0 }};
+        m.jit_wait_pc = pc;
+        m.jit_wait_made = made;
+        m.jit_wait_now = now;
+        if !next {{
+            m.jit_wait_miss = 0;
+            m.jit_wait_idle = 0;
+        }}
+        if !known {{
+            return 0;
+        }}
+        // (A wait that keeps finding nothing lets rounds pass unasked.)
+        if m.jit_wait_idle != 0 {{
+            m.jit_wait_idle -= 1;
+            return 0;
+        }}
+        let until = rt::steady::take(mask as u32);
+        if until == 0 {{
+            rt::steady::ask();
+            return 0;
+        }}
+        let Some(b) = B::jit_board() else {{ return 0 }};
+        let dl = if {quantum}u64 != 0 {{
+            m.jit_sync_at
+        }} else if b.due.is_some() {{
+            m.jit_bus_time(|b| b.due)
+        }} else {{
+            u64::MAX
+        }};
+        let limit = until.min(dl);
+        let room = m.jit_left.saturating_sub(made.saturating_add(steps)) / steps.max(1);
+        let k = if limit > now {{ ((limit - now - 1) / t).min(room.saturating_sub(1)) }} else {{ 0 }};
+        if k == 0 {{
+            m.jit_wait_miss = (m.jit_wait_miss + 1).min(16);
+            if m.jit_wait_miss >= 4 {{
+                m.jit_wait_idle = 8 * m.jit_wait_miss;
+            }}
+            return 0;
+        }}
+        m.jit_wait_miss = 0;
+        m.jit_bulk_dt = k * t;
+        m.jit_wait_now = now + k * t;
+        m.jit_wait_made = made + k * steps;
+        k * steps
+    }}
     /// `repeat: bulk`: of `max` elements, the whole periods (of `per`
     /// elements, each taking the time since `jit_bulk_mark`, the period's
     /// end at `now`, the time's low half) that end before the devices'
@@ -1120,7 +1193,11 @@ impl Gen<'_> {
             e.exit_if_before(sd, true, |e| {{ let _ = e.call(Self::jit_idle_c as *const () as usize, &[], machine_jit::N::U64, false); }});
         }}
         if events_here {{
-{boundary}        }}
+            // (The boundary: where it takes an interrupt the step leaves
+            // the run; not a round's doing, for a wait.)
+            e.wait_aside(|e| {{
+{boundary}            }});
+        }}
         // A boundary fn that takes no interrupt leaves `halted` as it was
         // (false, after a lowered step).
         let h = if follows && !{boundary_wakes} {{
@@ -1240,13 +1317,15 @@ impl Gen<'_> {
                 false
             }}
             (Some(b), _, _) => {{
-                let _ = e.call_touching(Self::jit_fetch_c as *const () as usize, &[(machine_jit::V::K(j.page as u128), machine_jit::N::U64), (machine_jit::V::K(j.phys as u128), machine_jit::N::U64), (machine_jit::V::K(s.len as u128), machine_jit::N::U64)], machine_jit::N::U64, &[(std::mem::offset_of!(Self, bus) + b.code_time, 16), (std::mem::offset_of!(Self, bus) + b.direct_code, 8)]);
+                // (The fetch's time: not a round's doing, for a wait.)
+                e.wait_aside(|e| {{ let _ = e.call_touching(Self::jit_fetch_c as *const () as usize, &[(machine_jit::V::K(j.page as u128), machine_jit::N::U64), (machine_jit::V::K(j.phys as u128), machine_jit::N::U64), (machine_jit::V::K(s.len as u128), machine_jit::N::U64)], machine_jit::N::U64, &[(std::mem::offset_of!(Self, bus) + b.code_time, 16), (std::mem::offset_of!(Self, bus) + b.direct_code, 8)]); }});
                 false
             }}
             (None, _, _) => {{
                 let q = Self::jit_quiet(&instr);
                 if !q {{
-                    let _ = e.call(Self::jit_fetch_c as *const () as usize, &[(machine_jit::V::K(j.page as u128), machine_jit::N::U64), (machine_jit::V::K(j.phys as u128), machine_jit::N::U64), (machine_jit::V::K(s.len as u128), machine_jit::N::U64)], machine_jit::N::U64, true);
+                    // (The fetch's time: not a round's doing, for a wait.)
+                    e.wait_aside(|e| {{ let _ = e.call(Self::jit_fetch_c as *const () as usize, &[(machine_jit::V::K(j.page as u128), machine_jit::N::U64), (machine_jit::V::K(j.phys as u128), machine_jit::N::U64), (machine_jit::V::K(s.len as u128), machine_jit::N::U64)], machine_jit::N::U64, true); }});
                 }}
                 q
             }}
@@ -1556,9 +1635,37 @@ impl Gen<'_> {
             let c = e.op(machine_jit::Op::And, again, same, machine_jit::N::Bool);
             let c = e.op(machine_jit::Op::And, c, fits, machine_jit::N::Bool);
             let c = e.op(machine_jit::Op::And, c, running, machine_jit::N::Bool);
+            // A run that only waits (`concede: waits`): the rounds that
+            // would be this one again are counted, not made.
+            let wait = if {wait_on} && b.due.is_some() && e.steps() <= 8 {{ e.wait_at(c) }} else {{ None }};
+            let steps = e.steps() as u128;
             e.loop_back(c, |e| {{
                 e.store(std::mem::offset_of!(Self, tr_on), machine_jit::N::Bool, machine_jit::V::K(1));
                 e.store(std::mem::offset_of!(Self, tr_idx), machine_jit::N::U32, machine_jit::V::K(0));
+                if let Some(w) = wait {{
+                    let mask = e.wait_mask(&w);
+                    let made = e.made_through();
+                    let made = e.cast(made, machine_jit::N::U32, machine_jit::N::U64);
+                    // (It reads the time and its own fields: nothing the
+                    // code holds is stored for it.)
+                    let k = e.call_fx(
+                        Self::jit_wait_c as *const () as usize,
+                        &[(machine_jit::V::K(j.start as u128), machine_jit::N::U64), (machine_jit::V::K(steps), machine_jit::N::U64), (made, machine_jit::N::U64), (mask, machine_jit::N::U64)],
+                        machine_jit::N::U64,
+                        &[(0, std::mem::size_of::<Self>())],
+                        &[],
+                    );
+                    let any = e.op(machine_jit::Op::Ne, k, machine_jit::V::K(0), machine_jit::N::U64);
+                    e.cold(any, |e| {{
+                        let dt = e.load(std::mem::offset_of!(Self, jit_bulk_dt), machine_jit::N::U64);
+                        let n0 = e.read(&now_p);
+                        let n1 = e.op(machine_jit::Op::Add, n0, dt, machine_jit::N::U64);
+                        e.store(bus + b.now, machine_jit::N::U64, n1);
+                        e.clock_again();
+                        let k = e.cast(k, machine_jit::N::U64, machine_jit::N::U32);
+                        e.add_made(k);
+                    }});
+                }}
             }});
         }}
         let on = e.read(&machine_jit::Place::Mem {{ off: std::mem::offset_of!(Self, tr_on), n: machine_jit::N::Bool, bump: 0 }});
@@ -1612,6 +1719,7 @@ impl Gen<'_> {
             quantum = self.sync_quantum.unwrap_or(0),
             sync_block = self.sync_block,
             repeat_bulk = self.repeat_bulk,
+            wait_on = self.concede.iter().any(|n| n == "waits"),
             repeat_due = self.repeat_due,
             boundary_wakes = ist.boundary.is_some_and(|b| {
                 let mut halts = false;

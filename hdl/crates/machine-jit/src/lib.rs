@@ -317,6 +317,15 @@ fn build(
     seen
 }
 
+static FOLLOW_WAITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the runs compiled from here on are looked at for waits (a
+/// short run that goes round on one bus read: `Em::wait_at`). Off, the
+/// emitter follows nothing.
+pub fn follow_waits(on: bool) {
+    FOLLOW_WAITS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// A run's function, in a backend whose entry block is current: `machine`
 /// its first parameter (the machine's address), `from` its second (the
 /// step to enter at). With `plan`, its first step takes what the run
@@ -376,6 +385,7 @@ pub(crate) fn build_in(
         e.first = blocks.first().copied();
         e.clock = clock;
         e.steps = steps;
+        e.wait_on(steps <= 8 && FOLLOW_WAITS.load(std::sync::atomic::Ordering::Relaxed));
         e.entry_pads = pads.into_iter().collect();
         e.repeat_plans = repeats;
         let mut peeled = None;

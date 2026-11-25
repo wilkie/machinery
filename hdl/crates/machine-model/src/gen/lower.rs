@@ -808,6 +808,7 @@ impl Gen<'_> {
         match b {
             Builtin::Unreachable => return Ok("{ e.trap(); machine_jit::V::K(0) }".to_string()),
             Builtin::Conceded => return Ok(format!("machine_jit::V::K({})", u8::from(self.conceded(args)?))),
+            Builtin::Steady => return Err(GenError::new("lowering: `steady` (a component's)")),
             Builtin::Assert => {
                 return Ok(format!("{{ let c = {}; let bad = e.not(c, machine_jit::N::Bool); e.if_(bad, |e| e.trap(), |_| {{}}); machine_jit::V::K(0) }}", self.jexpr(cx, &args[0])?))
             }
@@ -914,6 +915,7 @@ impl Gen<'_> {
         } else {
             format!("e.call_reading(Self::jit_sp_{sp}_read{bits} as *const () as usize, &[(a, machine_jit::N::U64)], {tn}, &[(std::mem::offset_of!(Self, cycles), 4), (std::mem::offset_of!(Self, accesses), 1)])")
         };
+        let call = if pure { call } else { format!("{{ let v = {call}; e.note_bus_read(v, {tn}); v }}") };
         Ok(format!(
             "{{ let a = {}; let a = e.cast(a, {}, machine_jit::N::U64); {call} }}",
             self.jexpr(cx, addr)?,

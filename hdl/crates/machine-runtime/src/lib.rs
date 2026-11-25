@@ -10,6 +10,7 @@ pub mod bulk;
 pub mod memo;
 pub mod observe;
 pub mod state;
+pub mod steady;
 #[cfg(feature = "vectors")]
 pub mod vectors;
 

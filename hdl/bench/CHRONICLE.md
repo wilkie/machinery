@@ -228,6 +228,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-25 | description, JIT | a program's access is a user access only under paging (`user_access`: `CR0.PG == 1 && cpl() == 3`), so without it the level is not worked out; and a repeat's loop, where its second build does not know a constant the plan keeps, asks the machine for it and goes round while it is so (it was not made at all) | exact. The corpus (Jetpack, Lemmings, One Must Fall): `jit` 161.3, 169.7, 248.8 to 157.6, 168.2, 235.2; `coarse` 126.7, 112.9, 151.9 to 123.5, 110.5, 147.3; `loose` 117.0, 108.0, 132.9 to 113.4, 105.7, 128.0. With the level's change alone `coarse` One Must Fall was 162.9: a loop not made | kept | 1a43272 |
 | 2026-11-25 | measurement, generator, device | Jetpack in play by function; a local given an array of constants and not assigned is a reference to the constant (the OPL's two tables were built at each call); the OPL's `listen` (the host's: off, no sample is made) | Jetpack, `loose`, 300 M to 600 M, 110.2 a guest instruction: compiled runs 48.4, the dispatcher and interpreter 17.2, the OPL 10.8, the VGA's status reads some 10, the PIT's catch-up 4.4. The tables: Jetpack to 600 M 64.08 G to 63.20 G, the others the same. `listen` off, by the page's emulator under Node, 120 s emulated: 8.9 s to 8.7 s | kept | b24255e |
 | 2026-11-26 | measurement, JIT | the games' port reads in play, and wait loops skipped (a device's `steady(mask, n)` of the read it answers; a run that goes round on one read counts the rounds that would be the same) | 300 M to 600 M: Jetpack 14.9 M reads of Input Status 1 and 8.1 M of the PIT, Lemmings 16.9 M of the status, One Must Fall under 1 M in all; the loops are `in al,dx; test; jcc` (a sixth of the guest's instructions). A status read some 180 host instructions, by the model's layers. Skipping by the whole byte: 70% of Lemmings' rounds skipped, 5.7 a skip, but 57.07 G to 62.79 G (the registers compared whole, 128-bit division in the hint); the round's writes compared: 26 to 37 fields, over the words allowed, nothing asked, the hint alone 61.2 G | not kept; `experiments/2026-11-26-wait-loops-skipped.patch` | - |
+| 2026-11-25 | JIT, language | wait loops skipped by the bits they test (`research/wait-loops`): the emitter shows a short run goes round on one bus read by some of its bits; a device says how long they hold (`steady(mask, n)`, asked for); `concede: waits`, made by `loose` | the corpus (Jetpack, Lemmings, One Must Fall), `loose` 113.4, 105.7, 128.0 to 108.6, 97.6, 129.7; `jit` and `coarse` as they were. 600 M from power-on, `loose`: Lemmings 57.08 G to 51.27 G, Jetpack 63.28 G to 59.51 G, One Must Fall 60.83 G to 61.38 G. `loose` keeps what it kept of `trusting`; the corpus under Node 36 of 36. With `repeat: bulk` alone, `blocks` did not keep `jit`'s FM and picture in a stretch of Jetpack | kept | THIS |
 
 ## Entries
 
@@ -3453,6 +3454,56 @@ bus cycles, the devices caught up to it) and the hops between runs.
 - Outcome: not kept (`experiments/2026-11-26-wait-loops-skipped.patch`,
   the whole of it as it stood). A project of its own: the mask and
   the on-demand hint together, or not at all.
+
+### 2026-11-25: wait loops skipped by the bits they test
+
+- Why and how: `research/wait-loops/README.md` (the design, and what
+  came of it). In short: Lemmings and Jetpack spend a sixth of their
+  instructions in `in al,dx; test; jcc` on the VGA's Input Status 1; a
+  first form by the whole byte cost more than it saved (the entry
+  before).
+- Change. `machine-jit` (`Em`): for a run of eight steps or fewer,
+  which bits of a bus read's value can change each value made from it
+  (through `and` with a constant or a register, casts, locals,
+  branches), and which of the machine's bits the round reads before
+  it writes; `wait_found` where the run goes round: one read, no other
+  call or access, the condition and what is written and read back by
+  some bits `M` of the value, the rest constants. `steady(mask, n)`
+  (sema, the generator: said by the component's context when asked,
+  left out of a build that does not concede `waits`),
+  `machine_runtime::steady`, the VGA's three sayings of Input Status
+  1. `jit_wait_c`, called where a wait goes round (nothing stored for
+  it): two rounds of equal time, the hint asked and taken, the rounds
+  that fit counted. `concede: waits` in `loose`. SPEC 8.3c and 12.
+- On the way: the analysis followed for every run made a build 8.5 ms
+  for 3.5 (One Must Fall 60.83 G to 68.4 G with nothing skipped): now
+  only short runs, only where `waits` is conceded. With `repeat: bulk`
+  in place of a name of its own, Jetpack's `blocks` did not keep
+  `jit`'s picture (4 rows for 2, one stretch) or FM (3 of 1,779), nor
+  `coarse` `lazy`'s FM: the rounds do not all take the measured time.
+  A local's note kept by the value read back differed by backend, and
+  the corpus under Node in 9 stretches of 36: now by the local.
+  rustc crashed (SIGSEGV) three times building generated crates under
+  the 8 GB address-space cap: builds now run under 12 GB
+  (`corpus_bench.py`, the round's script).
+- Measured (`perf stat`, `loose`, 600 M from power-on): Lemmings
+  57.08 G to 51.27 G (10.2%), Jetpack 63.28 G to 59.51 G (6.0%), One
+  Must Fall 60.83 G to 61.38 G (0.9% dearer: no such loops, and its
+  short runs are followed). The corpus (Jetpack, Lemmings, One Must
+  Fall): `loose` 113.4, 105.7, 128.0 to 108.6, 97.6, 129.7; `coarse`
+  123.5, 110.5, 147.3 and 122.9, 110.6, 147.5; `jit` 157.6, 168.2,
+  235.2 and 157.1, 168.3, 235.3. The waits found: Lemmings' one loop,
+  bits 08h; Jetpack's, 08h and, where the test is with a register,
+  the register's bits.
+- Exactness: what the machine does is unchanged, the steps made count
+  the rounds; the time is a concession (`waits`). The six profiles
+  keep their contracts in every stretch; `loose` of `trusting`:
+  Lemmings all equal, Jetpack 5 frames of 419 (the worst 262 cells)
+  and 3 FM samples of 1,777, One Must Fall 2 frames of 371 (17
+  cells): within what it claimed before. The corpus under Node, 36
+  stretches of 36 as natively. The emitter's and runtime's tests and
+  the round pass.
+- Outcome: kept (THIS).
 
 ## Open leads
 

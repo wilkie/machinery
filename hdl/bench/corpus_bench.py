@@ -51,7 +51,7 @@ p.add_argument("--quiet", action="store_true", help="a line a case, not a line a
 a = p.parse_args()
 PERF = perfbin.find()
 MACHINE = os.path.join(HDL, "target", "release", "machine")
-LIMIT = "ulimit -v 8000000; "
+LIMIT = "ulimit -v 12000000; "
 
 
 def sh(cmd, **kw):

@@ -604,12 +604,39 @@ component Vga {
             return v;
         }
 
+        /// The dots for which the status' display bit holds (`status` was
+        /// asked where the beam is), and its retrace bit: to the line
+        /// vertical retrace starts or ends on, or the frame's end. On
+        /// which clock the dots are.
+        fn display_holds() -> u32 {
+            return if pos >= st_lo && pos < st_hi { st_hi - pos } else { 0 };
+        }
+        fn retrace_holds() -> u32 {
+            let ld = line_dots();
+            if ld == 0 { return 0; }
+            let b = beam();
+            let rs = t.retrace_line;
+            let re = rs + t.retrace_lines;
+            let to = if b.line < rs { rs } else if b.line < re && re <= t.frame_lines { re } else { t.frame_lines };
+            return if to > b.line { (to - b.line) * ld - b.h } else { 0 };
+        }
+        fn hold_clock() -> u32 { return if clock28() { 1 } else { 0 }; }
+
         fn read_io(r: u12) -> u8 {
             // (The status first: programs poll it.)
             if r == 0x3DA || r == 0x3BA {
                 // Input Status 1; the read resets the attribute flip-flop.
                 attr_flip = false;
-                return status();
+                let v = status();
+                // How long each bit read stays as it is, for a program
+                // that waits on them (a loop of reads): the display bit
+                // to the end of the status' stretch of the line, the
+                // retrace bit to the line vertical retrace starts or ends
+                // on, the rest always.
+                steady(0x01, display_holds(), hold_clock());
+                steady(0x08, retrace_holds(), hold_clock());
+                steady(0xF6, 0x7FFFFFFF, hold_clock());
+                return v;
             }
             if r == 0x3C0 { return attr_index; }
             if r == 0x3C1 { return if (attr_index & 31) < 21 { attr[attr_index & 31] } else { 0 }; }

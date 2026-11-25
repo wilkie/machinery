@@ -2075,6 +2075,13 @@ impl Checker<'_> {
                 }
                 mk(H::Builtin(b, vec![name]), Ty::Bool, span)
             }
+            Builtin::Steady => {
+                if args.len() != 2 && args.len() != 3 {
+                    return arity_err(self, "2 or 3");
+                }
+                let a: Vec<Expr> = args.iter().map(|x| self.check_expr(cx, &x.value, None)).collect();
+                mk(H::Builtin(b, a), Ty::Unit, span)
+            }
         }
     }
 

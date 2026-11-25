@@ -37,6 +37,12 @@ pub enum Builtin {
     /// a constant of the build, false where no profile says so. What it
     /// guards is left out of a build that concedes it.
     Conceded,
+    /// `steady(mask, n)` (and `steady(mask, n, clock)`) in a component's
+    /// model, while it answers a read: the bits `mask` of what the read
+    /// returns stay as they are for `n` more ticks of the component's
+    /// clock (its `clock`th, 0 the first), absent a write to it. A hint
+    /// (SPEC 8.3c): its arguments are worked out only when something asks.
+    Steady,
 }
 
 impl Builtin {
@@ -55,6 +61,7 @@ impl Builtin {
             "repeats" => Builtin::Repeats,
             "schedule" => Builtin::Schedule,
             "conceded" => Builtin::Conceded,
+            "steady" => Builtin::Steady,
             _ => return None,
         })
     }
@@ -74,6 +81,7 @@ impl Builtin {
             Builtin::Repeats => "repeats",
             Builtin::Schedule => "schedule",
             Builtin::Conceded => "conceded",
+            Builtin::Steady => "steady",
         }
     }
 }

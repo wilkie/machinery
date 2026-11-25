@@ -284,7 +284,7 @@ impl<'a> Gen<'a> {
 
         // The ports trait.
         let mut t = format!(
-            "/// What a `{name}` model reaches through its ports. Every method has a\n/// default (nothing attached: open bus, low levels, emits go nowhere), so a\n/// hand-written context overrides only what it observes.\npub trait {name}Ports {{\n"
+            "/// What a `{name}` model reaches through its ports. Every method has a\n/// default (nothing attached: open bus, low levels, emits go nowhere), so a\n/// hand-written context overrides only what it observes.\npub trait {name}Ports {{\n    /// `steady(mask, n, clock)` in the model: whether the read being\n    /// answered was asked how long it holds, and its answer: the bits\n    /// `mask` hold for `n` more ticks of its `clock`th clock.\n    fn steady_asked(&mut self) -> bool {{ false }}\n    #[allow(unused_variables)]\n    fn steady(&mut self, mask: u32, n: u64, clock: u32) {{}}\n"
         );
         for p in &comp.ports {
             if let PortKind::Bus { .. } = p.kind {
@@ -1785,6 +1785,18 @@ impl<'a> Gen<'a> {
                     }
                     _ => {}
                 }
+            }
+            // `steady(mask, n, clock)`: until when, by this instance's
+            // clocks: a tick short (where in its tick the clock is, is not
+            // looked at), and short by what the device may be behind
+            // (`devices: lazy`).
+            if !i.sys.clocks.is_empty() {
+                let arms: String = i.sys.clocks.iter().enumerate().map(|(k, (_, ic))| format!("{k} => clock::R{ic}, ")).collect();
+                let behind = self.devices_behind;
+                let _ = writeln!(
+                    m,
+                    "        fn steady_asked(&mut self) -> bool {{ rt::steady::asked() }}\n        fn steady(&mut self, mask: u32, n: u64, clock: u32) {{ let p = match clock {{ {arms}_ => return }}; let t = ((n.max(1) - 1).min(1 << 40).saturating_mul(p.0) / p.1).saturating_sub({behind}); if t > 0 {{ rt::steady::say(mask, self.sig.now.saturating_add(t)); }} }}"
+                );
             }
             let _ = write!(o, "    pub struct {sname}<'a> {{\n{fields}    }}\n    impl {cname}Ports for {sname}<'_> {{\n{m}    }}\n");
             }

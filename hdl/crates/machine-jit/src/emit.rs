@@ -785,7 +785,7 @@ impl<'a> Em<'a> {
             return V::K(0);
         }
         if self.w.cold == 0 {
-            self.w.bad.get_or_insert("a read of memory");
+            self.w.mem_reads += 1;
         }
         let a = self.val(p, N::U64);
         V::D(self.b.load(n.ir(), a, 0))
@@ -3500,6 +3500,18 @@ struct Waits {
     /// Fields whose coming round the same is not this analysis' to show
     /// (the time, the counts: the caller's).
     exempt: Vec<(usize, usize)>,
+    /// Reads of memory where the code is not rare (direct memory: what
+    /// they read stands while nothing writes it).
+    mem_reads: u32,
+    /// Which of the `live_in` ranges (by number, bit 63: one past the
+    /// 63rd) each value, local and written range of the machine's bits
+    /// was made from; those the conditions the code is under were made
+    /// from; and every range written, under a branch or not.
+    srcs: HashMap<Value, u64>,
+    slot_srcs: HashMap<usize, u64>,
+    field_srcs: Vec<(u64, u64, u64)>,
+    under_srcs: Vec<u64>,
+    wrote: Vec<(u64, u64)>,
 }
 
 impl Waits {
@@ -3542,13 +3554,49 @@ impl Waits {
         d
     }
 
-    fn reads_range(&mut self, lo: u64, hi: u64) {
-        // (What of it was not written first.)
+    /// The machine's bits `lo..hi` are read: what of them was not written
+    /// first is the round's to find as the last round left it. Which of
+    /// `live_in` that is (`srcs`).
+    fn reads_range(&mut self, lo: u64, hi: u64) -> u64 {
         let mut left = vec![(lo, hi)];
         for (a, b) in &self.written {
             left = left.into_iter().flat_map(|(l, h)| if *a >= h || *b <= l { vec![(l, h)] } else { [(l, (*a).max(l)), ((*b).min(h), h)].into_iter().filter(|(x, y)| x < y).collect() }).collect();
         }
-        self.live_in.extend(left);
+        let mut bits = 0;
+        for r in left {
+            let i = match self.live_in.iter().position(|x| *x == r) {
+                Some(i) => i,
+                None => {
+                    self.live_in.push(r);
+                    self.live_in.len() - 1
+                }
+            };
+            bits |= 1u64 << i.min(63);
+        }
+        bits
+    }
+
+    fn src(&self, v: V) -> u64 {
+        match v {
+            V::D(x) => self.srcs.get(&x).copied().unwrap_or(0),
+            V::K(_) => 0,
+        }
+    }
+
+    fn add_src(&mut self, v: V, s: u64) {
+        if let (V::D(x), true) = (v, s != 0) {
+            *self.srcs.entry(x).or_insert(0) |= s;
+        }
+    }
+
+    /// What a value written here was made from: itself, and the
+    /// conditions.
+    fn written_src(&self, v: V) -> u64 {
+        self.under_srcs.iter().fold(self.src(v), |a, u| a | u)
+    }
+
+    fn range_src(&self, lo: u64, hi: u64) -> u64 {
+        self.field_srcs.iter().filter(|(a, b, _)| *a < hi && lo < *b).fold(0, |x, (_, _, s)| x | s)
     }
 
     fn live(&self, lo: u64, hi: u64) -> bool {
@@ -3603,6 +3651,8 @@ impl<'a> Em<'a> {
         if !self.w.on {
             return r;
         }
+        let from = self.w.src(a) | self.w.src(b);
+        self.w.add_src(r, from);
         let (da, db) = (self.w.of(a), self.w.of(b));
         if r != a && r != b && (da.is_some() || db.is_some()) {
             let d = match (op, da, db, a, b) {
@@ -3620,6 +3670,10 @@ impl<'a> Em<'a> {
 
     pub fn not(&mut self, a: V, n: N) -> V {
         let r = self.not_raw(a, n);
+        if self.w.on {
+            let from = self.w.src(a);
+            self.w.add_src(r, from);
+        }
         if self.w.on && r != a {
             let d = self.w.of(a).map(|x| Dep { bitwise: x.bitwise && n != N::Bool, ..x });
             self.w.add(r, d);
@@ -3629,6 +3683,10 @@ impl<'a> Em<'a> {
 
     pub fn cast(&mut self, a: V, from: N, to: N) -> V {
         let r = self.cast_raw(a, from, to);
+        if self.w.on {
+            let of = self.w.src(a);
+            self.w.add_src(r, of);
+        }
         if self.w.on && r != a {
             let d = self.w.of(a).map(|x| if x.bitwise && !from.signed() && to != N::Bool { Dep { bits: x.bits & to.mask() as u64, ..x } } else { Dep { bitwise: false, ..x } });
             self.w.add(r, d);
@@ -3641,6 +3699,8 @@ impl<'a> Em<'a> {
         if self.w.on {
             let d = Dep::either(Dep::either(self.w.of(c), self.w.of(a)), self.w.of(b));
             self.w.add(r, d);
+            let from = self.w.src(c) | self.w.src(a) | self.w.src(b);
+            self.w.add_src(r, from);
         }
         r
     }
@@ -3650,6 +3710,8 @@ impl<'a> Em<'a> {
         if self.w.on {
             let d = Dep::either(self.w.of(v), None);
             self.w.add(r, d);
+            let from = self.w.src(v);
+            self.w.add_src(r, from);
         }
         r
     }
@@ -3662,6 +3724,8 @@ impl<'a> Em<'a> {
             if let (V::D(x), Some(d)) = (r, self.w.slots.get(&s.0).copied()) {
                 self.w.vals.insert(x, d);
             }
+            let from = self.w.slot_srcs.get(&s.0).copied().unwrap_or(0);
+            self.w.add_src(r, from);
         }
         r
     }
@@ -3673,6 +3737,12 @@ impl<'a> Em<'a> {
         }
         // (Set where nothing branches, the local's note is the value's;
         // under a branch it only grows: the other way may not have set it.)
+        let from = self.w.written_src(v);
+        if self.w.ctl == 0 {
+            self.w.slot_srcs.insert(s.0, from);
+        } else {
+            *self.w.slot_srcs.entry(s.0).or_insert(0) |= from;
+        }
         let d = self.w.written_as(v);
         if self.w.ctl == 0 {
             match d {
@@ -3699,14 +3769,19 @@ impl<'a> Em<'a> {
         }
         let mut bits = Vec::new();
         place_bits(p, &mut bits);
+        let mut from = 0;
         if self.w.inner == 0 && self.live {
             for (lo, hi) in &bits {
-                self.w.reads_range(*lo, *hi);
+                from |= self.w.reads_range(*lo, *hi);
             }
         }
         self.w.inner += 1;
         let r = self.read_raw(p);
         self.w.inner -= 1;
+        for (lo, hi) in &bits {
+            from |= self.w.range_src(*lo, *hi);
+        }
+        self.w.add_src(r, from);
         if self.w.of(r).is_none() {
             for (lo, hi) in &bits {
                 let d = self.w.range_dep(*lo, *hi);
@@ -3721,10 +3796,12 @@ impl<'a> Em<'a> {
             return self.load_raw(off, n);
         }
         let (lo, hi) = (off as u64 * 8, off as u64 * 8 + n.width() as u64);
+        let mut from = self.w.range_src(lo, hi);
         if self.w.inner == 0 && self.live {
-            self.w.reads_range(lo, hi);
+            from |= self.w.reads_range(lo, hi);
         }
         let r = self.load_raw(off, n);
+        self.w.add_src(r, from);
         if self.w.of(r).is_none() {
             let d = self.w.range_dep(lo, hi);
             self.w.add(r, d);
@@ -3740,6 +3817,9 @@ impl<'a> Em<'a> {
         if let Some(d) = self.w.written_as(v) {
             self.w.fields.push((lo, hi, d));
         }
+        let from = self.w.written_src(v);
+        self.w.field_srcs.push((lo, hi, from));
+        self.w.wrote.push((lo, hi));
         if sure && self.w.ctl == 0 && self.live {
             self.w.written.push((lo, hi));
         }
@@ -3793,9 +3873,16 @@ impl<'a> Em<'a> {
         if let Some(d) = d {
             self.w.under.push(d);
         }
+        if branch {
+            let from = self.w.src(c);
+            self.w.under_srcs.push(from);
+        }
         self.w.ctl += branch as u32;
         self.if_raw(c, t, f);
         self.w.ctl -= branch as u32;
+        if branch {
+            self.w.under_srcs.pop();
+        }
         if d.is_some() {
             self.w.under.pop();
         }
@@ -3846,38 +3933,48 @@ impl<'a> Em<'a> {
         if let Some(why) = self.w.bad {
             return Err(why.to_string());
         }
-        if self.w.reads != 1 || self.w.read.is_none() {
-            return Err(format!("{} bus reads", self.w.reads));
+        // On a device (one read of a bus, by its shim), or on nothing but
+        // memory and the registers (what an interrupt's handler will
+        // change: no bus is reached where the code is not rare).
+        let device = self.w.reads == 1 && self.w.read.is_some() && self.w.calls == 1;
+        let quiet = self.w.reads == 0 && self.w.calls == 0;
+        if !device && !quiet {
+            return Err(format!("{} bus reads, {} calls where the code is not rare (at {:x?})", self.w.reads, self.w.calls, self.w.called));
         }
-        if self.w.calls != 1 {
-            return Err(format!("{} calls where the code is not rare (at {:x?})", self.w.calls, self.w.called));
-        }
-        // The condition, and what it is under.
-        let mut d = self.w.written_as(c);
-        // What the round writes from the value and reads before it writes.
-        for (lo, hi, x) in self.w.fields.clone() {
-            if self.w.live(lo, hi) {
-                d = Dep::either(d, Some(x)).map(|y| if d.is_none() { x } else { y });
+        // The condition, and what it is under; and what the round writes
+        // from the value read and reads before it writes.
+        let mut d = if device { self.w.written_as(c) } else { None };
+        if device {
+            for (lo, hi, x) in self.w.fields.clone() {
+                if self.w.live(lo, hi) {
+                    d = Dep::either(d, Some(x)).map(|y| if d.is_none() { x } else { y });
+                }
             }
         }
-        // The rest it writes and reads first: a constant here, as it will
-        // be each round.
-        for (off, n) in self.dirty.clone() {
-            let (lo, hi) = (off as u64 * 8, off as u64 * 8 + n.width() as u64);
-            if !self.w.live(lo, hi) || self.w.range_dep(lo, hi).is_some() {
+        // What the round writes and reads first comes round the same: it
+        // is made of nothing the round itself writes (a count that goes
+        // down is; a register loaded from memory is not).
+        for (lo, hi, from) in self.w.field_srcs.clone() {
+            if !self.w.live(lo, hi) {
                 continue;
             }
-            if self.w.exempt.iter().any(|(o, l)| off >= *o && off + n.width() as usize / 8 <= o + l) {
+            if self.w.exempt.iter().any(|(o, l)| lo / 8 >= *o as u64 && hi.div_ceil(8) <= (*o + *l) as u64) {
                 continue;
             }
-            let konst = matches!(self.regs.get(&(off, n)), Some(Known::K(_))) && self.pieces.get(&(off, n)).is_none_or(|ps| ps.iter().all(|p| matches!(p.v, V::K(_))));
-            if !konst {
-                return Err(format!("the field at {off} ({} bits) is read, then written a value not the read's", n.width()));
+            if from >> 63 != 0 {
+                return Err(format!("the field at {} is read and written, from too much to follow", lo / 8));
+            }
+            for i in (0..63).filter(|i| from >> i & 1 != 0) {
+                let (a, b) = self.w.live_in[i];
+                if self.w.wrote.iter().any(|(x, y)| *x < b && a < *y) {
+                    return Err(format!("the field at {} is read, then written from what the round writes (the field at {})", lo / 8, a / 8));
+                }
             }
         }
-        match d {
-            Some(d) => Ok(Wait { bits: d.bits, dynm: d.dynm.map(V::D) }),
-            None => Err("going round does not depend on the value read".to_string()),
+        match (device, d) {
+            (true, Some(d)) => Ok(Wait { bits: d.bits, dynm: d.dynm.map(V::D) }),
+            (true, None) => Err("going round does not depend on the value read".to_string()),
+            (false, _) => Ok(Wait { bits: 0, dynm: None }),
         }
     }
 
@@ -3888,12 +3985,13 @@ impl<'a> Em<'a> {
     /// `wait_found`, where the run is one, and said under
     /// `MACHINE_JIT_STATS` either way.
     pub fn wait_at(&mut self, c: V) -> Option<Wait> {
-        if !self.live || !self.w.on || self.w.reads + self.w.calls == 0 {
+        if !self.live || !self.w.on {
             return None;
         }
         let w = self.wait_found(c);
         if std::env::var_os("MACHINE_JIT_STATS").is_some() {
             match &w {
+                Ok(_) if self.w.reads == 0 => eprintln!("machine-jit: a wait on memory ({} steps, {} reads of it)", self.steps, self.w.mem_reads),
                 Ok(w) => eprintln!("machine-jit: a wait: the bits {:#x} of the value read{}", w.bits, if w.dynm.is_some() { " (of them those a register has set)" } else { "" }),
                 Err(why) => eprintln!("machine-jit: not a wait ({} steps, {} reads, {} calls): {why}", self.steps, self.w.reads, self.w.calls),
             }

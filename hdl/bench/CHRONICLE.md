@@ -229,6 +229,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-25 | measurement, generator, device | Jetpack in play by function; a local given an array of constants and not assigned is a reference to the constant (the OPL's two tables were built at each call); the OPL's `listen` (the host's: off, no sample is made) | Jetpack, `loose`, 300 M to 600 M, 110.2 a guest instruction: compiled runs 48.4, the dispatcher and interpreter 17.2, the OPL 10.8, the VGA's status reads some 10, the PIT's catch-up 4.4. The tables: Jetpack to 600 M 64.08 G to 63.20 G, the others the same. `listen` off, by the page's emulator under Node, 120 s emulated: 8.9 s to 8.7 s | kept | b24255e |
 | 2026-11-26 | measurement, JIT | the games' port reads in play, and wait loops skipped (a device's `steady(mask, n)` of the read it answers; a run that goes round on one read counts the rounds that would be the same) | 300 M to 600 M: Jetpack 14.9 M reads of Input Status 1 and 8.1 M of the PIT, Lemmings 16.9 M of the status, One Must Fall under 1 M in all; the loops are `in al,dx; test; jcc` (a sixth of the guest's instructions). A status read some 180 host instructions, by the model's layers. Skipping by the whole byte: 70% of Lemmings' rounds skipped, 5.7 a skip, but 57.07 G to 62.79 G (the registers compared whole, 128-bit division in the hint); the round's writes compared: 26 to 37 fields, over the words allowed, nothing asked, the hint alone 61.2 G | not kept; `experiments/2026-11-26-wait-loops-skipped.patch` | - |
 | 2026-11-25 | JIT, language | wait loops skipped by the bits they test (`research/wait-loops`): the emitter shows a short run goes round on one bus read by some of its bits; a device says how long they hold (`steady(mask, n)`, asked for); `concede: waits`, made by `loose` | the corpus (Jetpack, Lemmings, One Must Fall), `loose` 113.4, 105.7, 128.0 to 108.6, 97.6, 129.7; `jit` and `coarse` as they were. 600 M from power-on, `loose`: Lemmings 57.08 G to 51.27 G, Jetpack 63.28 G to 59.51 G, One Must Fall 60.83 G to 61.38 G. `loose` keeps what it kept of `trusting`; the corpus under Node 36 of 36. With `repeat: bulk` alone, `blocks` did not keep `jit`'s FM and picture in a stretch of Jetpack | kept | 983ab67 |
+| 2026-11-26 | JIT | a wait's written fields by what they are made from (a field read first and written must be made of nothing the round writes: `add bl, al` was taken for a wait), and waits on memory alone (no bus reached: rounds counted to the devices' deadline) | the corpus (Jetpack, Lemmings, One Must Fall), `loose` 108.6, 97.6, 129.7 to 108.7, 97.8, 129.9; one wait on memory found in the three games (One Must Fall, six steps, registers only) | kept (the rule; the waits on memory gain nothing here) | THIS |
 
 ## Entries
 
@@ -3504,6 +3505,42 @@ bus cycles, the devices caught up to it) and the hops between runs.
   stretches of 36 as natively. The emitter's and runtime's tests and
   the round pass.
 - Outcome: kept (983ab67).
+
+### 2026-11-26: what a wait's writes are made from; waits on memory
+
+- Why: the next step of `research/wait-loops`: a loop that polls
+  memory an interrupt's handler sets needs no device's hint. And, seen
+  on the way, the rule kept the day before was not sound: a field the
+  round reads first and writes from the value read had its bits put
+  in the mask and was let through, though it may be written from its
+  own old value too (`in al, dx; add bl, al; test al, 8; jz`: BL is
+  another each round).
+- Change (`machine-jit`, `Em`): each value carries which of the
+  fields read before they were written it was made from (by number,
+  through every operation, local and branch); where the run goes
+  round, a field read first and written is let through only if it is
+  made of none the round writes. A read of direct memory where the
+  code is not rare no longer rules a run out; a run that reaches no
+  bus on the way round is a wait with no bits. The shims note a bus
+  reached (`jit_wait_far`); `jit_wait_c`, given no bits, asks no
+  device and counts rounds to the devices' deadline, if no bus was
+  reached since it was last asked. SPEC 12.
+- Measured (`loose`, 600 M from power-on): Lemmings 51.27 G to
+  51.41 G, Jetpack 59.51 G to 59.56 G, One Must Fall 61.38 G to
+  61.42 G; the time at the end the same in all three. The corpus:
+  `loose` 108.6, 97.6, 129.7 to 108.7, 97.8, 129.9; `jit` and `coarse`
+  as they were. The waits on a device found as before (in a run's
+  first build some are refused for a flag the step writes from itself,
+  which the second build knows as a constant). Waits on memory: one,
+  six steps of One Must Fall with no read of memory at all; the short
+  loops of these games write memory, repeat a string instruction, or
+  count a register down (refused, rightly).
+- Exactness: stricter for the waits on a device; the six profiles keep
+  their contracts in every stretch (`loose` of `trusting` as the day
+  before); the corpus under Node 36 of 36; the round passes.
+- Outcome: kept (THIS): the rule because it is needed, the waits on
+  memory because they cost nothing and are right, though these games
+  have none to speak of.
 
 ## Open leads
 

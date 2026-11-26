@@ -30,9 +30,19 @@ Where this note was wrong or silent:
   doubled the time to build one.
 - A step's fetch and its boundary (where an interrupt is taken, the
   step leaving) are its keeping, not a round's doing: marked so.
-- Left: a loop that reads direct memory alone (step 4), other
-  devices' status ports, and One Must Fall, which has no such loops,
-  1.3% dearer under `loose` for the analysis of its short runs.
+- **W4 as written here was not sound** for a field written from the
+  value read and from its own old value (`add bl, al`): its bits went
+  into the mask and the run was taken for a wait. Now every value
+  carries which of the fields read first it was made from, and a
+  field read first and written must be made of none the round writes
+  (2026-11-26). None of the eight loops was such a one.
+- Step 4, a loop on direct memory alone, is built (2026-11-26): one
+  such run in the three games (six steps of One Must Fall, registers
+  only), and no gain: their short loops write memory, repeat, or
+  count down.
+- Left: other devices' status ports, and One Must Fall, which has no
+  such loops, 1.5% dearer under `loose` for the analysis of its short
+  runs.
 
 ## The problem, in numbers
 

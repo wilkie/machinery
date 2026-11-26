@@ -2105,8 +2105,13 @@ system PcAt386 {
     and all the round writes and reads back, only through some of its
     bits (`in al, dx; test al, 8; jz`: bit 3; a field written from the
     value and written again before it is read, AL here, does not
-    count); and that the rest it writes and reads first is the same
-    constant each round. Where such a run goes round, and its two
+    count); and that whatever else it writes and reads first is made
+    of nothing the round itself writes (a register loaded each round
+    comes round the same; a count that goes down does not). A run that
+    reaches no bus at all on the way round, only direct memory and the
+    registers, is a wait too, on what an interrupt's handler will
+    change: it asks no device, and counts rounds up to the devices'
+    deadline, if the round reached no bus by a rare way either. Where such a run goes round, and its two
     rounds before took the same time, it asks the device how long those
     bits hold (`steady`, section 8.3c: the next read answers) and counts
     the rounds that fit before then, before the devices' deadline and

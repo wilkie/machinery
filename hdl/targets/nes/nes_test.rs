@@ -129,7 +129,20 @@ fn more() {
         "ppu_read_buffer/test_ppu_read_buffer.nes", "oam_read/oam_read.nes",
         "sprite_overflow_tests/1.Basics.nes", "sprite_overflow_tests/2.Details.nes", "sprite_overflow_tests/3.Timing.nes",
         "sprite_overflow_tests/4.Obscure.nes", "sprite_overflow_tests/5.Emulator.nes",
-        "apu_test/rom_singles/3-irq_flag.nes",
+    ], 60.0);
+}
+
+/// The sound chip as a program can observe it (Blargg's `apu_test`): the
+/// length counters and their table, the frame counter's interrupt flag
+/// and its timing to the cycle, the sample channel and its rates; and
+/// his instruction timing tests, which time by it.
+#[test]
+fn sound() {
+    passes(&[
+        "apu_test/rom_singles/1-len_ctr.nes", "apu_test/rom_singles/2-len_table.nes", "apu_test/rom_singles/3-irq_flag.nes",
+        "apu_test/rom_singles/4-jitter.nes", "apu_test/rom_singles/5-len_timing.nes", "apu_test/rom_singles/6-irq_flag_timing.nes",
+        "apu_test/rom_singles/7-dmc_basics.nes", "apu_test/rom_singles/8-dmc_rates.nes",
+        "instr_timing/rom_singles/1-instr_timing.nes", "instr_timing/rom_singles/2-branch_timing.nes",
     ], 60.0);
 }
 

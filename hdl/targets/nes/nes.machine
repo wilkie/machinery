@@ -13,10 +13,7 @@
 // RAM is kept in the cartridge component here, since the cartridge
 // alone says how it is addressed).
 //
-// As yet: no sound (the sound chip's registers take their writes; its
-// frame counter and that counter's interrupt are here, which programs
-// time themselves by), and of the cartridge's mappers NROM, MMC1, UxROM,
-// CNROM and AxROM. A host starts the machine at the reset vector
+// Of the cartridge's mappers: NROM, MMC1, UxROM, CNROM and AxROM. A host starts the machine at the reset vector
 // (`nes_test.rs`).
 
 use n6502::{N6502};
@@ -64,22 +61,82 @@ component NesRam {
     }
 }
 
-/// The controller ports and what of the sound chip a program times
-/// itself by (4000h to 401Fh).
+/// The mixer's two curves (the chip's outputs are not a plain sum): the
+/// two pulses together, 0 to 30, and three times the triangle plus twice
+/// the noise plus the samples, 0 to 202; each to 32,767 for the loudest
+/// the chip gets (their sum stays below it).
+unit ApuPulseOut(n: u8) -> u16 {
+    let t: [u16; 31] = [
+                0, 380, 752, 1114, 1468, 1814, 2152, 2482, 2805, 3120, 3429, 3731, 4026, 4316, 4599, 4876,
+                5148, 5414, 5675, 5930, 6181, 6426, 6667, 6903, 7135, 7362, 7586, 7805, 8020, 8231, 8438
+    ];
+    return t[n];
+}
+unit ApuTndOut(n: u8) -> u16 {
+    let t: [u16; 203] = [
+                0, 220, 437, 653, 867, 1080, 1291, 1500, 1707, 1913, 2117, 2320, 2521, 2720, 2918, 3115,
+                3309, 3503, 3694, 3885, 4074, 4261, 4447, 4632, 4815, 4997, 5178, 5357, 5535, 5712, 5887, 6061,
+                6234, 6406, 6576, 6745, 6913, 7079, 7245, 7409, 7572, 7734, 7895, 8055, 8214, 8371, 8528, 8683,
+                8837, 8991, 9143, 9294, 9444, 9593, 9741, 9888, 10035, 10180, 10324, 10467, 10610, 10751, 10891, 11031,
+                11170, 11307, 11444, 11580, 11715, 11849, 11983, 12115, 12247, 12378, 12508, 12637, 12765, 12893, 13020, 13146,
+                13271, 13395, 13519, 13642, 13764, 13886, 14006, 14126, 14246, 14364, 14482, 14599, 14715, 14831, 14946, 15061,
+                15174, 15287, 15400, 15511, 15622, 15733, 15842, 15952, 16060, 16168, 16275, 16382, 16488, 16593, 16698, 16802,
+                16906, 17009, 17112, 17213, 17315, 17416, 17516, 17616, 17715, 17813, 17911, 18009, 18106, 18202, 18298, 18394,
+                18489, 18583, 18677, 18770, 18863, 18955, 19047, 19139, 19230, 19320, 19410, 19500, 19589, 19677, 19765, 19853,
+                19940, 20027, 20113, 20199, 20285, 20370, 20454, 20538, 20622, 20705, 20788, 20871, 20953, 21034, 21116, 21196,
+                21277, 21357, 21437, 21516, 21595, 21673, 21751, 21829, 21906, 21983, 22060, 22136, 22212, 22287, 22362, 22437,
+                22511, 22586, 22659, 22733, 22806, 22878, 22950, 23022, 23094, 23165, 23236, 23307, 23377, 23447, 23517, 23586,
+                23655, 23724, 23792, 23860, 23928, 23996, 24063, 24130, 24196, 24262, 24328
+    ];
+    return t[n];
+}
+/// A length counter's load, by the five bits written.
+unit ApuLength(n: u8) -> u8 {
+    let t: [u8; 32] = [10, 254, 20, 2, 40, 4, 80, 6, 160, 8, 60, 10, 14, 12, 26, 14, 12, 16, 24, 18, 48, 20, 96, 22, 192, 24, 72, 26, 16, 28, 32, 30];
+    return t[n];
+}
+/// The noise channel's periods and the sample channel's rates, in
+/// processor cycles (NTSC).
+unit ApuNoisePeriod(n: u8) -> u16 {
+    let t: [u16; 16] = [4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068];
+    return t[n];
+}
+unit ApuDmcRate(n: u8) -> u16 {
+    let t: [u16; 16] = [428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54];
+    return t[n];
+}
+
+/// The controller ports and the sound chip (4000h to 401Fh; both are in
+/// the 2A03 with the processor).
 ///
 /// A controller is a shift register of eight buttons (A, B, Select,
 /// Start, up, down, left, right): while 4016h's low bit is high it keeps
 /// loading them; a read then gives one a time. The host sets `pad1` and
 /// `pad2`.
 ///
-/// The sound chip's frame counter steps four or five times in about a
-/// sixtieth of a second, and in its four-step mode raises an interrupt
-/// at the end unless 4017h forbids it; 4015h reads the flag and clears
-/// it. The sound channels are not here yet.
+/// The sound chip: two pulse channels (a duty, a volume envelope, a
+/// frequency sweep), a triangle (with its linear counter), noise from a
+/// shift register, and a channel that plays one-bit deltas it reads from
+/// the cartridge; each but the last with a length counter. A frame
+/// counter clocks the envelopes four times in about a sixtieth of a
+/// second and the lengths and sweeps twice, and at the end of its
+/// four-step sequence raises an interrupt unless 4017h forbids it.
+/// 4015h enables channels and reads which still sound.
+///
+/// The output is kept for the host: `pcm`, a ring of the last 64 K
+/// samples, one every 40 processor cycles (44,744 a second); `played`
+/// counts them.
+///
+/// Not as the chip, yet: the sample channel's read takes one of the
+/// processor's cycles here, where the chip stops it for up to four (and
+/// what that does to a controller being read); a length counter loaded
+/// or halted in the very cycle it is clocked.
 component NesIo {
     ports {
         bus port: NesBus::Slave;
         bus irq: NesIrq::Device;
+        /// The sample channel's reads.
+        bus dmc: NesBus::Master;
     }
     model {
         state pad1: u8 = 0;
@@ -87,38 +144,216 @@ component NesIo {
         state strobe: bool = false;
         state shift1: u8 = 0;
         state shift2: u8 = 0;
-        /// The frame counter: processor cycles into its sequence, its
-        /// mode (five steps), whether it may interrupt, and the flag.
+
+        mem pcm: [u16; 65536];
+        state played: u32 = 0;
+        state phase: u8 = 0;
+        /// Processor cycles since power on (the chip works on every
+        /// other one).
+        state cycle: u32 = 0;
+
+        /// The frame counter: cycles into its sequence, its mode (five
+        /// steps), whether it may interrupt, the flag, and a write to
+        /// 4017h taking effect in so many cycles.
         state frame_at: u32 = 0;
         state five: bool = false;
         state inhibit: bool = false;
         state frame_irq: bool = false;
+        state reset_in: u8 = 0;
+
+        /// What 4015h has enabled (pulse 1, pulse 2, triangle, noise).
+        state on: [bool; 4];
+        state len: [u8; 4];
+        /// Halt the length counter (and loop the envelope; the
+        /// triangle's: its linear counter's control).
+        state halt: [bool; 4];
+        state timer: [u16; 4];
+        state period: [u16; 4];
+        // Envelopes (pulse 1, pulse 2, -, noise).
+        state env_start: [bool; 4];
+        state env_div: [u8; 4];
+        state env_decay: [u8; 4];
+        state env_const: [bool; 4];
+        state env_v: [u8; 4];
+        // The pulses' duty and place in it, and their sweeps.
+        state duty: [u8; 2];
+        state seq: [u8; 2];
+        state sw_on: [bool; 2];
+        state sw_period: [u8; 2];
+        state sw_neg: [bool; 2];
+        state sw_shift: [u8; 2];
+        state sw_div: [u8; 2];
+        state sw_reload: [bool; 2];
+        // The triangle's place and linear counter.
+        state tri_seq: u8 = 0;
+        state lin: u8 = 0;
+        state lin_load: u8 = 0;
+        state lin_reload: bool = false;
+        // The noise's shift register and mode.
+        state lfsr: u16 = 1;
+        state short: bool = false;
+        // The sample channel.
+        state dmc_irq_on: bool = false;
+        state dmc_loop: bool = false;
+        state dmc_rate: u16 = 428;
+        state dmc_timer: u16 = 428;
+        state dmc_level: u8 = 0;
+        state dmc_start: u16 = 0xC000;
+        state dmc_size: u16 = 1;
+        state dmc_at: u16 = 0xC000;
+        state dmc_left: u16 = 0;
+        state dmc_buffer: u8 = 0;
+        state dmc_full: bool = false;
+        state dmc_bits: u8 = 8;
+        state dmc_shift: u8 = 0;
+        state dmc_silent: bool = true;
+        state dmc_irq: bool = false;
 
         on irq.take(line: u3) -> (raised: bool, wait: u8) {
             if line != 1 { decline; }
-            return (raised: frame_irq, wait: 0);
+            return (raised: frame_irq || dmc_irq, wait: 0);
+        }
+
+        /// A pulse's sweep target, and whether the channel is silenced by
+        /// it (or by a period too short).
+        fn sweep_to(c: u8) -> u16 {
+            let d = period[c] >> (sw_shift[c] as u16);
+            // (The first pulse subtracts one more: a one's complement.)
+            return if sw_neg[c] { period[c] - d - (if c == 0 { 1 } else { 0 }) } else { period[c] + d };
+        }
+        fn muted(c: u8) -> bool { return period[c] < 8 || (!sw_neg[c] && sweep_to(c) > 0x7FF); }
+
+        /// The quarter frame: envelopes and the triangle's linear counter.
+        fn quarter() {
+            for k in 0..3 {
+                let c: u8 = if k == 2 { 3 } else { k as u8 };
+                if env_start[c] {
+                    env_start[c] = false; env_decay[c] = 15; env_div[c] = env_v[c];
+                } else if env_div[c] == 0 {
+                    env_div[c] = env_v[c];
+                    if env_decay[c] > 0 { env_decay[c] = env_decay[c] - 1; } else if halt[c] { env_decay[c] = 15; }
+                } else {
+                    env_div[c] = env_div[c] - 1;
+                }
+            }
+            if lin_reload { lin = lin_load; } else if lin > 0 { lin = lin - 1; }
+            if !halt[2] { lin_reload = false; }
+        }
+        /// The half frame: length counters and sweeps.
+        fn half() {
+            for c in 0..4 {
+                let k = c as u8;
+                if !halt[k] && len[k] > 0 { len[k] = len[k] - 1; }
+            }
+            for c in 0..2 {
+                let k = c as u8;
+                if sw_div[k] == 0 && sw_on[k] && sw_shift[k] != 0 && !muted(k) { period[k] = sweep_to(k) & 0x7FF; }
+                if sw_div[k] == 0 || sw_reload[k] { sw_div[k] = sw_period[k]; sw_reload[k] = false; } else { sw_div[k] = sw_div[k] - 1; }
+            }
+        }
+
+        /// The sample channel's output unit and memory reader.
+        fn dmc_clock() {
+            if !dmc_silent {
+                if (dmc_shift & 1) != 0 { if dmc_level <= 125 { dmc_level = dmc_level + 2; } }
+                else if dmc_level >= 2 { dmc_level = dmc_level - 2; }
+            }
+            dmc_shift = dmc_shift >> 1;
+            dmc_bits = dmc_bits - 1;
+            if dmc_bits == 0 {
+                dmc_bits = 8;
+                dmc_silent = !dmc_full;
+                if dmc_full { dmc_shift = dmc_buffer; dmc_full = false; }
+            }
+        }
+        fn dmc_fill() {
+            if dmc_full || dmc_left == 0 { return; }
+            dmc_buffer = dmc.read(space: Space::Mem, addr: dmc_at).data;
+            dmc_full = true;
+            dmc_at = if dmc_at == 0xFFFF { 0x8000 } else { dmc_at + 1 };
+            dmc_left = dmc_left - 1;
+            if dmc_left == 0 {
+                if dmc_loop { dmc_at = dmc_start; dmc_left = dmc_size; }
+                else if dmc_irq_on { dmc_irq = true; }
+            }
+        }
+
+        /// One processor cycle.
+        fn step() {
+            cycle = cycle + 1;
+            // The frame counter.
+            if reset_in > 0 {
+                reset_in = reset_in - 1;
+                if reset_in == 0 { frame_at = 0; if five { quarter(); half(); } }
+            }
+            if frame_at == 7457 || frame_at == 22371 { quarter(); }
+            if frame_at == 14913 { quarter(); half(); }
+            if !five {
+                if frame_at >= 29828 && !inhibit { frame_irq = true; }
+                if frame_at == 29829 { quarter(); half(); }
+                if frame_at == 29830 { frame_at = 0; }
+            } else {
+                if frame_at == 37281 { quarter(); half(); }
+                if frame_at == 37282 { frame_at = 0; }
+            }
+            frame_at = frame_at + 1;
+            // The timers: the pulses' and the noise's every other cycle,
+            // the triangle's and the samples' every cycle.
+            if (cycle & 1) == 0 {
+                for c in 0..2 {
+                    let k = c as u8;
+                    if timer[k] == 0 { timer[k] = period[k]; seq[k] = (seq[k] + 1) & 7; } else { timer[k] = timer[k] - 1; }
+                }
+                if timer[3] == 0 {
+                    timer[3] = period[3];
+                    let x = (lfsr ^ (if short { lfsr >> 6 } else { lfsr >> 1 })) & 1;
+                    lfsr = (lfsr >> 1) | (x << 14);
+                } else {
+                    timer[3] = timer[3] - 1;
+                }
+            }
+            if timer[2] == 0 {
+                timer[2] = period[2];
+                if len[2] > 0 && lin > 0 { tri_seq = (tri_seq + 1) & 31; }
+            } else {
+                timer[2] = timer[2] - 1;
+            }
+            dmc_fill();
+            if dmc_timer <= 1 { dmc_timer = dmc_rate; dmc_clock(); } else { dmc_timer = dmc_timer - 1; }
+            // A sample out.
+            phase = phase + 1;
+            if phase == 40 {
+                phase = 0;
+                let mut pulses: u8 = 0;
+                for c in 0..2 {
+                    let k = c as u8;
+                    let pattern: u8 = match duty[k] { 0 => 0x40, 1 => 0x60, 2 => 0x78, _ => 0x9F };
+                    if len[k] > 0 && !muted(k) && ((pattern >> (7 - seq[k])) & 1) == 1 {
+                        pulses = pulses + (if env_const[k] { env_v[k] } else { env_decay[k] });
+                    }
+                }
+                let tri: u8 = if tri_seq < 16 { 15 - tri_seq } else { tri_seq - 16 };
+                let noise: u8 = if len[3] > 0 && (lfsr & 1) == 0 { (if env_const[3] { env_v[3] } else { env_decay[3] }) } else { 0 };
+                pcm[played & 0xFFFF] = ApuPulseOut(pulses) + ApuTndOut(3 * tri + 2 * noise + dmc_level);
+                played = played + 1;
+            }
         }
 
         on tick (n: u32) -> u32 {
             let mut left = n;
-            while left > 0 {
-                frame_at = frame_at + 1;
-                if !five {
-                    // (The flag is set over three cycles at the end; then
-                    // the sequence starts again.)
-                    if frame_at >= 29828 && !inhibit { frame_irq = true; }
-                    if frame_at == 29830 { frame_at = 0; }
-                } else if frame_at == 37282 {
-                    frame_at = 0;
-                }
-                left = left - 1;
-            }
-            return if five || inhibit { 0xFFFFFFFF } else if frame_at < 29828 { 29828 - frame_at } else { 1 };
+            while left > 0 { step(); left = left - 1; }
+            // (The processor asks for the interrupt itself; this keeps a
+            // catching up short.)
+            return 1000;
         }
 
         on port.read(space: Space, addr: u16) -> (data: u8, wait: u8) {
             if addr == 0x4015 {
-                let v: u8 = if frame_irq { 0x40 } else { 0 };
+                let mut v: u8 = 0;
+                for c in 0..4 { if len[c as u8] > 0 { v = v | ((1 as u8) << (c as u8)); } }
+                if dmc_left > 0 { v = v | 0x10; }
+                if frame_irq { v = v | 0x40; }
+                if dmc_irq { v = v | 0x80; }
                 frame_irq = false;
                 return (data: v, wait: 0);
             }
@@ -136,11 +371,67 @@ component NesIo {
             if addr == 0x4016 {
                 strobe = (data & 1) != 0;
                 if strobe { shift1 = pad1; shift2 = pad2; }
-            } else if addr == 0x4017 {
+                return (wait: 0);
+            }
+            if addr == 0x4017 {
                 five = (data & 0x80) != 0;
                 inhibit = (data & 0x40) != 0;
                 if inhibit { frame_irq = false; }
-                frame_at = 0;
+                // (The sequence restarts three or four cycles on, by
+                // which half of the chip's own cycle the write fell in.)
+                reset_in = if (cycle & 1) == 0 { 3 } else { 4 };
+                return (wait: 0);
+            }
+            if addr == 0x4015 {
+                for c in 0..4 {
+                    on[c as u8] = ((data >> (c as u8)) & 1) == 1;
+                    if !on[c as u8] { len[c as u8] = 0; }
+                }
+                dmc_irq = false;
+                if (data & 0x10) == 0 { dmc_left = 0; }
+                else if dmc_left == 0 { dmc_at = dmc_start; dmc_left = dmc_size; }
+                return (wait: 0);
+            }
+            if addr > 0x4013 { return (wait: 0); }
+            let c = ((addr >> 2) & 7) as u8;
+            let r = addr & 3;
+            if c == 4 {
+                // The sample channel.
+                if r == 0 {
+                    dmc_irq_on = (data & 0x80) != 0;
+                    dmc_loop = (data & 0x40) != 0;
+                    dmc_rate = ApuDmcRate(data & 0x0F);
+                    if !dmc_irq_on { dmc_irq = false; }
+                } else if r == 1 { dmc_level = data & 0x7F; }
+                else if r == 2 { dmc_start = 0xC000 | ((data as u16) << 6); }
+                else { dmc_size = ((data as u16) << 4) | 1; }
+                return (wait: 0);
+            }
+            if r == 0 {
+                if c == 2 { halt[2] = (data & 0x80) != 0; lin_load = data & 0x7F; }
+                else {
+                    if c < 2 { duty[c] = data >> 6; }
+                    halt[c] = (data & 0x20) != 0;
+                    env_const[c] = (data & 0x10) != 0;
+                    env_v[c] = data & 0x0F;
+                }
+            } else if r == 1 {
+                if c < 2 {
+                    sw_on[c] = (data & 0x80) != 0;
+                    sw_period[c] = (data >> 4) & 7;
+                    sw_neg[c] = (data & 0x08) != 0;
+                    sw_shift[c] = data & 7;
+                    sw_reload[c] = true;
+                }
+            } else if r == 2 {
+                if c == 3 { short = (data & 0x80) != 0; period[3] = (ApuNoisePeriod(data & 0x0F) >> 1) - 1; }
+                else { period[c] = (period[c] & 0x0700) | (data as u16); }
+            } else {
+                if on[c] { len[c] = ApuLength(data >> 3); }
+                if c != 3 { period[c] = (period[c] & 0x00FF) | (((data & 7) as u16) << 8); }
+                if c < 2 { seq[c] = 0; env_start[c] = true; }
+                else if c == 2 { lin_reload = true; }
+                else { env_start[3] = true; }
             }
             return (wait: 0);
         }
@@ -278,6 +569,7 @@ system Nes {
 
     bus bus: NesBus @ cpu_clk {
         master cpu.bus;
+        master io.dmc;
         slave ram.port @ mem 0x0000..=0x1FFF;
         slave ppu.port @ mem 0x2000..=0x3FFF;
         slave io.port @ mem 0x4000..=0x401F;

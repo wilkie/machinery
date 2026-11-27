@@ -1,0 +1,1383 @@
+// By `host_cases.c` on a host's x87. Do not edit.
+
+use fp80::{Fp80, Fp80Add, Fp80Mul, Fp80Div, Fp80Sqrt};
+
+test "x87 add, rounding 0, precision 0" {
+    let r0 = Fp80Add(Fp80 { sign: 0, exp: 0x7FFF, sig: 0xA000000000000001 }, Fp80 { sign: 0, exp: 0x4026, sig: 0xE06DE8CE9A45BA16 }, false, 0, 0);
+    expect { r0.r.sign == 0; r0.r.exp == 0x7FFF; r0.r.sig == 0xE000000000000001; r0.flags == 0x01; r0.up == false; }
+    let r1 = Fp80Add(Fp80 { sign: 1, exp: 0x4043, sig: 0x9490501C84F82D88 }, Fp80 { sign: 0, exp: 0x4006, sig: 0xBB3209F0D5FC7744 }, false, 0, 0);
+    expect { r1.r.sign == 1; r1.r.exp == 0x4043; r1.r.sig == 0x9490500000000000; r1.flags == 0x20; r1.up == false; }
+    let r2 = Fp80Add(Fp80 { sign: 1, exp: 0x3FEF, sig: 0xD2A9E096E20EAE8C }, Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000000 }, false, 0, 0);
+    expect { r2.r.sign == 1; r2.r.exp == 0x3FEF; r2.r.sig == 0xD2A9E10000000000; r2.flags == 0x20; r2.up == true; }
+    let r3 = Fp80Add(Fp80 { sign: 0, exp: 0x0001, sig: 0xFFFFFFFFFFFFFFFF }, Fp80 { sign: 1, exp: 0x4016, sig: 0xE534E098A781B551 }, false, 0, 0);
+    expect { r3.r.sign == 1; r3.r.exp == 0x4016; r3.r.sig == 0xE534E10000000000; r3.flags == 0x20; r3.up == true; }
+    let r4 = Fp80Add(Fp80 { sign: 0, exp: 0x3FFB, sig: 0xD8CB98D500000000 }, Fp80 { sign: 0, exp: 0x400D, sig: 0xB1CFC71AA7C9DFBF }, false, 0, 0);
+    expect { r4.r.sign == 0; r4.r.exp == 0x400D; r4.r.sig == 0xB1CFFD0000000000; r4.flags == 0x20; r4.up == false; }
+    let r5 = Fp80Add(Fp80 { sign: 1, exp: 0x3188, sig: 0x9EC3F7EAA4DB3E1A }, Fp80 { sign: 0, exp: 0x3160, sig: 0x8000000000000000 }, false, 0, 0);
+    expect { r5.r.sign == 1; r5.r.exp == 0x3188; r5.r.sig == 0x9EC3F80000000000; r5.flags == 0x20; r5.up == true; }
+    let r6 = Fp80Add(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000001 }, Fp80 { sign: 0, exp: 0x400A, sig: 0xF86CD9CAE0000000 }, false, 0, 0);
+    expect { r6.r.sign == 0; r6.r.exp == 0x7FFF; r6.r.sig == 0xC000000000000001; r6.flags == 0x01; r6.up == false; }
+    let r7 = Fp80Add(Fp80 { sign: 1, exp: 0x0000, sig: 0x00000000002A2B7B }, Fp80 { sign: 0, exp: 0x7FE3, sig: 0xDA7739E1A8228F93 }, false, 0, 0);
+    expect { r7.r.sign == 0; r7.r.exp == 0x7FE3; r7.r.sig == 0xDA773A0000000000; r7.flags == 0x22; r7.up == true; }
+    let r8 = Fp80Add(Fp80 { sign: 1, exp: 0x002B, sig: 0xB8D43FD6ED949228 }, Fp80 { sign: 0, exp: 0x0001, sig: 0xFFFFFFFFFFFFFFFF }, false, 0, 0);
+    expect { r8.r.sign == 1; r8.r.exp == 0x002B; r8.r.sig == 0xB8D4400000000000; r8.flags == 0x20; r8.up == true; }
+    let r9 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x7FFFFFFFFFFFFFFF }, Fp80 { sign: 1, exp: 0x3FFE, sig: 0xAA73F79500000000 }, false, 0, 0);
+    expect { r9.r.sign == 1; r9.r.exp == 0x3FFE; r9.r.sig == 0xAA73F80000000000; r9.flags == 0x22; r9.up == true; }
+}
+
+test "x87 add, rounding 0, precision 2" {
+    let r0 = Fp80Add(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000000 }, Fp80 { sign: 1, exp: 0x401D, sig: 0xCD81B08D0429B89B }, false, 2, 0);
+    expect { r0.r.sign == 1; r0.r.exp == 0x401D; r0.r.sig == 0xCD81B08B0429B800; r0.flags == 0x20; r0.up == false; }
+    let r1 = Fp80Add(Fp80 { sign: 1, exp: 0x6348, sig: 0x8CBF224000000000 }, Fp80 { sign: 0, exp: 0x631C, sig: 0x80000000000001ED }, false, 2, 0);
+    expect { r1.r.sign == 1; r1.r.exp == 0x6348; r1.r.sig == 0x8CBF223FFFF80000; r1.flags == 0x20; r1.up == true; }
+    let r2 = Fp80Add(Fp80 { sign: 0, exp: 0x3FE7, sig: 0xD196815FB0000000 }, Fp80 { sign: 1, exp: 0x7FFF, sig: 0x8000000000000000 }, false, 2, 0);
+    expect { r2.r.sign == 1; r2.r.exp == 0x7FFF; r2.r.sig == 0x8000000000000000; r2.flags == 0x00; r2.up == false; }
+    let r3 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x3FD1, sig: 0x9AEC8B78951CDA38 }, false, 2, 0);
+    expect { r3.r.sign == 0; r3.r.exp == 0x3FD1; r3.r.sig == 0x9AEC8B78951CD800; r3.flags == 0x22; r3.up == false; }
+    let r4 = Fp80Add(Fp80 { sign: 1, exp: 0x0000, sig: 0x00005CCF4127D275 }, Fp80 { sign: 0, exp: 0x403B, sig: 0x9721329B7843CD66 }, false, 2, 0);
+    expect { r4.r.sign == 0; r4.r.exp == 0x403B; r4.r.sig == 0x9721329B7843D000; r4.flags == 0x22; r4.up == true; }
+    let r5 = Fp80Add(Fp80 { sign: 1, exp: 0x4033, sig: 0xE59F8EB568000000 }, Fp80 { sign: 0, exp: 0x4020, sig: 0xC000000000000000 }, false, 2, 0);
+    expect { r5.r.sign == 1; r5.r.exp == 0x4033; r5.r.sig == 0xE59F76B568000000; r5.flags == 0x00; r5.up == false; }
+    let r6 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000001 }, Fp80 { sign: 0, exp: 0x3FEC, sig: 0xD579300000000000 }, false, 2, 0);
+    expect { r6.r.sign == 0; r6.r.exp == 0x3FEC; r6.r.sig == 0xD579300000000000; r6.flags == 0x22; r6.up == false; }
+    let r7 = Fp80Add(Fp80 { sign: 0, exp: 0x4043, sig: 0xD6A4DD3DE2E13297 }, Fp80 { sign: 1, exp: 0x3FDB, sig: 0x81F4030A1B9473D2 }, false, 2, 0);
+    expect { r7.r.sign == 0; r7.r.exp == 0x4043; r7.r.sig == 0xD6A4DD3DE2E13000; r7.flags == 0x20; r7.up == false; }
+    let r8 = Fp80Add(Fp80 { sign: 1, exp: 0x400D, sig: 0xCD10445800000000 }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000400 }, false, 2, 0);
+    expect { r8.r.sign == 1; r8.r.exp == 0x400D; r8.r.sig == 0xCD0E445800000000; r8.flags == 0x20; r8.up == true; }
+    let r9 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000001 }, Fp80 { sign: 1, exp: 0x3FE0, sig: 0xB93C39117AE22A34 }, false, 2, 0);
+    expect { r9.r.sign == 1; r9.r.exp == 0x3FE0; r9.r.sig == 0xB93C39117AE22800; r9.flags == 0x22; r9.up == false; }
+}
+
+test "x87 add, rounding 0, precision 3" {
+    let r0 = Fp80Add(Fp80 { sign: 1, exp: 0x7FFF, sig: 0xE000000000000000 }, Fp80 { sign: 1, exp: 0x3FEB, sig: 0xAF7F8AD400000000 }, false, 3, 0);
+    expect { r0.r.sign == 1; r0.r.exp == 0x7FFF; r0.r.sig == 0xE000000000000000; r0.flags == 0x00; r0.up == false; }
+    let r1 = Fp80Add(Fp80 { sign: 1, exp: 0x0000, sig: 0x000010AC0B809FDE }, Fp80 { sign: 1, exp: 0x3FE9, sig: 0xE938000000000000 }, false, 3, 0);
+    expect { r1.r.sign == 1; r1.r.exp == 0x3FE9; r1.r.sig == 0xE938000000000000; r1.flags == 0x22; r1.up == false; }
+    let r2 = Fp80Add(Fp80 { sign: 0, exp: 0x3FBB, sig: 0xD82ABA6DED9A29AA }, Fp80 { sign: 0, exp: 0x3FFE, sig: 0xFFFFFFFFFFFFFFFF }, false, 3, 0);
+    expect { r2.r.sign == 0; r2.r.exp == 0x3FFE; r2.r.sig == 0xFFFFFFFFFFFFFFFF; r2.flags == 0x20; r2.up == false; }
+    let r3 = Fp80Add(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000010000000000 }, Fp80 { sign: 0, exp: 0x4012, sig: 0xB4A9BADF4EC2A4CC }, false, 3, 0);
+    expect { r3.r.sign == 0; r3.r.exp == 0x4012; r3.r.sig == 0xB4A9CADF4EE2A4CC; r3.flags == 0x00; r3.up == false; }
+    let r4 = Fp80Add(Fp80 { sign: 1, exp: 0x3FE7, sig: 0xD3C8C06EB78F7C7C }, Fp80 { sign: 1, exp: 0x1F1D, sig: 0xE1AD0C850E193B96 }, false, 3, 0);
+    expect { r4.r.sign == 1; r4.r.exp == 0x3FE7; r4.r.sig == 0xD3C8C06EB78F7C7C; r4.flags == 0x20; r4.up == false; }
+    let r5 = Fp80Add(Fp80 { sign: 1, exp: 0x3FF4, sig: 0x8B38C733A3CCA940 }, Fp80 { sign: 1, exp: 0x3FEE, sig: 0xC000000000000000 }, false, 3, 0);
+    expect { r5.r.sign == 1; r5.r.exp == 0x3FF4; r5.r.sig == 0x8E38C733A3CCA940; r5.flags == 0x00; r5.up == false; }
+    let r6 = Fp80Add(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x4019, sig: 0xF75F51C1FB0CF974 }, false, 3, 0);
+    expect { r6.r.sign == 0; r6.r.exp == 0x7FFF; r6.r.sig == 0x8000000000000000; r6.flags == 0x00; r6.up == false; }
+    let r7 = Fp80Add(Fp80 { sign: 0, exp: 0x4015, sig: 0xABA92F68202B8A31 }, Fp80 { sign: 0, exp: 0x0015, sig: 0xDFB7178688893067 }, false, 3, 0);
+    expect { r7.r.sign == 0; r7.r.exp == 0x4015; r7.r.sig == 0xABA92F68202B8A31; r7.flags == 0x20; r7.up == false; }
+    let r8 = Fp80Add(Fp80 { sign: 0, exp: 0x3FE3, sig: 0xE59359E2FE75D601 }, Fp80 { sign: 1, exp: 0x7FFF, sig: 0xE000000000000000 }, false, 3, 0);
+    expect { r8.r.sign == 1; r8.r.exp == 0x7FFF; r8.r.sig == 0xE000000000000000; r8.flags == 0x00; r8.up == false; }
+    let r9 = Fp80Add(Fp80 { sign: 0, exp: 0x0001, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x0001, sig: 0xD57333F7C25D1EE1 }, false, 3, 0);
+    expect { r9.r.sign == 0; r9.r.exp == 0x0002; r9.r.sig == 0xAAB999FBE12E8F70; r9.flags == 0x20; r9.up == false; }
+}
+
+test "x87 add, rounding 1, precision 0" {
+    let r0 = Fp80Add(Fp80 { sign: 0, exp: 0x0001, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x0000, sig: 0x00000000011498F0 }, false, 0, 1);
+    expect { r0.r.sign == 0; r0.r.exp == 0x0001; r0.r.sig == 0x8000000000000000; r0.flags == 0x22; r0.up == false; }
+    let r1 = Fp80Add(Fp80 { sign: 1, exp: 0x3FD7, sig: 0x8FF94777D994A996 }, Fp80 { sign: 0, exp: 0x3FC2, sig: 0xC000000000000000 }, false, 0, 1);
+    expect { r1.r.sign == 1; r1.r.exp == 0x3FD7; r1.r.sig == 0x8FF9420000000000; r1.flags == 0x20; r1.up == true; }
+    let r2 = Fp80Add(Fp80 { sign: 0, exp: 0x003A, sig: 0xD365A22B0229AC41 }, Fp80 { sign: 0, exp: 0x316A, sig: 0xEA1933B8638EB65B }, false, 0, 1);
+    expect { r2.r.sign == 0; r2.r.exp == 0x316A; r2.r.sig == 0xEA19330000000000; r2.flags == 0x20; r2.up == false; }
+    let r3 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x7FFFFFFFFFFFFFFF }, Fp80 { sign: 1, exp: 0x3FD7, sig: 0x83B3AC8000000000 }, false, 0, 1);
+    expect { r3.r.sign == 1; r3.r.exp == 0x3FD7; r3.r.sig == 0x83B3AD0000000000; r3.flags == 0x22; r3.up == true; }
+    let r4 = Fp80Add(Fp80 { sign: 1, exp: 0x3FF1, sig: 0xB6B1C53C734B215F }, Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000000 }, false, 0, 1);
+    expect { r4.r.sign == 0; r4.r.exp == 0x7FFF; r4.r.sig == 0x8000000000000000; r4.flags == 0x00; r4.up == false; }
+    let r5 = Fp80Add(Fp80 { sign: 1, exp: 0x7FB6, sig: 0xFDEC240800000000 }, Fp80 { sign: 1, exp: 0x7F98, sig: 0xA667A156DCFB760B }, false, 0, 1);
+    expect { r5.r.sign == 1; r5.r.exp == 0x7FB6; r5.r.sig == 0xFDEC250000000000; r5.flags == 0x20; r5.up == true; }
+    let r6 = Fp80Add(Fp80 { sign: 0, exp: 0x4000, sig: 0x4000000000000000 }, Fp80 { sign: 1, exp: 0x3FE9, sig: 0x8E4321FABE7C9C40 }, false, 0, 1);
+    expect { r6.r.sign == 1; r6.r.exp == 0x7FFF; r6.r.sig == 0xC000000000000000; r6.flags == 0x01; r6.up == false; }
+    let r7 = Fp80Add(Fp80 { sign: 0, exp: 0x3FD1, sig: 0xFFA80CF5CCC4DBB5 }, Fp80 { sign: 0, exp: 0x7FFE, sig: 0xFFFFFFFFFFFFFFFF }, false, 0, 1);
+    expect { r7.r.sign == 0; r7.r.exp == 0x7FFE; r7.r.sig == 0xFFFFFF0000000000; r7.flags == 0x20; r7.up == false; }
+    let r8 = Fp80Add(Fp80 { sign: 0, exp: 0x3FF3, sig: 0xD976B816595A072D }, Fp80 { sign: 0, exp: 0x7FD5, sig: 0x9D9A3A60874BB59A }, false, 0, 1);
+    expect { r8.r.sign == 0; r8.r.exp == 0x7FD5; r8.r.sig == 0x9D9A3A0000000000; r8.flags == 0x20; r8.up == false; }
+    let r9 = Fp80Add(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000000 }, Fp80 { sign: 1, exp: 0x3FCF, sig: 0xFDD01B21F3E93947 }, false, 0, 1);
+    expect { r9.r.sign == 0; r9.r.exp == 0x3FFE; r9.r.sig == 0xFFFFFF0000000000; r9.flags == 0x20; r9.up == false; }
+}
+
+test "x87 add, rounding 1, precision 2" {
+    let r0 = Fp80Add(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x4001, sig: 0xBC0BE50000000000 }, false, 2, 1);
+    expect { r0.r.sign == 0; r0.r.exp == 0x4001; r0.r.sig == 0xDC0BE50000000000; r0.flags == 0x00; r0.up == false; }
+    let r1 = Fp80Add(Fp80 { sign: 0, exp: 0x7E6E, sig: 0xD705A80B00000000 }, Fp80 { sign: 1, exp: 0x7E4C, sig: 0xFFFFFFFFFFFFFFFF }, false, 2, 1);
+    expect { r1.r.sign == 0; r1.r.exp == 0x7E6E; r1.r.sig == 0xD705A80AC0000000; r1.flags == 0x20; r1.up == false; }
+    let r2 = Fp80Add(Fp80 { sign: 1, exp: 0x3FFD, sig: 0xAAE4E59099D338AC }, Fp80 { sign: 1, exp: 0x7FDE, sig: 0xCF0A96B4DAFA99A8 }, false, 2, 1);
+    expect { r2.r.sign == 1; r2.r.exp == 0x7FDE; r2.r.sig == 0xCF0A96B4DAFAA000; r2.flags == 0x20; r2.up == true; }
+    let r3 = Fp80Add(Fp80 { sign: 0, exp: 0x7FFF, sig: 0xA000000000000001 }, Fp80 { sign: 1, exp: 0x0000, sig: 0x0000002FB23939AA }, false, 2, 1);
+    expect { r3.r.sign == 0; r3.r.exp == 0x7FFF; r3.r.sig == 0xE000000000000001; r3.flags == 0x01; r3.up == false; }
+    let r4 = Fp80Add(Fp80 { sign: 1, exp: 0x403E, sig: 0xCFF3EB0000000000 }, Fp80 { sign: 0, exp: 0x0000, sig: 0x8000000000000000 }, false, 2, 1);
+    expect { r4.r.sign == 1; r4.r.exp == 0x403E; r4.r.sig == 0xCFF3EB0000000000; r4.flags == 0x22; r4.up == true; }
+    let r5 = Fp80Add(Fp80 { sign: 0, exp: 0x400F, sig: 0xA915000000000000 }, Fp80 { sign: 0, exp: 0x4006, sig: 0xF25D8980AAD0CA5E }, false, 2, 1);
+    expect { r5.r.sign == 0; r5.r.exp == 0x400F; r5.r.sig == 0xA98E2EC4C0556800; r5.flags == 0x20; r5.up == false; }
+    let r6 = Fp80Add(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000000 }, Fp80 { sign: 1, exp: 0x7FD1, sig: 0xC4F3458C713FB6FD }, false, 2, 1);
+    expect { r6.r.sign == 1; r6.r.exp == 0x7FD1; r6.r.sig == 0xC4F3458C713FB800; r6.flags == 0x20; r6.up == true; }
+    let r7 = Fp80Add(Fp80 { sign: 1, exp: 0x400E, sig: 0xA081000000000000 }, Fp80 { sign: 1, exp: 0x0000, sig: 0x0000000000000000 }, false, 2, 1);
+    expect { r7.r.sign == 1; r7.r.exp == 0x400E; r7.r.sig == 0xA081000000000000; r7.flags == 0x00; r7.up == false; }
+    let r8 = Fp80Add(Fp80 { sign: 1, exp: 0x4008, sig: 0xB53E1BD17E000000 }, Fp80 { sign: 0, exp: 0x5550, sig: 0xC28675A3AB6F1255 }, false, 2, 1);
+    expect { r8.r.sign == 0; r8.r.exp == 0x5550; r8.r.sig == 0xC28675A3AB6F1000; r8.flags == 0x20; r8.up == false; }
+    let r9 = Fp80Add(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x3FE7, sig: 0xAEEB024494000000 }, false, 2, 1);
+    expect { r9.r.sign == 0; r9.r.exp == 0x3FFF; r9.r.sig == 0x800000AEEB024000; r9.flags == 0x20; r9.up == false; }
+}
+
+test "x87 add, rounding 1, precision 3" {
+    let r0 = Fp80Add(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000001 }, Fp80 { sign: 0, exp: 0x0000, sig: 0x00000017B7A0F3EF }, false, 3, 1);
+    expect { r0.r.sign == 0; r0.r.exp == 0x7FFF; r0.r.sig == 0xC000000000000001; r0.flags == 0x01; r0.up == false; }
+    let r1 = Fp80Add(Fp80 { sign: 1, exp: 0x400A, sig: 0xC90581A0C4219A20 }, Fp80 { sign: 0, exp: 0x3FF0, sig: 0x8000000000000001 }, false, 3, 1);
+    expect { r1.r.sign == 1; r1.r.exp == 0x400A; r1.r.sig == 0xC9058180C4219A20; r1.flags == 0x20; r1.up == true; }
+    let r2 = Fp80Add(Fp80 { sign: 0, exp: 0x4040, sig: 0xB7194718617EA08B }, Fp80 { sign: 1, exp: 0x4040, sig: 0x9148CDC40C18EC27 }, false, 3, 1);
+    expect { r2.r.sign == 0; r2.r.exp == 0x403E; r2.r.sig == 0x9741E5515596D190; r2.flags == 0x00; r2.up == false; }
+    let r3 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x7FFFFFFFFFFFFFFF }, Fp80 { sign: 0, exp: 0x3FC8, sig: 0x8A716BC135FF24F4 }, false, 3, 1);
+    expect { r3.r.sign == 0; r3.r.exp == 0x3FC8; r3.r.sig == 0x8A716BC135FF24F4; r3.flags == 0x22; r3.up == false; }
+    let r4 = Fp80Add(Fp80 { sign: 0, exp: 0x3FC6, sig: 0xABEFF268B9827682 }, Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000001 }, false, 3, 1);
+    expect { r4.r.sign == 0; r4.r.exp == 0x7FFF; r4.r.sig == 0xC000000000000001; r4.flags == 0x01; r4.up == false; }
+    let r5 = Fp80Add(Fp80 { sign: 0, exp: 0x400C, sig: 0xC59DAD30C099A595 }, Fp80 { sign: 0, exp: 0x3FCE, sig: 0xF76AD95EC6ADBE2F }, false, 3, 1);
+    expect { r5.r.sign == 0; r5.r.exp == 0x400C; r5.r.sig == 0xC59DAD30C099A598; r5.flags == 0x20; r5.up == false; }
+    let r6 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000001 }, Fp80 { sign: 1, exp: 0x403E, sig: 0xB46F400000000000 }, false, 3, 1);
+    expect { r6.r.sign == 1; r6.r.exp == 0x403E; r6.r.sig == 0xB46F400000000000; r6.flags == 0x22; r6.up == true; }
+    let r7 = Fp80Add(Fp80 { sign: 1, exp: 0x4025, sig: 0xFBEC000000000000 }, Fp80 { sign: 0, exp: 0x4000, sig: 0x4000000000000000 }, false, 3, 1);
+    expect { r7.r.sign == 1; r7.r.exp == 0x7FFF; r7.r.sig == 0xC000000000000000; r7.flags == 0x01; r7.up == false; }
+    let r8 = Fp80Add(Fp80 { sign: 1, exp: 0x4004, sig: 0x850C46CDCEF8075D }, Fp80 { sign: 1, exp: 0x3FCE, sig: 0xAC30AEDF7B51D113 }, false, 3, 1);
+    expect { r8.r.sign == 1; r8.r.exp == 0x4004; r8.r.sig == 0x850C46CDCEF80A0E; r8.flags == 0x20; r8.up == true; }
+    let r9 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000001 }, Fp80 { sign: 1, exp: 0x0001, sig: 0xB839BE3ECB7E34EE }, false, 3, 1);
+    expect { r9.r.sign == 1; r9.r.exp == 0x0001; r9.r.sig == 0xB839BE3ECB7E34ED; r9.flags == 0x02; r9.up == false; }
+}
+
+test "x87 add, rounding 2, precision 0" {
+    let r0 = Fp80Add(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000001 }, Fp80 { sign: 0, exp: 0x0001, sig: 0x8000000000000000 }, false, 0, 2);
+    expect { r0.r.sign == 0; r0.r.exp == 0x7FFF; r0.r.sig == 0xC000000000000001; r0.flags == 0x01; r0.up == false; }
+    let r1 = Fp80Add(Fp80 { sign: 1, exp: 0x002C, sig: 0xDBAD75A9F39A543E }, Fp80 { sign: 0, exp: 0x0027, sig: 0xFF230365BA18168D }, false, 0, 2);
+    expect { r1.r.sign == 1; r1.r.exp == 0x002C; r1.r.sig == 0xD3B45D0000000000; r1.flags == 0x20; r1.up == false; }
+    let r2 = Fp80Add(Fp80 { sign: 0, exp: 0x652F, sig: 0x845E509600000000 }, Fp80 { sign: 0, exp: 0x0011, sig: 0xA5EBAF9D7A711D7D }, false, 0, 2);
+    expect { r2.r.sign == 0; r2.r.exp == 0x652F; r2.r.sig == 0x845E510000000000; r2.flags == 0x20; r2.up == true; }
+    let r3 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000000 }, false, 0, 2);
+    expect { r3.r.sign == 0; r3.r.exp == 0x0001; r3.r.sig == 0x8000000000000000; r3.flags == 0x02; r3.up == false; }
+    let r4 = Fp80Add(Fp80 { sign: 0, exp: 0x7C75, sig: 0xC5C290513FEA6825 }, Fp80 { sign: 1, exp: 0x6879, sig: 0xEABB5D5B38E0DD25 }, false, 0, 2);
+    expect { r4.r.sign == 0; r4.r.exp == 0x7C75; r4.r.sig == 0xC5C2910000000000; r4.flags == 0x20; r4.up == true; }
+    let r5 = Fp80Add(Fp80 { sign: 1, exp: 0x3FE5, sig: 0xECD4FC033A9FED61 }, Fp80 { sign: 0, exp: 0x3FE1, sig: 0xCDA3E695CB29105C }, false, 0, 2);
+    expect { r5.r.sign == 1; r5.r.exp == 0x3FE5; r5.r.sig == 0xDFFABD0000000000; r5.flags == 0x20; r5.up == false; }
+    let r6 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000000 }, false, 0, 2);
+    expect { r6.r.sign == 0; r6.r.exp == 0x3FFF; r6.r.sig == 0x8000010000000000; r6.flags == 0x22; r6.up == true; }
+    let r7 = Fp80Add(Fp80 { sign: 0, exp: 0x3FCA, sig: 0xF1CF3B2C00000000 }, Fp80 { sign: 1, exp: 0x0001, sig: 0x8DA29DEF1BC8925F }, false, 0, 2);
+    expect { r7.r.sign == 0; r7.r.exp == 0x3FCA; r7.r.sig == 0xF1CF3C0000000000; r7.flags == 0x20; r7.up == true; }
+    let r8 = Fp80Add(Fp80 { sign: 1, exp: 0x3FFE, sig: 0xDCEB760E022FB060 }, Fp80 { sign: 1, exp: 0x0000, sig: 0x00000016506736CA }, false, 0, 2);
+    expect { r8.r.sign == 1; r8.r.exp == 0x3FFE; r8.r.sig == 0xDCEB760000000000; r8.flags == 0x22; r8.up == false; }
+    let r9 = Fp80Add(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000001 }, Fp80 { sign: 0, exp: 0x3FD3, sig: 0x8000010000000000 }, false, 0, 2);
+    expect { r9.r.sign == 0; r9.r.exp == 0x3FFF; r9.r.sig == 0x8000010000000000; r9.flags == 0x20; r9.up == true; }
+}
+
+test "x87 add, rounding 2, precision 2" {
+    let r0 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0xC000000000000000 }, false, 2, 2);
+    expect { r0.r.sign == 0; r0.r.exp == 0x3FFF; r0.r.sig == 0xC000000000000800; r0.flags == 0x22; r0.up == true; }
+    let r1 = Fp80Add(Fp80 { sign: 1, exp: 0x3FE4, sig: 0x943E550000000000 }, Fp80 { sign: 1, exp: 0x3FD1, sig: 0x87CC664EC3FB3291 }, false, 2, 2);
+    expect { r1.r.sign == 1; r1.r.exp == 0x3FE4; r1.r.sig == 0x943E65F98CC9D800; r1.flags == 0x20; r1.up == false; }
+    let r2 = Fp80Add(Fp80 { sign: 1, exp: 0x3FFC, sig: 0xBF90A8FD92AEBAEE }, Fp80 { sign: 1, exp: 0x4037, sig: 0xD30A377739D89169 }, false, 2, 2);
+    expect { r2.r.sign == 1; r2.r.exp == 0x4037; r2.r.sig == 0xD30A377739D89000; r2.flags == 0x20; r2.up == false; }
+    let r3 = Fp80Add(Fp80 { sign: 0, exp: 0x3FFE, sig: 0xFFFFFFFFFFFFFFFF }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0xC000000000000000 }, false, 2, 2);
+    expect { r3.r.sign == 0; r3.r.exp == 0x4000; r3.r.sig == 0xA000000000000000; r3.flags == 0x20; r3.up == true; }
+    let r4 = Fp80Add(Fp80 { sign: 0, exp: 0x4044, sig: 0xF93F98C8E25F2AFC }, Fp80 { sign: 1, exp: 0x3FE7, sig: 0xEE0A766482104547 }, false, 2, 2);
+    expect { r4.r.sign == 0; r4.r.exp == 0x4044; r4.r.sig == 0xF93F98C8E25F3000; r4.flags == 0x20; r4.up == true; }
+    let r5 = Fp80Add(Fp80 { sign: 0, exp: 0x402A, sig: 0x84C3E48BF1F632FF }, Fp80 { sign: 1, exp: 0x402A, sig: 0xC565F59314A84B8D }, false, 2, 2);
+    expect { r5.r.sign == 1; r5.r.exp == 0x4029; r5.r.sig == 0x8144220E45643000; r5.flags == 0x20; r5.up == false; }
+    let r6 = Fp80Add(Fp80 { sign: 1, exp: 0x3FFF, sig: 0x8000000000000000 }, Fp80 { sign: 1, exp: 0x0000, sig: 0x0000000000000000 }, false, 2, 2);
+    expect { r6.r.sign == 1; r6.r.exp == 0x3FFF; r6.r.sig == 0x8000000000000000; r6.flags == 0x00; r6.up == false; }
+    let r7 = Fp80Add(Fp80 { sign: 1, exp: 0x400F, sig: 0xB9554F41F9B6BBFE }, Fp80 { sign: 1, exp: 0x4035, sig: 0x94926B17F963F871 }, false, 2, 2);
+    expect { r7.r.sign == 1; r7.r.exp == 0x4035; r7.r.sig == 0x94926B17FC494800; r7.flags == 0x20; r7.up == false; }
+    let r8 = Fp80Add(Fp80 { sign: 0, exp: 0x7FFA, sig: 0xC658550DC1BBB17A }, Fp80 { sign: 1, exp: 0x3FF0, sig: 0xB394DA11A5A6B4E7 }, false, 2, 2);
+    expect { r8.r.sign == 0; r8.r.exp == 0x7FFA; r8.r.sig == 0xC658550DC1BBB800; r8.flags == 0x20; r8.up == true; }
+    let r9 = Fp80Add(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000010000000000 }, Fp80 { sign: 1, exp: 0x3FEF, sig: 0xFFFFFFFFFFFFFFFF }, false, 2, 2);
+    expect { r9.r.sign == 0; r9.r.exp == 0x3FFE; r9.r.sig == 0xFFFE020000000800; r9.flags == 0x20; r9.up == true; }
+}
+
+test "x87 add, rounding 2, precision 3" {
+    let r0 = Fp80Add(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000001 }, Fp80 { sign: 0, exp: 0x7FFF, sig: 0xC000000000000000 }, false, 3, 2);
+    expect { r0.r.sign == 0; r0.r.exp == 0x7FFF; r0.r.sig == 0xC000000000000000; r0.flags == 0x01; r0.up == false; }
+    let r1 = Fp80Add(Fp80 { sign: 0, exp: 0x7FB5, sig: 0x9007F15D1D93BCF4 }, Fp80 { sign: 1, exp: 0x7FAF, sig: 0xEA8B5B35E70D1E37 }, false, 3, 2);
+    expect { r1.r.sign == 0; r1.r.exp == 0x7FB5; r1.r.sig == 0x8C5DC3F045F7887C; r1.flags == 0x20; r1.up == true; }
+    let r2 = Fp80Add(Fp80 { sign: 1, exp: 0x4025, sig: 0xA9795A6F7CC2BC1F }, Fp80 { sign: 1, exp: 0x3FDE, sig: 0xF8A4760000000000 }, false, 3, 2);
+    expect { r2.r.sign == 1; r2.r.exp == 0x4025; r2.r.sig == 0xA9795A6F7CC2BC1F; r2.flags == 0x20; r2.up == false; }
+    let r3 = Fp80Add(Fp80 { sign: 0, exp: 0x0001, sig: 0x8000000000000000 }, Fp80 { sign: 1, exp: 0x7FFF, sig: 0x8000000000000000 }, false, 3, 2);
+    expect { r3.r.sign == 1; r3.r.exp == 0x7FFF; r3.r.sig == 0x8000000000000000; r3.flags == 0x00; r3.up == false; }
+    let r4 = Fp80Add(Fp80 { sign: 0, exp: 0x402F, sig: 0xA3586EDE9730ECC2 }, Fp80 { sign: 1, exp: 0x7FF6, sig: 0xFBD57E0000000000 }, false, 3, 2);
+    expect { r4.r.sign == 1; r4.r.exp == 0x7FF6; r4.r.sig == 0xFBD57DFFFFFFFFFF; r4.flags == 0x20; r4.up == false; }
+    let r5 = Fp80Add(Fp80 { sign: 1, exp: 0x403D, sig: 0x91A1F1A2B2D95E57 }, Fp80 { sign: 0, exp: 0x402C, sig: 0xA835733DA659C7C3 }, false, 3, 2);
+    expect { r5.r.sign == 1; r5.r.exp == 0x403D; r5.r.sig == 0x91A19D87F93A8B2A; r5.flags == 0x20; r5.up == false; }
+    let r6 = Fp80Add(Fp80 { sign: 0, exp: 0x7FFF, sig: 0xC000000000000000 }, Fp80 { sign: 0, exp: 0x0000, sig: 0x8000000000000000 }, false, 3, 2);
+    expect { r6.r.sign == 0; r6.r.exp == 0x7FFF; r6.r.sig == 0xC000000000000000; r6.flags == 0x00; r6.up == false; }
+    let r7 = Fp80Add(Fp80 { sign: 1, exp: 0x7FC4, sig: 0x86067CE37BDED2C4 }, Fp80 { sign: 1, exp: 0x3FFA, sig: 0xC16062498B932000 }, false, 3, 2);
+    expect { r7.r.sign == 1; r7.r.exp == 0x7FC4; r7.r.sig == 0x86067CE37BDED2C4; r7.flags == 0x20; r7.up == false; }
+    let r8 = Fp80Add(Fp80 { sign: 0, exp: 0x7FB5, sig: 0xA6FB0D5D86444D4D }, Fp80 { sign: 0, exp: 0x0000, sig: 0x0000076B18DB243E }, false, 3, 2);
+    expect { r8.r.sign == 0; r8.r.exp == 0x7FB5; r8.r.sig == 0xA6FB0D5D86444D4E; r8.flags == 0x22; r8.up == true; }
+    let r9 = Fp80Add(Fp80 { sign: 0, exp: 0x7FFE, sig: 0xFFFFFFFFFFFFFFFF }, Fp80 { sign: 1, exp: 0x7FF8, sig: 0x8000000000000000 }, false, 3, 2);
+    expect { r9.r.sign == 0; r9.r.exp == 0x7FFE; r9.r.sig == 0xFDFFFFFFFFFFFFFF; r9.flags == 0x00; r9.up == false; }
+}
+
+test "x87 add, rounding 3, precision 0" {
+    let r0 = Fp80Add(Fp80 { sign: 0, exp: 0x7FFE, sig: 0xFFFFFFFFFFFFFFFF }, Fp80 { sign: 1, exp: 0x7FF0, sig: 0xA323BC993AD73DB3 }, false, 0, 3);
+    expect { r0.r.sign == 0; r0.r.exp == 0x7FFE; r0.r.sig == 0xFFFD730000000000; r0.flags == 0x20; r0.up == false; }
+    let r1 = Fp80Add(Fp80 { sign: 1, exp: 0x3FDE, sig: 0xAF24A7B490D86A0C }, Fp80 { sign: 0, exp: 0x3FB6, sig: 0x9302C3A70A4BFC23 }, false, 0, 3);
+    expect { r1.r.sign == 1; r1.r.exp == 0x3FDE; r1.r.sig == 0xAF24A70000000000; r1.flags == 0x20; r1.up == false; }
+    let r2 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x0000030ACE992CA3 }, Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000001 }, false, 0, 3);
+    expect { r2.r.sign == 0; r2.r.exp == 0x0000; r2.r.sig == 0x0000030000000000; r2.flags == 0x32; r2.up == false; }
+    let r3 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x4000, sig: 0xF5FA500000000000 }, false, 0, 3);
+    expect { r3.r.sign == 0; r3.r.exp == 0x4000; r3.r.sig == 0xF5FA500000000000; r3.flags == 0x22; r3.up == false; }
+    let r4 = Fp80Add(Fp80 { sign: 0, exp: 0x143C, sig: 0xA247000000000000 }, Fp80 { sign: 1, exp: 0x3D04, sig: 0xB8FCFF9900000000 }, false, 0, 3);
+    expect { r4.r.sign == 1; r4.r.exp == 0x3D04; r4.r.sig == 0xB8FCFF0000000000; r4.flags == 0x20; r4.up == false; }
+    let r5 = Fp80Add(Fp80 { sign: 0, exp: 0x3FD4, sig: 0xBAE8B00000000000 }, Fp80 { sign: 0, exp: 0x3FD3, sig: 0x8000000000000400 }, false, 0, 3);
+    expect { r5.r.sign == 0; r5.r.exp == 0x3FD4; r5.r.sig == 0xFAE8B00000000000; r5.flags == 0x20; r5.up == false; }
+    let r6 = Fp80Add(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000010000000000 }, Fp80 { sign: 1, exp: 0x0026, sig: 0xF9F759B82FDE6764 }, false, 0, 3);
+    expect { r6.r.sign == 0; r6.r.exp == 0x3FFF; r6.r.sig == 0x8000000000000000; r6.flags == 0x20; r6.up == false; }
+    let r7 = Fp80Add(Fp80 { sign: 0, exp: 0x6CB1, sig: 0x9C5C778FB686BD4C }, Fp80 { sign: 1, exp: 0x402D, sig: 0xFCEE61D6272AE25E }, false, 0, 3);
+    expect { r7.r.sign == 0; r7.r.exp == 0x6CB1; r7.r.sig == 0x9C5C770000000000; r7.flags == 0x20; r7.up == false; }
+    let r8 = Fp80Add(Fp80 { sign: 1, exp: 0x3FF6, sig: 0xD84AE80000000000 }, Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000001 }, false, 0, 3);
+    expect { r8.r.sign == 0; r8.r.exp == 0x7FFF; r8.r.sig == 0xC000000000000001; r8.flags == 0x01; r8.up == false; }
+    let r9 = Fp80Add(Fp80 { sign: 0, exp: 0x3FFF, sig: 0xC000000000000000 }, Fp80 { sign: 1, exp: 0x3FC4, sig: 0x8C63AA575FAE717C }, false, 0, 3);
+    expect { r9.r.sign == 0; r9.r.exp == 0x3FFF; r9.r.sig == 0xBFFFFF0000000000; r9.flags == 0x20; r9.up == false; }
+}
+
+test "x87 add, rounding 3, precision 2" {
+    let r0 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000000 }, Fp80 { sign: 0, exp: 0x3FF3, sig: 0xBA96783B3090187D }, false, 2, 3);
+    expect { r0.r.sign == 0; r0.r.exp == 0x3FF3; r0.r.sig == 0xBA96783B30901800; r0.flags == 0x20; r0.up == false; }
+    let r1 = Fp80Add(Fp80 { sign: 0, exp: 0x402D, sig: 0x88D95A17B13FF9CC }, Fp80 { sign: 0, exp: 0x400E, sig: 0xF73DB76982F94EC7 }, false, 2, 3);
+    expect { r1.r.sign == 0; r1.r.exp == 0x402D; r1.r.sig == 0x88D95A199FBB6800; r1.flags == 0x20; r1.up == false; }
+    let r2 = Fp80Add(Fp80 { sign: 1, exp: 0x7FD5, sig: 0xF9D8258000000000 }, Fp80 { sign: 1, exp: 0x7FFF, sig: 0x8000000000000000 }, false, 2, 3);
+    expect { r2.r.sign == 1; r2.r.exp == 0x7FFF; r2.r.sig == 0x8000000000000000; r2.flags == 0x00; r2.up == false; }
+    let r3 = Fp80Add(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000001 }, Fp80 { sign: 0, exp: 0x7FBB, sig: 0xBEBDC36A29B31BB1 }, false, 2, 3);
+    expect { r3.r.sign == 0; r3.r.exp == 0x7FBB; r3.r.sig == 0xBEBDC36A29B31800; r3.flags == 0x20; r3.up == false; }
+    let r4 = Fp80Add(Fp80 { sign: 1, exp: 0x3FC1, sig: 0x86A8300000000000 }, Fp80 { sign: 1, exp: 0x4018, sig: 0x8F33B755C9EF4319 }, false, 2, 3);
+    expect { r4.r.sign == 1; r4.r.exp == 0x4018; r4.r.sig == 0x8F33B755C9EF4000; r4.flags == 0x20; r4.up == false; }
+    let r5 = Fp80Add(Fp80 { sign: 1, exp: 0x3FE7, sig: 0xABA949BB650B5EE5 }, Fp80 { sign: 1, exp: 0x3FDB, sig: 0x8000000000000000 }, false, 2, 3);
+    expect { r5.r.sign == 1; r5.r.exp == 0x3FE7; r5.r.sig == 0xABB149BB650B5800; r5.flags == 0x20; r5.up == false; }
+    let r6 = Fp80Add(Fp80 { sign: 0, exp: 0x7FFE, sig: 0xFFFFFFFFFFFFFFFF }, Fp80 { sign: 0, exp: 0x7FEE, sig: 0x82CC5775F59BE754 }, false, 2, 3);
+    expect { r6.r.sign == 0; r6.r.exp == 0x7FFE; r6.r.sig == 0xFFFFFFFFFFFFF800; r6.flags == 0x28; r6.up == false; }
+    let r7 = Fp80Add(Fp80 { sign: 0, exp: 0x7FE1, sig: 0x83AB0FA0CF7A8FE2 }, Fp80 { sign: 1, exp: 0x1F14, sig: 0xC9CA0759F2FC62EC }, false, 2, 3);
+    expect { r7.r.sign == 0; r7.r.exp == 0x7FE1; r7.r.sig == 0x83AB0FA0CF7A8800; r7.flags == 0x20; r7.up == false; }
+    let r8 = Fp80Add(Fp80 { sign: 1, exp: 0x4029, sig: 0xA3B893419E790397 }, Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000000 }, false, 2, 3);
+    expect { r8.r.sign == 1; r8.r.exp == 0x4029; r8.r.sig == 0xA3B893419E790000; r8.flags == 0x20; r8.up == false; }
+    let r9 = Fp80Add(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000001 }, Fp80 { sign: 0, exp: 0x0000, sig: 0x001E65AF6CD362F1 }, false, 2, 3);
+    expect { r9.r.sign == 0; r9.r.exp == 0x7FFF; r9.r.sig == 0xC000000000000001; r9.flags == 0x01; r9.up == false; }
+}
+
+test "x87 add, rounding 3, precision 3" {
+    let r0 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x8000000000000000 }, Fp80 { sign: 1, exp: 0x3FEA, sig: 0x8B885D1051C1C59A }, false, 3, 3);
+    expect { r0.r.sign == 1; r0.r.exp == 0x3FEA; r0.r.sig == 0x8B885D1051C1C599; r0.flags == 0x22; r0.up == false; }
+    let r1 = Fp80Add(Fp80 { sign: 1, exp: 0x4005, sig: 0xCE4A459F8201B21E }, Fp80 { sign: 1, exp: 0x3FFB, sig: 0xF23216105AE66D52 }, false, 3, 3);
+    expect { r1.r.sign == 1; r1.r.exp == 0x4005; r1.r.sig == 0xCE86D22506186BB9; r1.flags == 0x20; r1.up == false; }
+    let r2 = Fp80Add(Fp80 { sign: 1, exp: 0x4001, sig: 0xE808792250810024 }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000000 }, false, 3, 3);
+    expect { r2.r.sign == 1; r2.r.exp == 0x4001; r2.r.sig == 0xC808792250810024; r2.flags == 0x00; r2.up == false; }
+    let r3 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000000 }, Fp80 { sign: 0, exp: 0x6B66, sig: 0xF6A3180000000000 }, false, 3, 3);
+    expect { r3.r.sign == 0; r3.r.exp == 0x6B66; r3.r.sig == 0xF6A3180000000000; r3.flags == 0x00; r3.up == false; }
+    let r4 = Fp80Add(Fp80 { sign: 1, exp: 0x4000, sig: 0xCD9D3C786ED6A6AD }, Fp80 { sign: 0, exp: 0x4014, sig: 0xB5AC0E6FE53F23A3 }, false, 3, 3);
+    expect { r4.r.sign == 0; r4.r.exp == 0x4014; r4.r.sig == 0xB5AC019611779CB5; r4.flags == 0x20; r4.up == false; }
+    let r5 = Fp80Add(Fp80 { sign: 1, exp: 0x25BB, sig: 0xB4C376D7A4BCF30C }, Fp80 { sign: 1, exp: 0x258C, sig: 0xE000000000000000 }, false, 3, 3);
+    expect { r5.r.sign == 1; r5.r.exp == 0x25BB; r5.r.sig == 0xB4C376D7A4BEB30C; r5.flags == 0x00; r5.up == false; }
+    let r6 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000000 }, Fp80 { sign: 0, exp: 0x003C, sig: 0xA5E98EF9CE9CADDF }, false, 3, 3);
+    expect { r6.r.sign == 0; r6.r.exp == 0x003C; r6.r.sig == 0xA5E98EF9CE9CADDF; r6.flags == 0x00; r6.up == false; }
+    let r7 = Fp80Add(Fp80 { sign: 1, exp: 0x403A, sig: 0xC6D9487F00000000 }, Fp80 { sign: 1, exp: 0x401A, sig: 0xE154E3BBD51DDC25 }, false, 3, 3);
+    expect { r7.r.sign == 1; r7.r.exp == 0x403A; r7.r.sig == 0xC6D9487FE154E3BB; r7.flags == 0x20; r7.up == false; }
+    let r8 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x00003937CFA4D15A }, Fp80 { sign: 0, exp: 0x7FFF, sig: 0xA000000000000001 }, false, 3, 3);
+    expect { r8.r.sign == 0; r8.r.exp == 0x7FFF; r8.r.sig == 0xE000000000000001; r8.flags == 0x01; r8.up == false; }
+    let r9 = Fp80Add(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x3FCC, sig: 0x804173CF094FD22A }, false, 3, 3);
+    expect { r9.r.sign == 0; r9.r.exp == 0x3FFF; r9.r.sig == 0x8000000000001008; r9.flags == 0x20; r9.up == false; }
+}
+
+test "x87 sub, rounding 0, precision 0" {
+    let r0 = Fp80Add(Fp80 { sign: 1, exp: 0x3FCE, sig: 0xC26DBC88F6ACFC43 }, Fp80 { sign: 1, exp: 0x002B, sig: 0xB4CF21F850FF075A }, true, 0, 0);
+    expect { r0.r.sign == 1; r0.r.exp == 0x3FCE; r0.r.sig == 0xC26DBD0000000000; r0.flags == 0x20; r0.up == true; }
+    let r1 = Fp80Add(Fp80 { sign: 0, exp: 0x3FC1, sig: 0xFD42CCF67D3A0990 }, Fp80 { sign: 1, exp: 0x3F95, sig: 0xBC1E8186BA036D3E }, true, 0, 0);
+    expect { r1.r.sign == 0; r1.r.exp == 0x3FC1; r1.r.sig == 0xFD42CD0000000000; r1.flags == 0x20; r1.up == true; }
+    let r2 = Fp80Add(Fp80 { sign: 0, exp: 0x0001, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x3FFE, sig: 0xFFFFFFFFFFFFFFFF }, true, 0, 0);
+    expect { r2.r.sign == 1; r2.r.exp == 0x3FFF; r2.r.sig == 0x8000000000000000; r2.flags == 0x20; r2.up == true; }
+    let r3 = Fp80Add(Fp80 { sign: 1, exp: 0x7FBD, sig: 0x8F1EDF7D334784B6 }, Fp80 { sign: 0, exp: 0x4018, sig: 0xFAB255DA00000000 }, true, 0, 0);
+    expect { r3.r.sign == 1; r3.r.exp == 0x7FBD; r3.r.sig == 0x8F1EDF0000000000; r3.flags == 0x20; r3.up == false; }
+    let r4 = Fp80Add(Fp80 { sign: 1, exp: 0x3FC6, sig: 0x9E458E0000000000 }, Fp80 { sign: 1, exp: 0x401F, sig: 0xF4D8B7BD1483EB4D }, true, 0, 0);
+    expect { r4.r.sign == 0; r4.r.exp == 0x401F; r4.r.sig == 0xF4D8B80000000000; r4.flags == 0x20; r4.up == true; }
+    let r5 = Fp80Add(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000001 }, true, 0, 0);
+    expect { r5.r.sign == 0; r5.r.exp == 0x7FFF; r5.r.sig == 0xC000000000000001; r5.flags == 0x01; r5.up == false; }
+    let r6 = Fp80Add(Fp80 { sign: 1, exp: 0x0000, sig: 0x000000001FE8D058 }, Fp80 { sign: 1, exp: 0x3FED, sig: 0xEE10428C044110C0 }, true, 0, 0);
+    expect { r6.r.sign == 0; r6.r.exp == 0x3FED; r6.r.sig == 0xEE10430000000000; r6.flags == 0x22; r6.up == true; }
+    let r7 = Fp80Add(Fp80 { sign: 0, exp: 0x4026, sig: 0x92AAD1D9A996BC6A }, Fp80 { sign: 0, exp: 0x7FCA, sig: 0x8E20000000000000 }, true, 0, 0);
+    expect { r7.r.sign == 1; r7.r.exp == 0x7FCA; r7.r.sig == 0x8E20000000000000; r7.flags == 0x20; r7.up == true; }
+    let r8 = Fp80Add(Fp80 { sign: 1, exp: 0x3FFF, sig: 0x8000000000000000 }, Fp80 { sign: 1, exp: 0x3FFF, sig: 0x8000000000000000 }, true, 0, 0);
+    expect { r8.r.sign == 0; r8.r.exp == 0x0000; r8.r.sig == 0x0000000000000000; r8.flags == 0x00; r8.up == false; }
+    let r9 = Fp80Add(Fp80 { sign: 0, exp: 0x4041, sig: 0xE0B16BD0FD4D94DB }, Fp80 { sign: 0, exp: 0x3FFD, sig: 0xA037528E9E000000 }, true, 0, 0);
+    expect { r9.r.sign == 0; r9.r.exp == 0x4041; r9.r.sig == 0xE0B16C0000000000; r9.flags == 0x20; r9.up == true; }
+}
+
+test "x87 sub, rounding 0, precision 2" {
+    let r0 = Fp80Add(Fp80 { sign: 0, exp: 0x3FD8, sig: 0x97831931D9AD5575 }, Fp80 { sign: 0, exp: 0x3FE6, sig: 0xDC37485B7247C6E6 }, true, 2, 0);
+    expect { r0.r.sign == 1; r0.r.exp == 0x3FE6; r0.r.sig == 0xDC34EA4F0D806000; r0.flags == 0x20; r0.up == false; }
+    let r1 = Fp80Add(Fp80 { sign: 0, exp: 0x4019, sig: 0xF1DB0C93AF2E9D1B }, Fp80 { sign: 1, exp: 0x4006, sig: 0xE4C334654675B118 }, true, 2, 0);
+    expect { r1.r.sign == 0; r1.r.exp == 0x4019; r1.r.sig == 0xF1DB292C15BB4800; r1.flags == 0x20; r1.up == true; }
+    let r2 = Fp80Add(Fp80 { sign: 0, exp: 0x0001, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x3FFE, sig: 0xFFFFFFFFFFFFFFFF }, true, 2, 0);
+    expect { r2.r.sign == 1; r2.r.exp == 0x3FFF; r2.r.sig == 0x8000000000000000; r2.flags == 0x20; r2.up == true; }
+    let r3 = Fp80Add(Fp80 { sign: 0, exp: 0x7476, sig: 0xADD30D8900000000 }, Fp80 { sign: 1, exp: 0x3FFE, sig: 0xD65BBA603AFBC7B5 }, true, 2, 0);
+    expect { r3.r.sign == 0; r3.r.exp == 0x7476; r3.r.sig == 0xADD30D8900000000; r3.flags == 0x20; r3.up == false; }
+    let r4 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000D21 }, Fp80 { sign: 1, exp: 0x0000, sig: 0x00000000007753E8 }, true, 2, 0);
+    expect { r4.r.sign == 0; r4.r.exp == 0x0000; r4.r.sig == 0x0000000000776000; r4.flags == 0x32; r4.up == false; }
+    let r5 = Fp80Add(Fp80 { sign: 0, exp: 0x7FFF, sig: 0xA000000000000001 }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000010000000000 }, true, 2, 0);
+    expect { r5.r.sign == 0; r5.r.exp == 0x7FFF; r5.r.sig == 0xE000000000000001; r5.flags == 0x01; r5.up == false; }
+    let r6 = Fp80Add(Fp80 { sign: 0, exp: 0x4017, sig: 0x81B0518FCDA863BD }, Fp80 { sign: 1, exp: 0x403C, sig: 0x8CCFC26219EDD5B8 }, true, 2, 0);
+    expect { r6.r.sign == 0; r6.r.exp == 0x403C; r6.r.sig == 0x8CCFC2621DFB5800; r6.flags == 0x20; r6.up == false; }
+    let r7 = Fp80Add(Fp80 { sign: 1, exp: 0x403B, sig: 0xF1F200EC00000000 }, Fp80 { sign: 1, exp: 0x4025, sig: 0x8082DEF445B14372 }, true, 2, 0);
+    expect { r7.r.sign == 1; r7.r.exp == 0x403B; r7.r.sig == 0xF1F1FEE9F4843000; r7.flags == 0x20; r7.up == true; }
+    let r8 = Fp80Add(Fp80 { sign: 1, exp: 0x0000, sig: 0x0000000000000000 }, Fp80 { sign: 0, exp: 0x4000, sig: 0x4000000000000000 }, true, 2, 0);
+    expect { r8.r.sign == 1; r8.r.exp == 0x7FFF; r8.r.sig == 0xC000000000000000; r8.flags == 0x01; r8.up == false; }
+    let r9 = Fp80Add(Fp80 { sign: 1, exp: 0x4015, sig: 0xA1DBB8EFC0BB5F61 }, Fp80 { sign: 1, exp: 0x4013, sig: 0xACE9EDE29A6ECD03 }, true, 2, 0);
+    expect { r9.r.sign == 1; r9.r.exp == 0x4014; r9.r.sig == 0xED427AEE343F5800; r9.flags == 0x20; r9.up == false; }
+}
+
+test "x87 sub, rounding 0, precision 3" {
+    let r0 = Fp80Add(Fp80 { sign: 1, exp: 0x4040, sig: 0xA0B6211E7DAB4DA3 }, Fp80 { sign: 0, exp: 0x4038, sig: 0x9B9B5DAB00000000 }, true, 3, 0);
+    expect { r0.r.sign == 1; r0.r.exp == 0x4040; r0.r.sig == 0xA151BC7C28AB4DA3; r0.flags == 0x00; r0.up == false; }
+    let r1 = Fp80Add(Fp80 { sign: 1, exp: 0x3FCD, sig: 0xC139DD5C40021A48 }, Fp80 { sign: 1, exp: 0x3FAB, sig: 0xF898000000000000 }, true, 3, 0);
+    expect { r1.r.sign == 1; r1.r.exp == 0x3FCD; r1.r.sig == 0xC139DD5C01DC1A48; r1.flags == 0x00; r1.up == false; }
+    let r2 = Fp80Add(Fp80 { sign: 0, exp: 0x7FFF, sig: 0xC000000000000000 }, Fp80 { sign: 0, exp: 0x0000, sig: 0x7FFFFFFFFFFFFFFF }, true, 3, 0);
+    expect { r2.r.sign == 0; r2.r.exp == 0x7FFF; r2.r.sig == 0xC000000000000000; r2.flags == 0x00; r2.up == false; }
+    let r3 = Fp80Add(Fp80 { sign: 1, exp: 0x3FFB, sig: 0xC6101F3D7941F914 }, Fp80 { sign: 0, exp: 0x1988, sig: 0xA4D65462EE1BD520 }, true, 3, 0);
+    expect { r3.r.sign == 1; r3.r.exp == 0x3FFB; r3.r.sig == 0xC6101F3D7941F914; r3.flags == 0x20; r3.up == false; }
+    let r4 = Fp80Add(Fp80 { sign: 0, exp: 0x2A42, sig: 0xAFB2281FC4EA6C3A }, Fp80 { sign: 1, exp: 0x4002, sig: 0xEDD790D0E9906C47 }, true, 3, 0);
+    expect { r4.r.sign == 0; r4.r.exp == 0x4002; r4.r.sig == 0xEDD790D0E9906C47; r4.flags == 0x20; r4.up == false; }
+    let r5 = Fp80Add(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000000 }, Fp80 { sign: 1, exp: 0x3FEE, sig: 0x8000000000000400 }, true, 3, 0);
+    expect { r5.r.sign == 0; r5.r.exp == 0x3FFF; r5.r.sig == 0x8000400000000000; r5.flags == 0x20; r5.up == false; }
+    let r6 = Fp80Add(Fp80 { sign: 1, exp: 0x4008, sig: 0xDAD7D137F18207E5 }, Fp80 { sign: 0, exp: 0x3FD4, sig: 0xF0B8F63B50AD5B07 }, true, 3, 0);
+    expect { r6.r.sign == 1; r6.r.exp == 0x4008; r6.r.sig == 0xDAD7D137F18216F1; r6.flags == 0x20; r6.up == true; }
+    let r7 = Fp80Add(Fp80 { sign: 0, exp: 0x400B, sig: 0xFBE6EDE000000000 }, Fp80 { sign: 0, exp: 0x402F, sig: 0x8E69D313E80BBA07 }, true, 3, 0);
+    expect { r7.r.sign == 1; r7.r.exp == 0x402F; r7.r.sig == 0x8E69D313D84D4B29; r7.flags == 0x00; r7.up == false; }
+    let r8 = Fp80Add(Fp80 { sign: 1, exp: 0x7FFF, sig: 0xE000000000000000 }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000400 }, true, 3, 0);
+    expect { r8.r.sign == 1; r8.r.exp == 0x7FFF; r8.r.sig == 0xE000000000000000; r8.flags == 0x00; r8.up == false; }
+    let r9 = Fp80Add(Fp80 { sign: 1, exp: 0x7FD8, sig: 0xA507418145B7F923 }, Fp80 { sign: 0, exp: 0x7FA9, sig: 0x8534ABFAB78EDFD6 }, true, 3, 0);
+    expect { r9.r.sign == 1; r9.r.exp == 0x7FD8; r9.r.sig == 0xA507418145B9038C; r9.flags == 0x20; r9.up == false; }
+}
+
+test "x87 sub, rounding 1, precision 0" {
+    let r0 = Fp80Add(Fp80 { sign: 0, exp: 0x3FDB, sig: 0xD4DFCA53B77ADEDB }, Fp80 { sign: 1, exp: 0x4027, sig: 0xF1FBB09F32A1C055 }, true, 0, 1);
+    expect { r0.r.sign == 0; r0.r.exp == 0x4027; r0.r.sig == 0xF1FBB00000000000; r0.flags == 0x20; r0.up == false; }
+    let r1 = Fp80Add(Fp80 { sign: 0, exp: 0x3FDB, sig: 0x8BFE17B170000000 }, Fp80 { sign: 0, exp: 0x3FB8, sig: 0x8000000000000000 }, true, 0, 1);
+    expect { r1.r.sign == 0; r1.r.exp == 0x3FDB; r1.r.sig == 0x8BFE170000000000; r1.flags == 0x20; r1.up == false; }
+    let r2 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x7FB5, sig: 0x9A8B544E69EC541E }, true, 0, 1);
+    expect { r2.r.sign == 1; r2.r.exp == 0x7FB5; r2.r.sig == 0x9A8B550000000000; r2.flags == 0x22; r2.up == true; }
+    let r3 = Fp80Add(Fp80 { sign: 0, exp: 0x0004, sig: 0x8151C93E5B79EC58 }, Fp80 { sign: 1, exp: 0x7FF0, sig: 0xDEC8150000000000 }, true, 0, 1);
+    expect { r3.r.sign == 0; r3.r.exp == 0x7FF0; r3.r.sig == 0xDEC8150000000000; r3.flags == 0x20; r3.up == false; }
+    let r4 = Fp80Add(Fp80 { sign: 0, exp: 0x3FBF, sig: 0xA64F44FB38F68532 }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000001 }, true, 0, 1);
+    expect { r4.r.sign == 1; r4.r.exp == 0x3FFF; r4.r.sig == 0x8000010000000000; r4.flags == 0x20; r4.up == true; }
+    let r5 = Fp80Add(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000001 }, Fp80 { sign: 0, exp: 0x3FF2, sig: 0x87C2800000000000 }, true, 0, 1);
+    expect { r5.r.sign == 0; r5.r.exp == 0x7FFF; r5.r.sig == 0xC000000000000001; r5.flags == 0x01; r5.up == false; }
+    let r6 = Fp80Add(Fp80 { sign: 0, exp: 0x000D, sig: 0xB4B73AAB1A183B63 }, Fp80 { sign: 0, exp: 0x3FEF, sig: 0xE4CAD84CAD26D3DC }, true, 0, 1);
+    expect { r6.r.sign == 1; r6.r.exp == 0x3FEF; r6.r.sig == 0xE4CAD90000000000; r6.flags == 0x20; r6.up == true; }
+    let r7 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x000002197D6CADDF }, Fp80 { sign: 1, exp: 0x3FFF, sig: 0x8000000000000000 }, true, 0, 1);
+    expect { r7.r.sign == 0; r7.r.exp == 0x3FFF; r7.r.sig == 0x8000000000000000; r7.flags == 0x22; r7.up == false; }
+    let r8 = Fp80Add(Fp80 { sign: 0, exp: 0x3FFF, sig: 0xC000000000000000 }, Fp80 { sign: 1, exp: 0x4020, sig: 0xB60A8BE2BA8B2A7E }, true, 0, 1);
+    expect { r8.r.sign == 0; r8.r.exp == 0x4020; r8.r.sig == 0xB60A8B0000000000; r8.flags == 0x20; r8.up == false; }
+    let r9 = Fp80Add(Fp80 { sign: 1, exp: 0x3FEA, sig: 0xBD99B1897FFB2DC1 }, Fp80 { sign: 0, exp: 0x3FD0, sig: 0x9580000000000000 }, true, 0, 1);
+    expect { r9.r.sign == 1; r9.r.exp == 0x3FEA; r9.r.sig == 0xBD99B20000000000; r9.flags == 0x20; r9.up == true; }
+}
+
+test "x87 sub, rounding 1, precision 2" {
+    let r0 = Fp80Add(Fp80 { sign: 0, exp: 0x3FEB, sig: 0xFA6C41FCDD92CCF3 }, Fp80 { sign: 1, exp: 0x0044, sig: 0xB25A39B74A63DC9C }, true, 2, 1);
+    expect { r0.r.sign == 0; r0.r.exp == 0x3FEB; r0.r.sig == 0xFA6C41FCDD92C800; r0.flags == 0x20; r0.up == false; }
+    let r1 = Fp80Add(Fp80 { sign: 1, exp: 0x0000, sig: 0x0000000000012C49 }, Fp80 { sign: 0, exp: 0x0000, sig: 0x8000000000000000 }, true, 2, 1);
+    expect { r1.r.sign == 1; r1.r.exp == 0x0001; r1.r.sig == 0x8000000000013000; r1.flags == 0x22; r1.up == true; }
+    let r2 = Fp80Add(Fp80 { sign: 0, exp: 0x7FFF, sig: 0xA000000000000001 }, Fp80 { sign: 1, exp: 0x3FE5, sig: 0x83019078CD000000 }, true, 2, 1);
+    expect { r2.r.sign == 0; r2.r.exp == 0x7FFF; r2.r.sig == 0xE000000000000001; r2.flags == 0x01; r2.up == false; }
+    let r3 = Fp80Add(Fp80 { sign: 0, exp: 0x3FED, sig: 0xA132475B62C40714 }, Fp80 { sign: 0, exp: 0x402C, sig: 0x8A5B480000000000 }, true, 2, 1);
+    expect { r3.r.sign == 1; r3.r.exp == 0x402C; r3.r.sig == 0x8A5B480000000000; r3.flags == 0x20; r3.up == true; }
+    let r4 = Fp80Add(Fp80 { sign: 1, exp: 0x53C1, sig: 0xE3F7FC8000000000 }, Fp80 { sign: 0, exp: 0x0001, sig: 0xFFFFFFFFFFFFFFFF }, true, 2, 1);
+    expect { r4.r.sign == 1; r4.r.exp == 0x53C1; r4.r.sig == 0xE3F7FC8000000800; r4.flags == 0x20; r4.up == true; }
+    let r5 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x7FFFFFFFFFFFFFFF }, Fp80 { sign: 1, exp: 0x401C, sig: 0x8E020EB4A0000000 }, true, 2, 1);
+    expect { r5.r.sign == 0; r5.r.exp == 0x401C; r5.r.sig == 0x8E020EB4A0000000; r5.flags == 0x22; r5.up == false; }
+    let r6 = Fp80Add(Fp80 { sign: 1, exp: 0x3FCC, sig: 0x821B653D25454976 }, Fp80 { sign: 1, exp: 0x0000, sig: 0x0000F343CDF04DE6 }, true, 2, 1);
+    expect { r6.r.sign == 1; r6.r.exp == 0x3FCC; r6.r.sig == 0x821B653D25455000; r6.flags == 0x22; r6.up == true; }
+    let r7 = Fp80Add(Fp80 { sign: 0, exp: 0x3FE6, sig: 0xBAF3A0DC738C5ADC }, Fp80 { sign: 0, exp: 0x0000, sig: 0x7FFFFFFFFFFFFFFF }, true, 2, 1);
+    expect { r7.r.sign == 0; r7.r.exp == 0x3FE6; r7.r.sig == 0xBAF3A0DC738C5800; r7.flags == 0x22; r7.up == false; }
+    let r8 = Fp80Add(Fp80 { sign: 1, exp: 0x3FFF, sig: 0x8000000000000000 }, Fp80 { sign: 1, exp: 0x0044, sig: 0x89E2C04000000000 }, true, 2, 1);
+    expect { r8.r.sign == 1; r8.r.exp == 0x3FFF; r8.r.sig == 0x8000000000000000; r8.flags == 0x20; r8.up == true; }
+    let r9 = Fp80Add(Fp80 { sign: 1, exp: 0x4001, sig: 0xCC3DA98AA4A0ECF2 }, Fp80 { sign: 1, exp: 0x3FE6, sig: 0xCE9806E69CF937A7 }, true, 2, 1);
+    expect { r9.r.sign == 1; r9.r.exp == 0x4001; r9.r.sig == 0xCC3DA970D1A01800; r9.flags == 0x20; r9.up == true; }
+}
+
+test "x87 sub, rounding 1, precision 3" {
+    let r0 = Fp80Add(Fp80 { sign: 1, exp: 0x3FE7, sig: 0xE7BECC8604000000 }, Fp80 { sign: 1, exp: 0x3FB9, sig: 0xEF0DEAFEA0A677CD }, true, 3, 1);
+    expect { r0.r.sign == 1; r0.r.exp == 0x3FE7; r0.r.sig == 0xE7BECC8603FC43C9; r0.flags == 0x20; r0.up == true; }
+    let r1 = Fp80Add(Fp80 { sign: 1, exp: 0x402C, sig: 0x9A15CAE8318CC54F }, Fp80 { sign: 1, exp: 0x3FF5, sig: 0x8000000000000000 }, true, 3, 1);
+    expect { r1.r.sign == 1; r1.r.exp == 0x402C; r1.r.sig == 0x9A15CAE8318CC44F; r1.flags == 0x00; r1.up == false; }
+    let r2 = Fp80Add(Fp80 { sign: 1, exp: 0x3FFF, sig: 0x8000000000000000 }, Fp80 { sign: 1, exp: 0x0000, sig: 0x7CCE032911F3E4A9 }, true, 3, 1);
+    expect { r2.r.sign == 1; r2.r.exp == 0x3FFF; r2.r.sig == 0x8000000000000000; r2.flags == 0x22; r2.up == true; }
+    let r3 = Fp80Add(Fp80 { sign: 1, exp: 0x0000, sig: 0x000000000000000C }, Fp80 { sign: 1, exp: 0x7FBA, sig: 0xFBF77380600A9DB0 }, true, 3, 1);
+    expect { r3.r.sign == 0; r3.r.exp == 0x7FBA; r3.r.sig == 0xFBF77380600A9DAF; r3.flags == 0x22; r3.up == false; }
+    let r4 = Fp80Add(Fp80 { sign: 1, exp: 0x400D, sig: 0x8A87B985D175CAE3 }, Fp80 { sign: 0, exp: 0x7FFE, sig: 0xFFFFFFFFFFFFFFFF }, true, 3, 1);
+    expect { r4.r.sign == 1; r4.r.exp == 0x7FFF; r4.r.sig == 0x8000000000000000; r4.flags == 0x28; r4.up == true; }
+    let r5 = Fp80Add(Fp80 { sign: 0, exp: 0x7FFF, sig: 0xA000000000000001 }, Fp80 { sign: 1, exp: 0x400E, sig: 0xEC9D400000000000 }, true, 3, 1);
+    expect { r5.r.sign == 0; r5.r.exp == 0x7FFF; r5.r.sig == 0xE000000000000001; r5.flags == 0x01; r5.up == false; }
+    let r6 = Fp80Add(Fp80 { sign: 1, exp: 0x001E, sig: 0xB4875669A483E54A }, Fp80 { sign: 1, exp: 0x3FE6, sig: 0x920B1400CFC6D501 }, true, 3, 1);
+    expect { r6.r.sign == 0; r6.r.exp == 0x3FE6; r6.r.sig == 0x920B1400CFC6D500; r6.flags == 0x20; r6.up == false; }
+    let r7 = Fp80Add(Fp80 { sign: 0, exp: 0x402A, sig: 0xD58CC516E0CD6578 }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000001 }, true, 3, 1);
+    expect { r7.r.sign == 0; r7.r.exp == 0x402A; r7.r.sig == 0xD58CC516E0BD6577; r7.flags == 0x20; r7.up == false; }
+    let r8 = Fp80Add(Fp80 { sign: 0, exp: 0x7FFF, sig: 0xC000000000000000 }, Fp80 { sign: 0, exp: 0x3FEB, sig: 0x82ED1BA000000000 }, true, 3, 1);
+    expect { r8.r.sign == 0; r8.r.exp == 0x7FFF; r8.r.sig == 0xC000000000000000; r8.flags == 0x00; r8.up == false; }
+    let r9 = Fp80Add(Fp80 { sign: 0, exp: 0x400C, sig: 0x9AB1D8E4076F983E }, Fp80 { sign: 1, exp: 0x3FCA, sig: 0xC4AECE7449000000 }, true, 3, 1);
+    expect { r9.r.sign == 0; r9.r.exp == 0x400C; r9.r.sig == 0x9AB1D8E4076F983E; r9.flags == 0x20; r9.up == false; }
+}
+
+test "x87 sub, rounding 2, precision 0" {
+    let r0 = Fp80Add(Fp80 { sign: 1, exp: 0x0000, sig: 0x00007C54F6ABBCFF }, Fp80 { sign: 0, exp: 0x0001, sig: 0x8000000000000000 }, true, 0, 2);
+    expect { r0.r.sign == 1; r0.r.exp == 0x0001; r0.r.sig == 0x80007C0000000000; r0.flags == 0x22; r0.up == false; }
+    let r1 = Fp80Add(Fp80 { sign: 0, exp: 0x3FEC, sig: 0xE736884F50000000 }, Fp80 { sign: 1, exp: 0x3FD3, sig: 0xEDCE3BD7CF194E4F }, true, 0, 2);
+    expect { r1.r.sign == 0; r1.r.exp == 0x3FEC; r1.r.sig == 0xE736890000000000; r1.flags == 0x20; r1.up == true; }
+    let r2 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000001 }, Fp80 { sign: 1, exp: 0x0000, sig: 0x0000000002FB5D38 }, true, 0, 2);
+    expect { r2.r.sign == 0; r2.r.exp == 0x0000; r2.r.sig == 0x0000010000000000; r2.flags == 0x32; r2.up == true; }
+    let r3 = Fp80Add(Fp80 { sign: 0, exp: 0x4034, sig: 0xAB28150C6D9167EF }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000400 }, true, 0, 2);
+    expect { r3.r.sign == 0; r3.r.exp == 0x4034; r3.r.sig == 0xAB28160000000000; r3.flags == 0x20; r3.up == true; }
+    let r4 = Fp80Add(Fp80 { sign: 1, exp: 0x0010, sig: 0xFFB700A034F32068 }, Fp80 { sign: 1, exp: 0x7794, sig: 0xF7F14BDBE4AFA592 }, true, 0, 2);
+    expect { r4.r.sign == 0; r4.r.exp == 0x7794; r4.r.sig == 0xF7F14C0000000000; r4.flags == 0x20; r4.up == true; }
+    let r5 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000000 }, Fp80 { sign: 1, exp: 0x4026, sig: 0xD1C37405F6B989F9 }, true, 0, 2);
+    expect { r5.r.sign == 0; r5.r.exp == 0x4026; r5.r.sig == 0xD1C3750000000000; r5.flags == 0x20; r5.up == true; }
+    let r6 = Fp80Add(Fp80 { sign: 1, exp: 0x3FBA, sig: 0xA598270B64FBCB8B }, Fp80 { sign: 0, exp: 0x3FFE, sig: 0xFFFFFFFFFFFFFFFF }, true, 0, 2);
+    expect { r6.r.sign == 1; r6.r.exp == 0x3FFE; r6.r.sig == 0xFFFFFF0000000000; r6.flags == 0x20; r6.up == false; }
+    let r7 = Fp80Add(Fp80 { sign: 0, exp: 0x3FD0, sig: 0xEE8795A290000000 }, Fp80 { sign: 1, exp: 0x3FFB, sig: 0x9901B5DF530CCA80 }, true, 0, 2);
+    expect { r7.r.sign == 0; r7.r.exp == 0x3FFB; r7.r.sig == 0x9901B60000000000; r7.flags == 0x20; r7.up == true; }
+    let r8 = Fp80Add(Fp80 { sign: 0, exp: 0x0001, sig: 0x8000000000000000 }, Fp80 { sign: 1, exp: 0x3FE0, sig: 0xA067E5AFA837CBDA }, true, 0, 2);
+    expect { r8.r.sign == 0; r8.r.exp == 0x3FE0; r8.r.sig == 0xA067E60000000000; r8.flags == 0x20; r8.up == true; }
+    let r9 = Fp80Add(Fp80 { sign: 0, exp: 0x002A, sig: 0xA2CE5BB6EE1B76E4 }, Fp80 { sign: 0, exp: 0x0001, sig: 0x8000000000000000 }, true, 0, 2);
+    expect { r9.r.sign == 0; r9.r.exp == 0x002A; r9.r.sig == 0xA2CE5C0000000000; r9.flags == 0x20; r9.up == true; }
+}
+
+test "x87 sub, rounding 2, precision 2" {
+    let r0 = Fp80Add(Fp80 { sign: 0, exp: 0x3FF4, sig: 0xC8FB413AB3A980DD }, Fp80 { sign: 1, exp: 0x3FFF, sig: 0x8000000000000000 }, true, 2, 2);
+    expect { r0.r.sign == 0; r0.r.exp == 0x3FFF; r0.r.sig == 0x80191F6827567800; r0.flags == 0x20; r0.up == true; }
+    let r1 = Fp80Add(Fp80 { sign: 1, exp: 0x7FC5, sig: 0xCDC3680E394C48A8 }, Fp80 { sign: 0, exp: 0x7FB9, sig: 0xECF4704A9EFB7279 }, true, 2, 2);
+    expect { r1.r.sign == 1; r1.r.exp == 0x7FC5; r1.r.sig == 0xCDD237553DF63800; r1.flags == 0x20; r1.up == false; }
+    let r2 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000000 }, Fp80 { sign: 1, exp: 0x3FEF, sig: 0xA309A6C020B7628C }, true, 2, 2);
+    expect { r2.r.sign == 0; r2.r.exp == 0x3FEF; r2.r.sig == 0xA309A6C020B76800; r2.flags == 0x20; r2.up == true; }
+    let r3 = Fp80Add(Fp80 { sign: 1, exp: 0x0025, sig: 0xEB91BFD431BDD072 }, Fp80 { sign: 0, exp: 0x3FFE, sig: 0xFFFFFFFFFFFFFFFF }, true, 2, 2);
+    expect { r3.r.sign == 1; r3.r.exp == 0x3FFE; r3.r.sig == 0xFFFFFFFFFFFFF800; r3.flags == 0x20; r3.up == false; }
+    let r4 = Fp80Add(Fp80 { sign: 0, exp: 0x160E, sig: 0xFC11D541109FD056 }, Fp80 { sign: 1, exp: 0x0007, sig: 0xDBA2D80000000000 }, true, 2, 2);
+    expect { r4.r.sign == 0; r4.r.exp == 0x160E; r4.r.sig == 0xFC11D541109FD800; r4.flags == 0x20; r4.up == true; }
+    let r5 = Fp80Add(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000000 }, Fp80 { sign: 1, exp: 0x402B, sig: 0xB325A6454283E128 }, true, 2, 2);
+    expect { r5.r.sign == 0; r5.r.exp == 0x7FFF; r5.r.sig == 0x8000000000000000; r5.flags == 0x00; r5.up == false; }
+    let r6 = Fp80Add(Fp80 { sign: 0, exp: 0x4026, sig: 0xF88D2A0000000000 }, Fp80 { sign: 1, exp: 0x3FFF, sig: 0x8000000000000000 }, true, 2, 2);
+    expect { r6.r.sign == 0; r6.r.exp == 0x4026; r6.r.sig == 0xF88D2A0001000000; r6.flags == 0x00; r6.up == false; }
+    let r7 = Fp80Add(Fp80 { sign: 0, exp: 0x3FDA, sig: 0xEB04000000000000 }, Fp80 { sign: 1, exp: 0x3FE5, sig: 0xCF86809BDF147C13 }, true, 2, 2);
+    expect { r7.r.sign == 0; r7.r.exp == 0x3FE5; r7.r.sig == 0xCFA3E11BDF148000; r7.flags == 0x20; r7.up == true; }
+    let r8 = Fp80Add(Fp80 { sign: 1, exp: 0x3FFF, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x4029, sig: 0x8B34BD4098F3850F }, true, 2, 2);
+    expect { r8.r.sign == 1; r8.r.exp == 0x4029; r8.r.sig == 0x8B34BD4099138000; r8.flags == 0x20; r8.up == false; }
+    let r9 = Fp80Add(Fp80 { sign: 1, exp: 0x7FD5, sig: 0xEAA8E273A01721C4 }, Fp80 { sign: 0, exp: 0x7F98, sig: 0x8000010000000000 }, true, 2, 2);
+    expect { r9.r.sign == 1; r9.r.exp == 0x7FD5; r9.r.sig == 0xEAA8E273A0172000; r9.flags == 0x20; r9.up == false; }
+}
+
+test "x87 sub, rounding 2, precision 3" {
+    let r0 = Fp80Add(Fp80 { sign: 1, exp: 0x401E, sig: 0xDC2B7E3E1B871B0D }, Fp80 { sign: 1, exp: 0x0000, sig: 0x0000000000000000 }, true, 3, 2);
+    expect { r0.r.sign == 1; r0.r.exp == 0x401E; r0.r.sig == 0xDC2B7E3E1B871B0D; r0.flags == 0x00; r0.up == false; }
+    let r1 = Fp80Add(Fp80 { sign: 0, exp: 0x0032, sig: 0xAA05D2BDC0000000 }, Fp80 { sign: 1, exp: 0x0001, sig: 0xBCA1407F7C000000 }, true, 3, 2);
+    expect { r1.r.sign == 0; r1.r.exp == 0x0032; r1.r.sig == 0xAA05D2BDC0005E51; r1.flags == 0x20; r1.up == true; }
+    let r2 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000000 }, Fp80 { sign: 1, exp: 0x7FE4, sig: 0xA265CAC000000000 }, true, 3, 2);
+    expect { r2.r.sign == 0; r2.r.exp == 0x7FE4; r2.r.sig == 0xA265CAC000000000; r2.flags == 0x00; r2.up == false; }
+    let r3 = Fp80Add(Fp80 { sign: 0, exp: 0x0036, sig: 0xCF8EE10BABD20092 }, Fp80 { sign: 1, exp: 0x7FFF, sig: 0xE000000000000000 }, true, 3, 2);
+    expect { r3.r.sign == 1; r3.r.exp == 0x7FFF; r3.r.sig == 0xE000000000000000; r3.flags == 0x00; r3.up == false; }
+    let r4 = Fp80Add(Fp80 { sign: 0, exp: 0x3FF6, sig: 0x8FF7B651572BF415 }, Fp80 { sign: 0, exp: 0x7FCA, sig: 0x9619870237370925 }, true, 3, 2);
+    expect { r4.r.sign == 1; r4.r.exp == 0x7FCA; r4.r.sig == 0x9619870237370924; r4.flags == 0x20; r4.up == false; }
+    let r5 = Fp80Add(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000001 }, Fp80 { sign: 0, exp: 0x0033, sig: 0xEC181F7B93483149 }, true, 3, 2);
+    expect { r5.r.sign == 0; r5.r.exp == 0x7FFF; r5.r.sig == 0xC000000000000001; r5.flags == 0x01; r5.up == false; }
+    let r6 = Fp80Add(Fp80 { sign: 0, exp: 0x3FD9, sig: 0xFBD7AEF81BA0FD58 }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0xC000000000000000 }, true, 3, 2);
+    expect { r6.r.sign == 1; r6.r.exp == 0x3FFF; r6.r.sig == 0xBFFFFFFFFC10A144; r6.flags == 0x20; r6.up == false; }
+    let r7 = Fp80Add(Fp80 { sign: 1, exp: 0x2347, sig: 0x8776B39C27F228D2 }, Fp80 { sign: 0, exp: 0x401E, sig: 0xE8D7A72C19B5D1A8 }, true, 3, 2);
+    expect { r7.r.sign == 1; r7.r.exp == 0x401E; r7.r.sig == 0xE8D7A72C19B5D1A8; r7.flags == 0x20; r7.up == false; }
+    let r8 = Fp80Add(Fp80 { sign: 0, exp: 0x7FFF, sig: 0xA000000000000001 }, Fp80 { sign: 0, exp: 0x0FB3, sig: 0xAE756FD5D9B7C751 }, true, 3, 2);
+    expect { r8.r.sign == 0; r8.r.exp == 0x7FFF; r8.r.sig == 0xE000000000000001; r8.flags == 0x01; r8.up == false; }
+    let r9 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000093 }, Fp80 { sign: 0, exp: 0x0001, sig: 0x8000000000000000 }, true, 3, 2);
+    expect { r9.r.sign == 1; r9.r.exp == 0x0000; r9.r.sig == 0x7FFFFFFFFFFFFF6D; r9.flags == 0x02; r9.up == false; }
+}
+
+test "x87 sub, rounding 3, precision 0" {
+    let r0 = Fp80Add(Fp80 { sign: 1, exp: 0x4001, sig: 0x887C000000000000 }, Fp80 { sign: 0, exp: 0x3FF6, sig: 0xB609185B0C3CC849 }, true, 0, 3);
+    expect { r0.r.sign == 1; r0.r.exp == 0x4001; r0.r.sig == 0x8892C10000000000; r0.flags == 0x20; r0.up == false; }
+    let r1 = Fp80Add(Fp80 { sign: 1, exp: 0x4024, sig: 0x890E2C0D33A231D9 }, Fp80 { sign: 1, exp: 0x3FFB, sig: 0xF22A660000000000 }, true, 0, 3);
+    expect { r1.r.sign == 1; r1.r.exp == 0x4024; r1.r.sig == 0x890E2C0000000000; r1.flags == 0x20; r1.up == false; }
+    let r2 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000000 }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0xC000000000000000 }, true, 0, 3);
+    expect { r2.r.sign == 1; r2.r.exp == 0x3FFF; r2.r.sig == 0xC000000000000000; r2.flags == 0x00; r2.up == false; }
+    let r3 = Fp80Add(Fp80 { sign: 0, exp: 0x3FE2, sig: 0x94F78721AC982AB1 }, Fp80 { sign: 1, exp: 0x3FC9, sig: 0xBBC41DE2DA6C3D4B }, true, 0, 3);
+    expect { r3.r.sign == 0; r3.r.exp == 0x3FE2; r3.r.sig == 0x94F7870000000000; r3.flags == 0x20; r3.up == false; }
+    let r4 = Fp80Add(Fp80 { sign: 0, exp: 0x7FF2, sig: 0xC9E0000000000000 }, Fp80 { sign: 1, exp: 0x3FC3, sig: 0xD159DC91BAACA285 }, true, 0, 3);
+    expect { r4.r.sign == 0; r4.r.exp == 0x7FF2; r4.r.sig == 0xC9E0000000000000; r4.flags == 0x20; r4.up == false; }
+    let r5 = Fp80Add(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000400 }, Fp80 { sign: 0, exp: 0x3FCA, sig: 0xFFFFFFFFFFFFFFFF }, true, 0, 3);
+    expect { r5.r.sign == 0; r5.r.exp == 0x3FFE; r5.r.sig == 0xFFFFFF0000000000; r5.flags == 0x20; r5.up == false; }
+    let r6 = Fp80Add(Fp80 { sign: 0, exp: 0x4010, sig: 0xA41307A4FBC48012 }, Fp80 { sign: 1, exp: 0x0000, sig: 0x4625BEA5FC8FED7C }, true, 0, 3);
+    expect { r6.r.sign == 0; r6.r.exp == 0x4010; r6.r.sig == 0xA413070000000000; r6.flags == 0x22; r6.up == false; }
+    let r7 = Fp80Add(Fp80 { sign: 0, exp: 0x3FEA, sig: 0x8D17FD67D2216D34 }, Fp80 { sign: 1, exp: 0x0AB1, sig: 0xFF24A05945D09C44 }, true, 0, 3);
+    expect { r7.r.sign == 0; r7.r.exp == 0x3FEA; r7.r.sig == 0x8D17FD0000000000; r7.flags == 0x20; r7.up == false; }
+    let r8 = Fp80Add(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000010000000000 }, Fp80 { sign: 0, exp: 0x0000, sig: 0x7FFFFFFFFFFFFFFF }, true, 0, 3);
+    expect { r8.r.sign == 0; r8.r.exp == 0x3FFF; r8.r.sig == 0x8000000000000000; r8.flags == 0x22; r8.up == false; }
+    let r9 = Fp80Add(Fp80 { sign: 0, exp: 0x3FFC, sig: 0xE86B51A236261D61 }, Fp80 { sign: 1, exp: 0x3FD8, sig: 0xCE90BA978D151268 }, true, 0, 3);
+    expect { r9.r.sign == 0; r9.r.exp == 0x3FFC; r9.r.sig == 0xE86B510000000000; r9.flags == 0x20; r9.up == false; }
+}
+
+test "x87 sub, rounding 3, precision 2" {
+    let r0 = Fp80Add(Fp80 { sign: 1, exp: 0x0029, sig: 0x9D43AD0705B82C9B }, Fp80 { sign: 0, exp: 0x6EDE, sig: 0xD214A9110B4BF4B2 }, true, 2, 3);
+    expect { r0.r.sign == 1; r0.r.exp == 0x6EDE; r0.r.sig == 0xD214A9110B4BF000; r0.flags == 0x20; r0.up == false; }
+    let r1 = Fp80Add(Fp80 { sign: 0, exp: 0x4015, sig: 0xA9FF2CA75050525D }, Fp80 { sign: 0, exp: 0x4004, sig: 0xF5DF2DDD40000000 }, true, 2, 3);
+    expect { r1.r.sign == 0; r1.r.exp == 0x4015; r1.r.sig == 0xA9FEB1B7B961B000; r1.flags == 0x20; r1.up == false; }
+    let r2 = Fp80Add(Fp80 { sign: 0, exp: 0x0000, sig: 0x7FFFFFFFFFFFFFFF }, Fp80 { sign: 1, exp: 0x7FFF, sig: 0xE000000000000000 }, true, 2, 3);
+    expect { r2.r.sign == 1; r2.r.exp == 0x7FFF; r2.r.sig == 0xE000000000000000; r2.flags == 0x00; r2.up == false; }
+    let r3 = Fp80Add(Fp80 { sign: 0, exp: 0x3FBC, sig: 0xDFE44C356DA43AAE }, Fp80 { sign: 1, exp: 0x4006, sig: 0xDE344C4C463AA078 }, true, 2, 3);
+    expect { r3.r.sign == 0; r3.r.exp == 0x4006; r3.r.sig == 0xDE344C4C463AA000; r3.flags == 0x20; r3.up == false; }
+    let r4 = Fp80Add(Fp80 { sign: 1, exp: 0x401C, sig: 0xD7D346B7C8CE69A7 }, Fp80 { sign: 1, exp: 0x400D, sig: 0xD050F3CD2B943D30 }, true, 2, 3);
+    expect { r4.r.sign == 1; r4.r.exp == 0x401C; r4.r.sig == 0xD7D1A615E1341000; r4.flags == 0x20; r4.up == false; }
+    let r5 = Fp80Add(Fp80 { sign: 0, exp: 0x7FFF, sig: 0xC000000000000000 }, Fp80 { sign: 0, exp: 0x7FFF, sig: 0xA000000000000001 }, true, 2, 3);
+    expect { r5.r.sign == 0; r5.r.exp == 0x7FFF; r5.r.sig == 0xC000000000000000; r5.flags == 0x01; r5.up == false; }
+    let r6 = Fp80Add(Fp80 { sign: 1, exp: 0x3FEC, sig: 0xD132400000000000 }, Fp80 { sign: 1, exp: 0x4011, sig: 0x82F2D675F1F0BDB7 }, true, 2, 3);
+    expect { r6.r.sign == 0; r6.r.exp == 0x4011; r6.r.sig == 0x82F2D675EB672800; r6.flags == 0x20; r6.up == false; }
+    let r7 = Fp80Add(Fp80 { sign: 0, exp: 0x3FC9, sig: 0xBD2C45736339BE90 }, Fp80 { sign: 0, exp: 0x3FEB, sig: 0xE8F7788106B4E506 }, true, 2, 3);
+    expect { r7.r.sign == 1; r7.r.exp == 0x3FEB; r7.r.sig == 0xE8F77880D769D000; r7.flags == 0x20; r7.up == false; }
+    let r8 = Fp80Add(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000400 }, Fp80 { sign: 1, exp: 0x3FFF, sig: 0x8000000000000000 }, true, 2, 3);
+    expect { r8.r.sign == 0; r8.r.exp == 0x4000; r8.r.sig == 0x8000000000000000; r8.flags == 0x20; r8.up == false; }
+    let r9 = Fp80Add(Fp80 { sign: 1, exp: 0x3FE9, sig: 0x9FA66BB06352D5A8 }, Fp80 { sign: 0, exp: 0x3FB2, sig: 0xAE1C65C0A8038005 }, true, 2, 3);
+    expect { r9.r.sign == 1; r9.r.exp == 0x3FE9; r9.r.sig == 0x9FA66BB06352D000; r9.flags == 0x20; r9.up == false; }
+}
+
+test "x87 sub, rounding 3, precision 3" {
+    let r0 = Fp80Add(Fp80 { sign: 1, exp: 0x0044, sig: 0xBCC2387C600EF0C7 }, Fp80 { sign: 1, exp: 0x4020, sig: 0xA5173B164A32A7BB }, true, 3, 3);
+    expect { r0.r.sign == 0; r0.r.exp == 0x4020; r0.r.sig == 0xA5173B164A32A7BA; r0.flags == 0x20; r0.up == false; }
+    let r1 = Fp80Add(Fp80 { sign: 1, exp: 0x4015, sig: 0xC58EB00000000000 }, Fp80 { sign: 0, exp: 0x3FE9, sig: 0x9E127B928ACA035C }, true, 3, 3);
+    expect { r1.r.sign == 1; r1.r.exp == 0x4015; r1.r.sig == 0xC58EB0000009E127; r1.flags == 0x20; r1.up == false; }
+    let r2 = Fp80Add(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x0000, sig: 0x8000000000000000 }, true, 3, 3);
+    expect { r2.r.sign == 0; r2.r.exp == 0x7FFF; r2.r.sig == 0x8000000000000000; r2.flags == 0x02; r2.up == false; }
+    let r3 = Fp80Add(Fp80 { sign: 1, exp: 0x7FE5, sig: 0xA48B72EBE0234A19 }, Fp80 { sign: 1, exp: 0x4011, sig: 0x9DBA33B7FD80FB4D }, true, 3, 3);
+    expect { r3.r.sign == 1; r3.r.exp == 0x7FE5; r3.r.sig == 0xA48B72EBE0234A18; r3.flags == 0x20; r3.up == false; }
+    let r4 = Fp80Add(Fp80 { sign: 0, exp: 0x3FEF, sig: 0xCAF60AA0D6CCB929 }, Fp80 { sign: 1, exp: 0x3FF1, sig: 0xD931BAA70F389917 }, true, 3, 3);
+    expect { r4.r.sign == 0; r4.r.exp == 0x3FF2; r4.r.sig == 0x85F79EA7A275E3B0; r4.flags == 0x20; r4.up == false; }
+    let r5 = Fp80Add(Fp80 { sign: 0, exp: 0x7FFF, sig: 0xC000000000000000 }, Fp80 { sign: 0, exp: 0x7FFF, sig: 0xA000000000000001 }, true, 3, 3);
+    expect { r5.r.sign == 0; r5.r.exp == 0x7FFF; r5.r.sig == 0xC000000000000000; r5.flags == 0x01; r5.up == false; }
+    let r6 = Fp80Add(Fp80 { sign: 0, exp: 0x400A, sig: 0xB6F57CFA28000000 }, Fp80 { sign: 0, exp: 0x4020, sig: 0x8E32BF6800000000 }, true, 3, 3);
+    expect { r6.r.sign == 1; r6.r.exp == 0x4020; r6.r.sig == 0x8E32BC8C2A0C1760; r6.flags == 0x00; r6.up == false; }
+    let r7 = Fp80Add(Fp80 { sign: 1, exp: 0x3FE9, sig: 0xB41891743478FC94 }, Fp80 { sign: 0, exp: 0x3FF4, sig: 0xB04B9A9465137342 }, true, 3, 3);
+    expect { r7.r.sign == 1; r7.r.exp == 0x3FF4; r7.r.sig == 0xB0621DA6939A0261; r7.flags == 0x20; r7.up == false; }
+    let r8 = Fp80Add(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000001 }, Fp80 { sign: 0, exp: 0x7FFF, sig: 0xA000000000000001 }, true, 3, 3);
+    expect { r8.r.sign == 0; r8.r.exp == 0x7FFF; r8.r.sig == 0xE000000000000001; r8.flags == 0x01; r8.up == false; }
+    let r9 = Fp80Add(Fp80 { sign: 1, exp: 0x402C, sig: 0xDC5A19144EF25A39 }, Fp80 { sign: 0, exp: 0x3FFE, sig: 0xA13B4569135B4223 }, true, 3, 3);
+    expect { r9.r.sign == 1; r9.r.exp == 0x402C; r9.r.sig == 0xDC5A19144EF4DF26; r9.flags == 0x20; r9.up == false; }
+}
+
+test "x87 mul, rounding 0, precision 0" {
+    let r0 = Fp80Mul(Fp80 { sign: 0, exp: 0x4044, sig: 0x8D54C98E7C870A76 }, Fp80 { sign: 1, exp: 0x0035, sig: 0xF47C42F1F716D2F6 }, 0, 0);
+    expect { r0.r.sign == 1; r0.r.exp == 0x007B; r0.r.sig == 0x86F96A0000000000; r0.flags == 0x20; r0.up == false; }
+    let r1 = Fp80Mul(Fp80 { sign: 0, exp: 0x7FFE, sig: 0xFFFFFFFFFFFFFFFF }, Fp80 { sign: 1, exp: 0x0000, sig: 0x000000000003C512 }, 0, 0);
+    expect { r1.r.sign == 1; r1.r.exp == 0x3FD3; r1.r.sig == 0xF144800000000000; r1.flags == 0x22; r1.up == true; }
+    let r2 = Fp80Mul(Fp80 { sign: 1, exp: 0x402C, sig: 0xC020F64918B5E16C }, Fp80 { sign: 0, exp: 0x3FFE, sig: 0xFFFFFFFFFFFFFFFF }, 0, 0);
+    expect { r2.r.sign == 1; r2.r.exp == 0x402C; r2.r.sig == 0xC020F60000000000; r2.flags == 0x20; r2.up == false; }
+    let r3 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FC9, sig: 0xCD932F0DE27DB6DB }, Fp80 { sign: 1, exp: 0x0000, sig: 0x0000000000000018 }, 0, 0);
+    expect { r3.r.sign == 1; r3.r.exp == 0x0000; r3.r.sig == 0x0000000000000000; r3.flags == 0x32; r3.up == false; }
+    let r4 = Fp80Mul(Fp80 { sign: 0, exp: 0x0000, sig: 0x7FFFFFFFFFFFFFFF }, Fp80 { sign: 1, exp: 0x400D, sig: 0xBA5DEE8D2624AF37 }, 0, 0);
+    expect { r4.r.sign == 1; r4.r.exp == 0x000F; r4.r.sig == 0xBA5DEF0000000000; r4.flags == 0x22; r4.up == true; }
+    let r5 = Fp80Mul(Fp80 { sign: 0, exp: 0x7FD1, sig: 0x9FC059311B3BDE48 }, Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000001 }, 0, 0);
+    expect { r5.r.sign == 0; r5.r.exp == 0x3F94; r5.r.sig == 0x9FC0590000000000; r5.flags == 0x22; r5.up == false; }
+    let r6 = Fp80Mul(Fp80 { sign: 1, exp: 0x403E, sig: 0xA3B678BC095622B4 }, Fp80 { sign: 1, exp: 0x0000, sig: 0x0032DB484AF8EAD0 }, 0, 0);
+    expect { r6.r.sign == 0; r6.r.exp == 0x0037; r6.r.sig == 0x82177C0000000000; r6.flags == 0x22; r6.up == true; }
+    let r7 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000010000000000 }, Fp80 { sign: 0, exp: 0x004A, sig: 0xB8DF644700000000 }, 0, 0);
+    expect { r7.r.sign == 0; r7.r.exp == 0x004A; r7.r.sig == 0xB8DF660000000000; r7.flags == 0x20; r7.up == true; }
+    let r8 = Fp80Mul(Fp80 { sign: 1, exp: 0x403C, sig: 0xCE67CB807C9263B0 }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000000 }, 0, 0);
+    expect { r8.r.sign == 1; r8.r.exp == 0x403C; r8.r.sig == 0xCE67CC0000000000; r8.flags == 0x20; r8.up == true; }
+    let r9 = Fp80Mul(Fp80 { sign: 0, exp: 0x4008, sig: 0x8888000000000000 }, Fp80 { sign: 0, exp: 0x3FD2, sig: 0xDE57CB88D75CDD9E }, 0, 0);
+    expect { r9.r.sign == 0; r9.r.exp == 0x3FDB; r9.r.sig == 0xED29860000000000; r9.flags == 0x20; r9.up == true; }
+}
+
+test "x87 mul, rounding 0, precision 2" {
+    let r0 = Fp80Mul(Fp80 { sign: 1, exp: 0x400A, sig: 0xAFB5978000000000 }, Fp80 { sign: 0, exp: 0x401B, sig: 0xF6F7C0B080000000 }, 2, 0);
+    expect { r0.r.sign == 1; r0.r.exp == 0x4027; r0.r.sig == 0xA9828C0B82D2F000; r0.flags == 0x20; r0.up == false; }
+    let r1 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FFE, sig: 0xFFFFFFFFFFFFFFFF }, Fp80 { sign: 0, exp: 0x0048, sig: 0xF7D0000000000000 }, 2, 0);
+    expect { r1.r.sign == 0; r1.r.exp == 0x0048; r1.r.sig == 0xF7D0000000000000; r1.flags == 0x20; r1.up == true; }
+    let r2 = Fp80Mul(Fp80 { sign: 0, exp: 0x7FD0, sig: 0xED40265A6C637BF6 }, Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000001 }, 2, 0);
+    expect { r2.r.sign == 0; r2.r.exp == 0x3F93; r2.r.sig == 0xED40265A6C637800; r2.flags == 0x22; r2.up == false; }
+    let r3 = Fp80Mul(Fp80 { sign: 0, exp: 0x0047, sig: 0xBFCC0C3785916671 }, Fp80 { sign: 1, exp: 0x0006, sig: 0xC313AEC089EA0B67 }, 2, 0);
+    expect { r3.r.sign == 1; r3.r.exp == 0x0000; r3.r.sig == 0x0000000000000000; r3.flags == 0x30; r3.up == false; }
+    let r4 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FFF, sig: 0xC000000000000000 }, Fp80 { sign: 1, exp: 0x3FD5, sig: 0x93570361EFD5596E }, 2, 0);
+    expect { r4.r.sign == 1; r4.r.exp == 0x3FD5; r4.r.sig == 0xDD028512E7C00800; r4.flags == 0x20; r4.up == true; }
+    let r5 = Fp80Mul(Fp80 { sign: 1, exp: 0x0013, sig: 0x92F905F600000000 }, Fp80 { sign: 0, exp: 0x7FFF, sig: 0xC000000000000000 }, 2, 0);
+    expect { r5.r.sign == 0; r5.r.exp == 0x7FFF; r5.r.sig == 0xC000000000000000; r5.flags == 0x00; r5.up == false; }
+    let r6 = Fp80Mul(Fp80 { sign: 0, exp: 0x7FC6, sig: 0xB9C6A5EE81B95052 }, Fp80 { sign: 0, exp: 0x0009, sig: 0xADF69D3B1F4A65F3 }, 2, 0);
+    expect { r6.r.sign == 0; r6.r.exp == 0x3FD0; r6.r.sig == 0xFC7C6A3EB836E800; r6.flags == 0x20; r6.up == true; }
+    let r7 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FFF, sig: 0xC000000000000000 }, Fp80 { sign: 0, exp: 0x7FB0, sig: 0xD87ADC0000000000 }, 2, 0);
+    expect { r7.r.sign == 0; r7.r.exp == 0x7FB1; r7.r.sig == 0xA25C250000000000; r7.flags == 0x00; r7.up == false; }
+    let r8 = Fp80Mul(Fp80 { sign: 0, exp: 0x4019, sig: 0xB34F9D58A896D3D2 }, Fp80 { sign: 0, exp: 0x7FFF, sig: 0xA000000000000001 }, 2, 0);
+    expect { r8.r.sign == 0; r8.r.exp == 0x7FFF; r8.r.sig == 0xE000000000000001; r8.flags == 0x01; r8.up == false; }
+    let r9 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FDD, sig: 0x8F06000000000000 }, Fp80 { sign: 1, exp: 0x7FB0, sig: 0x9CF756E16DBFB139 }, 2, 0);
+    expect { r9.r.sign == 1; r9.r.exp == 0x7F8E; r9.r.sig == 0xAF63AEA7EB2D5000; r9.flags == 0x20; r9.up == true; }
+}
+
+test "x87 mul, rounding 0, precision 3" {
+    let r0 = Fp80Mul(Fp80 { sign: 1, exp: 0x4000, sig: 0xF9A00E05BEB6EA66 }, Fp80 { sign: 0, exp: 0x7FEE, sig: 0xA288000000000000 }, 3, 0);
+    expect { r0.r.sign == 1; r0.r.exp == 0x7FF0; r0.r.sig == 0x9E7BE5E715BD1181; r0.flags == 0x20; r0.up == false; }
+    let r1 = Fp80Mul(Fp80 { sign: 0, exp: 0x0000, sig: 0x7FFFFFFFFFFFFFFF }, Fp80 { sign: 0, exp: 0x403F, sig: 0xE225698F31036E0C }, 3, 0);
+    expect { r1.r.sign == 0; r1.r.exp == 0x0041; r1.r.sig == 0xE225698F31036E0A; r1.flags == 0x22; r1.up == false; }
+    let r2 = Fp80Mul(Fp80 { sign: 1, exp: 0x3FC3, sig: 0xCBBD900000000000 }, Fp80 { sign: 0, exp: 0x3FFE, sig: 0xFFFFFFFFFFFFFFFF }, 3, 0);
+    expect { r2.r.sign == 1; r2.r.exp == 0x3FC3; r2.r.sig == 0xCBBD8FFFFFFFFFFF; r2.flags == 0x20; r2.up == false; }
+    let r3 = Fp80Mul(Fp80 { sign: 0, exp: 0x0003, sig: 0xB4CC5D0290AB0AA3 }, Fp80 { sign: 1, exp: 0x4009, sig: 0xF3BD985AB30F5670 }, 3, 0);
+    expect { r3.r.sign == 1; r3.r.exp == 0x000E; r3.r.sig == 0xAC23E2C37FBF1C3A; r3.flags == 0x20; r3.up == true; }
+    let r4 = Fp80Mul(Fp80 { sign: 1, exp: 0x0000, sig: 0x0000000000000000 }, Fp80 { sign: 0, exp: 0x7FEE, sig: 0xF2AA2731EFE9C192 }, 3, 0);
+    expect { r4.r.sign == 1; r4.r.exp == 0x0000; r4.r.sig == 0x0000000000000000; r4.flags == 0x00; r4.up == false; }
+    let r5 = Fp80Mul(Fp80 { sign: 0, exp: 0x0000, sig: 0x000000D851B0D797 }, Fp80 { sign: 0, exp: 0x0001, sig: 0xFFFFFFFFFFFFFFFF }, 3, 0);
+    expect { r5.r.sign == 0; r5.r.exp == 0x0000; r5.r.sig == 0x0000000000000000; r5.flags == 0x32; r5.up == false; }
+    let r6 = Fp80Mul(Fp80 { sign: 1, exp: 0x0035, sig: 0xAA0C615D42C8055D }, Fp80 { sign: 0, exp: 0x0050, sig: 0xECD51AEA5D8DD5F4 }, 3, 0);
+    expect { r6.r.sign == 1; r6.r.exp == 0x0000; r6.r.sig == 0x0000000000000000; r6.flags == 0x30; r6.up == false; }
+    let r7 = Fp80Mul(Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000000 }, Fp80 { sign: 1, exp: 0x4003, sig: 0xAFED000000000000 }, 3, 0);
+    expect { r7.r.sign == 1; r7.r.exp == 0x0000; r7.r.sig == 0x0000000000000000; r7.flags == 0x00; r7.up == false; }
+    let r8 = Fp80Mul(Fp80 { sign: 0, exp: 0x7FF1, sig: 0xE8C670D112CAEFA9 }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000000 }, 3, 0);
+    expect { r8.r.sign == 0; r8.r.exp == 0x7FF1; r8.r.sig == 0xE8C670D112CAEFA9; r8.flags == 0x00; r8.up == false; }
+    let r9 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FD0, sig: 0xE2DA8355FE3073FF }, Fp80 { sign: 0, exp: 0x7FF9, sig: 0xF6E396540ACAA5A6 }, 3, 0);
+    expect { r9.r.sign == 0; r9.r.exp == 0x7FCB; r9.r.sig == 0xDAC7A72D99BA8BED; r9.flags == 0x20; r9.up == true; }
+}
+
+test "x87 mul, rounding 1, precision 0" {
+    let r0 = Fp80Mul(Fp80 { sign: 1, exp: 0x000B, sig: 0xDEB52423BC5D39DA }, Fp80 { sign: 0, exp: 0x66FC, sig: 0xE951800000000000 }, 0, 1);
+    expect { r0.r.sign == 1; r0.r.exp == 0x2709; r0.r.sig == 0xCAF9C50000000000; r0.flags == 0x20; r0.up == true; }
+    let r1 = Fp80Mul(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000001 }, Fp80 { sign: 1, exp: 0x3FFF, sig: 0x8000000000000000 }, 0, 1);
+    expect { r1.r.sign == 0; r1.r.exp == 0x7FFF; r1.r.sig == 0xC000000000000001; r1.flags == 0x01; r1.up == false; }
+    let r2 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FF4, sig: 0xFF0B4E7AD5DBBC58 }, Fp80 { sign: 0, exp: 0x7FCE, sig: 0xD060000000000000 }, 0, 1);
+    expect { r2.r.sign == 0; r2.r.exp == 0x7FC4; r2.r.sig == 0xCF98D40000000000; r2.flags == 0x20; r2.up == false; }
+    let r3 = Fp80Mul(Fp80 { sign: 0, exp: 0x0016, sig: 0xC2395FE6199B4AD0 }, Fp80 { sign: 1, exp: 0x422B, sig: 0x987D3E410CEBCDD6 }, 0, 1);
+    expect { r3.r.sign == 1; r3.r.exp == 0x0242; r3.r.sig == 0xE7622D0000000000; r3.flags == 0x20; r3.up == true; }
+    let r4 = Fp80Mul(Fp80 { sign: 0, exp: 0x0000, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x0001, sig: 0x8000000000000000 }, 0, 1);
+    expect { r4.r.sign == 0; r4.r.exp == 0x0000; r4.r.sig == 0x0000000000000000; r4.flags == 0x32; r4.up == false; }
+    let r5 = Fp80Mul(Fp80 { sign: 1, exp: 0x3FE4, sig: 0x96E7AD0E5875AC40 }, Fp80 { sign: 1, exp: 0x400D, sig: 0xCBA446CC83E28891 }, 0, 1);
+    expect { r5.r.sign == 0; r5.r.exp == 0x3FF2; r5.r.sig == 0xF015180000000000; r5.flags == 0x20; r5.up == false; }
+    let r6 = Fp80Mul(Fp80 { sign: 0, exp: 0x7FED, sig: 0x87F7CC51638E318D }, Fp80 { sign: 1, exp: 0x7FD0, sig: 0xF829AD9000000000 }, 0, 1);
+    expect { r6.r.sign == 1; r6.r.exp == 0x7FFF; r6.r.sig == 0x8000000000000000; r6.flags == 0x28; r6.up == true; }
+    let r7 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000010000000000 }, Fp80 { sign: 0, exp: 0x0000, sig: 0x7FFFFFFFFFFFFFFF }, 0, 1);
+    expect { r7.r.sign == 0; r7.r.exp == 0x0001; r7.r.sig == 0x8000000000000000; r7.flags == 0x22; r7.up == false; }
+    let r8 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FF6, sig: 0xDCA58A2C14C81A75 }, Fp80 { sign: 0, exp: 0x4030, sig: 0x8C64F96771FA7F2F }, 0, 1);
+    expect { r8.r.sign == 0; r8.r.exp == 0x4027; r8.r.sig == 0xF2031E0000000000; r8.flags == 0x20; r8.up == false; }
+    let r9 = Fp80Mul(Fp80 { sign: 1, exp: 0x3FC9, sig: 0xF65A35E08C8D50DF }, Fp80 { sign: 1, exp: 0x0043, sig: 0x80AE800000000000 }, 0, 1);
+    expect { r9.r.sign == 0; r9.r.exp == 0x000D; r9.r.sig == 0xF7AA0E0000000000; r9.flags == 0x20; r9.up == false; }
+}
+
+test "x87 mul, rounding 1, precision 2" {
+    let r0 = Fp80Mul(Fp80 { sign: 0, exp: 0x7FB6, sig: 0xDF7B5E9DD3945AC5 }, Fp80 { sign: 0, exp: 0x403A, sig: 0xC76AC7819FDC8B82 }, 2, 1);
+    expect { r0.r.sign == 0; r0.r.exp == 0x7FF2; r0.r.sig == 0xAE161DCBEC177000; r0.flags == 0x20; r0.up == false; }
+    let r1 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x0001, sig: 0x8000000000000000 }, 2, 1);
+    expect { r1.r.sign == 0; r1.r.exp == 0x0001; r1.r.sig == 0x8000000000000000; r1.flags == 0x00; r1.up == false; }
+    let r2 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FBA, sig: 0xD904000000000000 }, Fp80 { sign: 0, exp: 0x3FDD, sig: 0xB47CD1AF637E581A }, 2, 1);
+    expect { r2.r.sign == 0; r2.r.exp == 0x3F99; r2.r.sig == 0x99009FB0F213A000; r2.flags == 0x20; r2.up == false; }
+    let r3 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FD8, sig: 0xD128D2B8AA6A689B }, Fp80 { sign: 0, exp: 0x55A2, sig: 0x92A7F951CD738400 }, 2, 1);
+    expect { r3.r.sign == 0; r3.r.exp == 0x557B; r3.r.sig == 0xEFA50B04A4C86800; r3.flags == 0x20; r3.up == false; }
+    let r4 = Fp80Mul(Fp80 { sign: 0, exp: 0x7FFE, sig: 0xFFFFFFFFFFFFFFFF }, Fp80 { sign: 1, exp: 0x0000, sig: 0x0000000000000000 }, 2, 1);
+    expect { r4.r.sign == 1; r4.r.exp == 0x0000; r4.r.sig == 0x0000000000000000; r4.flags == 0x00; r4.up == false; }
+    let r5 = Fp80Mul(Fp80 { sign: 0, exp: 0x4044, sig: 0xC2B2EAC5200517E8 }, Fp80 { sign: 0, exp: 0x4011, sig: 0xFAB4BBE180000000 }, 2, 1);
+    expect { r5.r.sign == 0; r5.r.exp == 0x4057; r5.r.sig == 0xBEAC2DF5C5F74000; r5.flags == 0x20; r5.up == false; }
+    let r6 = Fp80Mul(Fp80 { sign: 1, exp: 0x669E, sig: 0xCB67DA74937863AE }, Fp80 { sign: 0, exp: 0x338D, sig: 0xAC6EAE2E00000000 }, 2, 1);
+    expect { r6.r.sign == 1; r6.r.exp == 0x5A2D; r6.r.sig == 0x8901B7CB5450C000; r6.flags == 0x20; r6.up == true; }
+    let r7 = Fp80Mul(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000001 }, Fp80 { sign: 0, exp: 0x4000, sig: 0x4000000000000000 }, 2, 1);
+    expect { r7.r.sign == 1; r7.r.exp == 0x7FFF; r7.r.sig == 0xC000000000000000; r7.flags == 0x01; r7.up == false; }
+    let r8 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FDF, sig: 0xB353ED847699C285 }, Fp80 { sign: 1, exp: 0x3FDD, sig: 0xF484C612F972E68C }, 2, 1);
+    expect { r8.r.sign == 1; r8.r.exp == 0x3FBE; r8.r.sig == 0xAB490068EDB00000; r8.flags == 0x20; r8.up == true; }
+    let r9 = Fp80Mul(Fp80 { sign: 1, exp: 0x0000, sig: 0x0000000035F7B59E }, Fp80 { sign: 1, exp: 0x3FEE, sig: 0xBEA66942EA3CF913 }, 2, 1);
+    expect { r9.r.sign == 0; r9.r.exp == 0x0000; r9.r.sig == 0x0000000000002800; r9.flags == 0x32; r9.up == false; }
+}
+
+test "x87 mul, rounding 1, precision 3" {
+    let r0 = Fp80Mul(Fp80 { sign: 1, exp: 0x7FE2, sig: 0xEF26D0200B00EA63 }, Fp80 { sign: 1, exp: 0x7FC7, sig: 0xA715C663E1A9F64C }, 3, 1);
+    expect { r0.r.sign == 0; r0.r.exp == 0x7FFE; r0.r.sig == 0xFFFFFFFFFFFFFFFF; r0.flags == 0x28; r0.up == false; }
+    let r1 = Fp80Mul(Fp80 { sign: 1, exp: 0x7FFF, sig: 0xE000000000000000 }, Fp80 { sign: 1, exp: 0x7FFF, sig: 0xE000000000000000 }, 3, 1);
+    expect { r1.r.sign == 1; r1.r.exp == 0x7FFF; r1.r.sig == 0xE000000000000000; r1.flags == 0x00; r1.up == false; }
+    let r2 = Fp80Mul(Fp80 { sign: 1, exp: 0x3FD0, sig: 0xA740000000000000 }, Fp80 { sign: 0, exp: 0x0000, sig: 0x000000000D7BE954 }, 3, 1);
+    expect { r2.r.sign == 1; r2.r.exp == 0x0000; r2.r.sig == 0x0000000000000001; r2.flags == 0x32; r2.up == true; }
+    let r3 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FC3, sig: 0xB28AB29CF7CF83D1 }, Fp80 { sign: 1, exp: 0x4024, sig: 0xF8A0ACAE476FEB19 }, 3, 1);
+    expect { r3.r.sign == 1; r3.r.exp == 0x3FE9; r3.r.sig == 0xAD666C266E454C39; r3.flags == 0x20; r3.up == true; }
+    let r4 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FFE, sig: 0xFFFFFFFFFFFFFFFF }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000000 }, 3, 1);
+    expect { r4.r.sign == 0; r4.r.exp == 0x3FFE; r4.r.sig == 0xFFFFFFFFFFFFFFFF; r4.flags == 0x00; r4.up == false; }
+    let r5 = Fp80Mul(Fp80 { sign: 0, exp: 0x4040, sig: 0xAD554D134B1C1B1B }, Fp80 { sign: 1, exp: 0x0000, sig: 0x00000135A1AD5297 }, 3, 1);
+    expect { r5.r.sign == 1; r5.r.exp == 0x002B; r5.r.sig == 0xD1A56E08537133CC; r5.flags == 0x22; r5.up == true; }
+    let r6 = Fp80Mul(Fp80 { sign: 0, exp: 0x4039, sig: 0xC74E6C37881FA87B }, Fp80 { sign: 0, exp: 0x7FD3, sig: 0xBEAA111CDAAC6F1F }, 3, 1);
+    expect { r6.r.sign == 0; r6.r.exp == 0x7FFE; r6.r.sig == 0xFFFFFFFFFFFFFFFF; r6.flags == 0x28; r6.up == false; }
+    let r7 = Fp80Mul(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000001 }, Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000000 }, 3, 1);
+    expect { r7.r.sign == 0; r7.r.exp == 0x7FFF; r7.r.sig == 0xC000000000000001; r7.flags == 0x01; r7.up == false; }
+    let r8 = Fp80Mul(Fp80 { sign: 1, exp: 0x7FE7, sig: 0xDFD4C24CCAAAD4E9 }, Fp80 { sign: 0, exp: 0x3FD4, sig: 0xE1E1BC88D8A3FD9D }, 3, 1);
+    expect { r8.r.sign == 1; r8.r.exp == 0x7FBD; r8.r.sig == 0xC57F5D9C28C0C90F; r8.flags == 0x20; r8.up == true; }
+    let r9 = Fp80Mul(Fp80 { sign: 1, exp: 0x7FF1, sig: 0x84747A2720000000 }, Fp80 { sign: 1, exp: 0x0027, sig: 0xA17639D8BE53223B }, 3, 1);
+    expect { r9.r.sign == 0; r9.r.exp == 0x4019; r9.r.sig == 0xA714D8E1FA37FA8B; r9.flags == 0x20; r9.up == false; }
+}
+
+test "x87 mul, rounding 2, precision 0" {
+    let r0 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FDC, sig: 0x83F9800000000000 }, Fp80 { sign: 0, exp: 0x4000, sig: 0x4000000000000000 }, 0, 2);
+    expect { r0.r.sign == 1; r0.r.exp == 0x7FFF; r0.r.sig == 0xC000000000000000; r0.flags == 0x01; r0.up == false; }
+    let r1 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000010000000000 }, Fp80 { sign: 1, exp: 0x3FFC, sig: 0xB22B04F71CB3A8B9 }, 0, 2);
+    expect { r1.r.sign == 1; r1.r.exp == 0x3FFC; r1.r.sig == 0xB22B060000000000; r1.flags == 0x20; r1.up == false; }
+    let r2 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FEF, sig: 0xE158747005495B99 }, Fp80 { sign: 0, exp: 0x3063, sig: 0x924737C007662D2D }, 0, 2);
+    expect { r2.r.sign == 0; r2.r.exp == 0x3054; r2.r.sig == 0x80C3240000000000; r2.flags == 0x20; r2.up == true; }
+    let r3 = Fp80Mul(Fp80 { sign: 1, exp: 0x4021, sig: 0xCA5F734C98ECE767 }, Fp80 { sign: 0, exp: 0x0000, sig: 0x7FFFFFFFFFFFFFFF }, 0, 2);
+    expect { r3.r.sign == 1; r3.r.exp == 0x0023; r3.r.sig == 0xCA5F730000000000; r3.flags == 0x22; r3.up == false; }
+    let r4 = Fp80Mul(Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000001 }, Fp80 { sign: 0, exp: 0x4038, sig: 0xE8CCBAA5E206DDB5 }, 0, 2);
+    expect { r4.r.sign == 0; r4.r.exp == 0x0000; r4.r.sig == 0x03A3330000000000; r4.flags == 0x32; r4.up == true; }
+    let r5 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FC4, sig: 0x94FA18CAB13C139E }, Fp80 { sign: 0, exp: 0x0030, sig: 0x96D4000000000000 }, 0, 2);
+    expect { r5.r.sign == 0; r5.r.exp == 0x0000; r5.r.sig == 0x000AF90000000000; r5.flags == 0x30; r5.up == true; }
+    let r6 = Fp80Mul(Fp80 { sign: 0, exp: 0x0000, sig: 0x000000000000013B }, Fp80 { sign: 0, exp: 0x7FFF, sig: 0xA000000000000001 }, 0, 2);
+    expect { r6.r.sign == 0; r6.r.exp == 0x7FFF; r6.r.sig == 0xE000000000000001; r6.flags == 0x01; r6.up == false; }
+    let r7 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000010000000000 }, Fp80 { sign: 0, exp: 0x401B, sig: 0x8194000000000000 }, 0, 2);
+    expect { r7.r.sign == 0; r7.r.exp == 0x401B; r7.r.sig == 0x8194020000000000; r7.flags == 0x20; r7.up == true; }
+    let r8 = Fp80Mul(Fp80 { sign: 0, exp: 0x7FDE, sig: 0xFB78AE4200000000 }, Fp80 { sign: 1, exp: 0x7FDF, sig: 0xA720000000000000 }, 0, 2);
+    expect { r8.r.sign == 1; r8.r.exp == 0x7FFE; r8.r.sig == 0xFFFFFF0000000000; r8.flags == 0x28; r8.up == false; }
+    let r9 = Fp80Mul(Fp80 { sign: 1, exp: 0x0000, sig: 0x0005216CFE1F6E7E }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000400 }, 0, 2);
+    expect { r9.r.sign == 1; r9.r.exp == 0x0000; r9.r.sig == 0x0005210000000000; r9.flags == 0x32; r9.up == false; }
+}
+
+test "x87 mul, rounding 2, precision 2" {
+    let r0 = Fp80Mul(Fp80 { sign: 0, exp: 0x400D, sig: 0xC976F80000000000 }, Fp80 { sign: 1, exp: 0x3FFF, sig: 0x8000000000000000 }, 2, 2);
+    expect { r0.r.sign == 1; r0.r.exp == 0x400D; r0.r.sig == 0xC976F80000000000; r0.flags == 0x00; r0.up == false; }
+    let r1 = Fp80Mul(Fp80 { sign: 1, exp: 0x3FFF, sig: 0x8000000000000000 }, Fp80 { sign: 1, exp: 0x000C, sig: 0xF4D40622A0365A22 }, 2, 2);
+    expect { r1.r.sign == 0; r1.r.exp == 0x000C; r1.r.sig == 0xF4D40622A0366000; r1.flags == 0x20; r1.up == true; }
+    let r2 = Fp80Mul(Fp80 { sign: 1, exp: 0x7FB3, sig: 0xD6B2CC1803054888 }, Fp80 { sign: 1, exp: 0x4034, sig: 0xBE74A2BD54E8FC90 }, 2, 2);
+    expect { r2.r.sign == 0; r2.r.exp == 0x7FE9; r2.r.sig == 0x9FBA84FA3B7D4000; r2.flags == 0x20; r2.up == true; }
+    let r3 = Fp80Mul(Fp80 { sign: 1, exp: 0x4044, sig: 0xD046C30D623CDE9E }, Fp80 { sign: 0, exp: 0x0001, sig: 0x8000000000000000 }, 2, 2);
+    expect { r3.r.sign == 1; r3.r.exp == 0x0046; r3.r.sig == 0xD046C30D623CD800; r3.flags == 0x20; r3.up == false; }
+    let r4 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000001 }, Fp80 { sign: 1, exp: 0x3FDE, sig: 0xE0284D6CF61DE2D6 }, 2, 2);
+    expect { r4.r.sign == 1; r4.r.exp == 0x3FDE; r4.r.sig == 0xE0284D6CF61DE000; r4.flags == 0x20; r4.up == false; }
+    let r5 = Fp80Mul(Fp80 { sign: 1, exp: 0x4000, sig: 0xF7F0000000000000 }, Fp80 { sign: 1, exp: 0x4021, sig: 0xFDD331BAFA377CD9 }, 2, 2);
+    expect { r5.r.sign == 0; r5.r.exp == 0x4023; r5.r.sig == 0xF5D4BAFA06B62000; r5.flags == 0x20; r5.up == true; }
+    let r6 = Fp80Mul(Fp80 { sign: 1, exp: 0x3FFC, sig: 0x8E5574CF80000000 }, Fp80 { sign: 0, exp: 0x0001, sig: 0x8000000000000000 }, 2, 2);
+    expect { r6.r.sign == 1; r6.r.exp == 0x0000; r6.r.sig == 0x11CAAE99F0000000; r6.flags == 0x00; r6.up == false; }
+    let r7 = Fp80Mul(Fp80 { sign: 1, exp: 0x3FFF, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x400B, sig: 0xB198423419A18C05 }, 2, 2);
+    expect { r7.r.sign == 1; r7.r.exp == 0x400B; r7.r.sig == 0xB198423419A18800; r7.flags == 0x20; r7.up == false; }
+    let r8 = Fp80Mul(Fp80 { sign: 0, exp: 0x4043, sig: 0x8FA4E6C49D71AAA6 }, Fp80 { sign: 0, exp: 0x3FE7, sig: 0x95D476ED5F775FD1 }, 2, 2);
+    expect { r8.r.sign == 0; r8.r.exp == 0x402B; r8.r.sig == 0xA82463357C1E0000; r8.flags == 0x20; r8.up == true; }
+    let r9 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FE0, sig: 0xAA17957D976906A8 }, Fp80 { sign: 0, exp: 0x0001, sig: 0xFFFFFFFFFFFFFFFF }, 2, 2);
+    expect { r9.r.sign == 0; r9.r.exp == 0x0000; r9.r.sig == 0x00000002A85E5800; r9.flags == 0x30; r9.up == true; }
+}
+
+test "x87 mul, rounding 2, precision 3" {
+    let r0 = Fp80Mul(Fp80 { sign: 0, exp: 0x0000, sig: 0x1F5A732BCDAD26B3 }, Fp80 { sign: 0, exp: 0x0001, sig: 0xFFFFFFFFFFFFFFFF }, 3, 2);
+    expect { r0.r.sign == 0; r0.r.exp == 0x0000; r0.r.sig == 0x0000000000000001; r0.flags == 0x32; r0.up == true; }
+    let r1 = Fp80Mul(Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000001 }, Fp80 { sign: 1, exp: 0x4002, sig: 0x98C6774F5620525E }, 3, 2);
+    expect { r1.r.sign == 1; r1.r.exp == 0x0000; r1.r.sig == 0x0000000000000009; r1.flags == 0x32; r1.up == false; }
+    let r2 = Fp80Mul(Fp80 { sign: 0, exp: 0x4005, sig: 0xDD397D5EA30F11BC }, Fp80 { sign: 1, exp: 0x4027, sig: 0x8FDD5A20EE21C15E }, 3, 2);
+    expect { r2.r.sign == 1; r2.r.exp == 0x402D; r2.r.sig == 0xF8A4CB1785A77C45; r2.flags == 0x20; r2.up == false; }
+    let r3 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FCD, sig: 0xD7D6614FBD22504E }, Fp80 { sign: 0, exp: 0x3FFE, sig: 0xFFFFFFFFFFFFFFFF }, 3, 2);
+    expect { r3.r.sign == 0; r3.r.exp == 0x3FCD; r3.r.sig == 0xD7D6614FBD22504E; r3.flags == 0x20; r3.up == true; }
+    let r4 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000010000000000 }, Fp80 { sign: 0, exp: 0x401A, sig: 0x91AEFF087E609970 }, 3, 2);
+    expect { r4.r.sign == 0; r4.r.exp == 0x401A; r4.r.sig == 0x91AF002BDC5EAA6D; r4.flags == 0x20; r4.up == true; }
+    let r5 = Fp80Mul(Fp80 { sign: 1, exp: 0x3FCF, sig: 0xE996413844B30F81 }, Fp80 { sign: 0, exp: 0x4025, sig: 0xBBDD9D6073FCF934 }, 3, 2);
+    expect { r5.r.sign == 1; r5.r.exp == 0x3FF6; r5.r.sig == 0xAB6AF7F38FEF64BA; r5.flags == 0x20; r5.up == false; }
+    let r6 = Fp80Mul(Fp80 { sign: 0, exp: 0x4003, sig: 0xBED918B557A923E3 }, Fp80 { sign: 0, exp: 0x7FFF, sig: 0xC000000000000000 }, 3, 2);
+    expect { r6.r.sign == 0; r6.r.exp == 0x7FFF; r6.r.sig == 0xC000000000000000; r6.flags == 0x00; r6.up == false; }
+    let r7 = Fp80Mul(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000001 }, Fp80 { sign: 0, exp: 0x002D, sig: 0x8EABE9094368E5CC }, 3, 2);
+    expect { r7.r.sign == 0; r7.r.exp == 0x7FFF; r7.r.sig == 0xC000000000000001; r7.flags == 0x01; r7.up == false; }
+    let r8 = Fp80Mul(Fp80 { sign: 1, exp: 0x3FF9, sig: 0xD4725B25592079C9 }, Fp80 { sign: 1, exp: 0x4029, sig: 0xBA524E0000000000 }, 3, 2);
+    expect { r8.r.sign == 0; r8.r.exp == 0x4024; r8.r.sig == 0x9A9F63952C7D860B; r8.flags == 0x20; r8.up == true; }
+    let r9 = Fp80Mul(Fp80 { sign: 1, exp: 0x4040, sig: 0xF29ACC1D68B4F09D }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000000 }, 3, 2);
+    expect { r9.r.sign == 1; r9.r.exp == 0x4040; r9.r.sig == 0xF29ACC1D68B4F09D; r9.flags == 0x00; r9.up == false; }
+}
+
+test "x87 mul, rounding 3, precision 0" {
+    let r0 = Fp80Mul(Fp80 { sign: 0, exp: 0x002F, sig: 0x90A80DFCF2877069 }, Fp80 { sign: 1, exp: 0x3FD1, sig: 0xAB8E8D32AFA4FAC5 }, 0, 3);
+    expect { r0.r.sign == 1; r0.r.exp == 0x0001; r0.r.sig == 0xC1E19C0000000000; r0.flags == 0x20; r0.up == false; }
+    let r1 = Fp80Mul(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x3FD7, sig: 0xD8CB72A7FB9B3DEA }, 0, 3);
+    expect { r1.r.sign == 0; r1.r.exp == 0x7FFF; r1.r.sig == 0x8000000000000000; r1.flags == 0x00; r1.up == false; }
+    let r2 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FC6, sig: 0xB8C9109A619DEAA9 }, Fp80 { sign: 0, exp: 0x3FFE, sig: 0xFFFFFFFFFFFFFFFF }, 0, 3);
+    expect { r2.r.sign == 0; r2.r.exp == 0x3FC6; r2.r.sig == 0xB8C9100000000000; r2.flags == 0x20; r2.up == false; }
+    let r3 = Fp80Mul(Fp80 { sign: 1, exp: 0x7FF4, sig: 0xE14F835A1ECF9D4F }, Fp80 { sign: 1, exp: 0x49AD, sig: 0xCECA29D5749DCCCC }, 0, 3);
+    expect { r3.r.sign == 0; r3.r.exp == 0x7FFE; r3.r.sig == 0xFFFFFF0000000000; r3.flags == 0x28; r3.up == false; }
+    let r4 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000400 }, Fp80 { sign: 1, exp: 0x3FDC, sig: 0xC237B2CF0388125E }, 0, 3);
+    expect { r4.r.sign == 1; r4.r.exp == 0x3FDC; r4.r.sig == 0xC237B20000000000; r4.flags == 0x20; r4.up == false; }
+    let r5 = Fp80Mul(Fp80 { sign: 0, exp: 0x002B, sig: 0xD4F0E30000000000 }, Fp80 { sign: 0, exp: 0x0001, sig: 0x8000000000000000 }, 0, 3);
+    expect { r5.r.sign == 0; r5.r.exp == 0x0000; r5.r.sig == 0x0000000000000000; r5.flags == 0x30; r5.up == false; }
+    let r6 = Fp80Mul(Fp80 { sign: 1, exp: 0x7FCB, sig: 0x928505A805BBA299 }, Fp80 { sign: 1, exp: 0x4010, sig: 0xA34575C200000000 }, 0, 3);
+    expect { r6.r.sign == 0; r6.r.exp == 0x7FDC; r6.r.sig == 0xBAE4E70000000000; r6.flags == 0x20; r6.up == false; }
+    let r7 = Fp80Mul(Fp80 { sign: 0, exp: 0x4000, sig: 0x4000000000000000 }, Fp80 { sign: 0, exp: 0x003C, sig: 0xE107A05F5D02557A }, 0, 3);
+    expect { r7.r.sign == 1; r7.r.exp == 0x7FFF; r7.r.sig == 0xC000000000000000; r7.flags == 0x01; r7.up == false; }
+    let r8 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FE4, sig: 0x986755E3ED18E3BD }, Fp80 { sign: 0, exp: 0x3FFE, sig: 0xFFFFFFFFFFFFFFFF }, 0, 3);
+    expect { r8.r.sign == 0; r8.r.exp == 0x3FE4; r8.r.sig == 0x9867550000000000; r8.flags == 0x20; r8.up == false; }
+    let r9 = Fp80Mul(Fp80 { sign: 1, exp: 0x3FC4, sig: 0xA76B683248031130 }, Fp80 { sign: 1, exp: 0x4021, sig: 0xFE1DC21129FD4385 }, 0, 3);
+    expect { r9.r.sign == 0; r9.r.exp == 0x3FE7; r9.r.sig == 0xA630070000000000; r9.flags == 0x20; r9.up == false; }
+}
+
+test "x87 mul, rounding 3, precision 2" {
+    let r0 = Fp80Mul(Fp80 { sign: 1, exp: 0x4020, sig: 0xCE25B338D29B0D3A }, Fp80 { sign: 1, exp: 0x3FBF, sig: 0xC9A33628A38A0FD8 }, 2, 3);
+    expect { r0.r.sign == 0; r0.r.exp == 0x3FE1; r0.r.sig == 0xA25F075567ED0000; r0.flags == 0x20; r0.up == false; }
+    let r1 = Fp80Mul(Fp80 { sign: 0, exp: 0x7FFF, sig: 0xC000000000000000 }, Fp80 { sign: 1, exp: 0x403E, sig: 0x8101DC8B84993D8F }, 2, 3);
+    expect { r1.r.sign == 0; r1.r.exp == 0x7FFF; r1.r.sig == 0xC000000000000000; r1.flags == 0x00; r1.up == false; }
+    let r2 = Fp80Mul(Fp80 { sign: 1, exp: 0x0000, sig: 0x0000176BA26F6D6C }, Fp80 { sign: 1, exp: 0x0000, sig: 0x0000000000000000 }, 2, 3);
+    expect { r2.r.sign == 0; r2.r.exp == 0x0000; r2.r.sig == 0x0000000000000000; r2.flags == 0x02; r2.up == false; }
+    let r3 = Fp80Mul(Fp80 { sign: 1, exp: 0x4027, sig: 0x92D7EC4EE0000000 }, Fp80 { sign: 1, exp: 0x3FF7, sig: 0xDC63CEB2EAED4983 }, 2, 3);
+    expect { r3.r.sign == 0; r3.r.exp == 0x401F; r3.r.sig == 0xFCD59E491817C000; r3.flags == 0x20; r3.up == false; }
+    let r4 = Fp80Mul(Fp80 { sign: 1, exp: 0x3FFF, sig: 0x8000000000000000 }, Fp80 { sign: 1, exp: 0x4041, sig: 0xB8075A37BFCB4EA4 }, 2, 3);
+    expect { r4.r.sign == 0; r4.r.exp == 0x4041; r4.r.sig == 0xB8075A37BFCB4800; r4.flags == 0x20; r4.up == false; }
+    let r5 = Fp80Mul(Fp80 { sign: 1, exp: 0x4009, sig: 0x8B69F31A9456CEF1 }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0xC000000000000000 }, 2, 3);
+    expect { r5.r.sign == 1; r5.r.exp == 0x4009; r5.r.sig == 0xD11EECA7DE823000; r5.flags == 0x20; r5.up == false; }
+    let r6 = Fp80Mul(Fp80 { sign: 1, exp: 0x003D, sig: 0x908367027D9DAE1F }, Fp80 { sign: 1, exp: 0x403D, sig: 0xA6DA53FDB6097EC7 }, 2, 3);
+    expect { r6.r.sign == 0; r6.r.exp == 0x007B; r6.r.sig == 0xBC60E83651313000; r6.flags == 0x20; r6.up == false; }
+    let r7 = Fp80Mul(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000001 }, Fp80 { sign: 0, exp: 0x3FD2, sig: 0x9366757170E23D79 }, 2, 3);
+    expect { r7.r.sign == 0; r7.r.exp == 0x7FFF; r7.r.sig == 0xC000000000000001; r7.flags == 0x01; r7.up == false; }
+    let r8 = Fp80Mul(Fp80 { sign: 1, exp: 0x4025, sig: 0xBF6DD5DC268EC266 }, Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000001 }, 2, 3);
+    expect { r8.r.sign == 1; r8.r.exp == 0x0000; r8.r.sig == 0x0000005FB6EAE800; r8.flags == 0x32; r8.up == false; }
+    let r9 = Fp80Mul(Fp80 { sign: 1, exp: 0x7FBB, sig: 0xAB35B5468CFB45CD }, Fp80 { sign: 1, exp: 0x4019, sig: 0xE582921000000000 }, 2, 3);
+    expect { r9.r.sign == 0; r9.r.exp == 0x7FD6; r9.r.sig == 0x997E5E1D7EADE800; r9.flags == 0x20; r9.up == false; }
+}
+
+test "x87 mul, rounding 3, precision 3" {
+    let r0 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FCE, sig: 0xE430000000000000 }, Fp80 { sign: 1, exp: 0x0000, sig: 0x0000000AAADB1BF3 }, 3, 3);
+    expect { r0.r.sign == 1; r0.r.exp == 0x0000; r0.r.sig == 0x0000000000000000; r0.flags == 0x32; r0.up == false; }
+    let r1 = Fp80Mul(Fp80 { sign: 0, exp: 0x7FFE, sig: 0xFFFFFFFFFFFFFFFF }, Fp80 { sign: 1, exp: 0x3FE1, sig: 0x94134D2B6632D25D }, 3, 3);
+    expect { r1.r.sign == 1; r1.r.exp == 0x7FE1; r1.r.sig == 0x94134D2B6632D25C; r1.flags == 0x20; r1.up == false; }
+    let r2 = Fp80Mul(Fp80 { sign: 0, exp: 0x7FB8, sig: 0x8791699459C799DB }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000400 }, 3, 3);
+    expect { r2.r.sign == 0; r2.r.exp == 0x7FB8; r2.r.sig == 0x8791699459C79E17; r2.flags == 0x20; r2.up == false; }
+    let r3 = Fp80Mul(Fp80 { sign: 0, exp: 0x7899, sig: 0xB86A36171B68524F }, Fp80 { sign: 1, exp: 0x3FC2, sig: 0xA23A8C4A0E4D9381 }, 3, 3);
+    expect { r3.r.sign == 1; r3.r.exp == 0x785C; r3.r.sig == 0xE9BAC6B49E54611A; r3.flags == 0x20; r3.up == false; }
+    let r4 = Fp80Mul(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000400 }, Fp80 { sign: 1, exp: 0x3FE0, sig: 0xA06F5C4E3D14F1A6 }, 3, 3);
+    expect { r4.r.sign == 1; r4.r.exp == 0x3FE0; r4.r.sig == 0xA06F5C4E3D14F6A9; r4.flags == 0x20; r4.up == false; }
+    let r5 = Fp80Mul(Fp80 { sign: 1, exp: 0x3FE6, sig: 0x887C321EB7ABA1C8 }, Fp80 { sign: 0, exp: 0x7FFE, sig: 0xFFFFFFFFFFFFFFFF }, 3, 3);
+    expect { r5.r.sign == 1; r5.r.exp == 0x7FE6; r5.r.sig == 0x887C321EB7ABA1C7; r5.flags == 0x20; r5.up == false; }
+    let r6 = Fp80Mul(Fp80 { sign: 1, exp: 0x3FD7, sig: 0xC946FD531B00E69D }, Fp80 { sign: 0, exp: 0x3FD0, sig: 0xA53CEC5865DB7E8A }, 3, 3);
+    expect { r6.r.sign == 1; r6.r.exp == 0x3FA9; r6.r.sig == 0x81EAA7BCE1E72F79; r6.flags == 0x20; r6.up == false; }
+    let r7 = Fp80Mul(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x4044, sig: 0xC1A4BCB2D380884C }, 3, 3);
+    expect { r7.r.sign == 0; r7.r.exp == 0x7FFF; r7.r.sig == 0x8000000000000000; r7.flags == 0x00; r7.up == false; }
+    let r8 = Fp80Mul(Fp80 { sign: 1, exp: 0x402E, sig: 0xFE03B4700965660D }, Fp80 { sign: 1, exp: 0x3FFF, sig: 0x8000000000000000 }, 3, 3);
+    expect { r8.r.sign == 0; r8.r.exp == 0x402E; r8.r.sig == 0xFE03B4700965660D; r8.flags == 0x00; r8.up == false; }
+    let r9 = Fp80Mul(Fp80 { sign: 0, exp: 0x401B, sig: 0xB6E381D900000000 }, Fp80 { sign: 1, exp: 0x0000, sig: 0x37F1FCA519A9A986 }, 3, 3);
+    expect { r9.r.sign == 1; r9.r.exp == 0x001C; r9.r.sig == 0x9FDF06430C4AE75F; r9.flags == 0x22; r9.up == false; }
+}
+
+test "x87 div, rounding 0, precision 0" {
+    let r0 = Fp80Div(Fp80 { sign: 0, exp: 0x7FFE, sig: 0xFFFFFFFFFFFFFFFF }, Fp80 { sign: 1, exp: 0x7FEC, sig: 0x8854180000000000 }, 0, 0);
+    expect { r0.r.sign == 1; r0.r.exp == 0x4011; r0.r.sig == 0xF05C510000000000; r0.flags == 0x20; r0.up == false; }
+    let r1 = Fp80Div(Fp80 { sign: 0, exp: 0x0026, sig: 0xC0461926C166B8A8 }, Fp80 { sign: 1, exp: 0x3FFC, sig: 0x85B80B2B8235408C }, 0, 0);
+    expect { r1.r.sign == 1; r1.r.exp == 0x0029; r1.r.sig == 0xB80CF50000000000; r1.flags == 0x20; r1.up == true; }
+    let r2 = Fp80Div(Fp80 { sign: 0, exp: 0x4032, sig: 0xFDD3B9A320000000 }, Fp80 { sign: 0, exp: 0x3FFE, sig: 0xFFFFFFFFFFFFFFFF }, 0, 0);
+    expect { r2.r.sign == 0; r2.r.exp == 0x4032; r2.r.sig == 0xFDD3BA0000000000; r2.flags == 0x20; r2.up == true; }
+    let r3 = Fp80Div(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000010000000000 }, Fp80 { sign: 1, exp: 0x3FC0, sig: 0xBA1E97C49280B350 }, 0, 0);
+    expect { r3.r.sign == 1; r3.r.exp == 0x403D; r3.r.sig == 0xB00F170000000000; r3.flags == 0x20; r3.up == false; }
+    let r4 = Fp80Div(Fp80 { sign: 1, exp: 0x3FE4, sig: 0x82E76AD48C21FBDA }, Fp80 { sign: 1, exp: 0x3FE6, sig: 0xC058CACCFF802F92 }, 0, 0);
+    expect { r4.r.sign == 0; r4.r.exp == 0x3FFC; r4.r.sig == 0xAE39510000000000; r4.flags == 0x20; r4.up == false; }
+    let r5 = Fp80Div(Fp80 { sign: 0, exp: 0x7FD7, sig: 0xDB578DC408DB3A4C }, Fp80 { sign: 1, exp: 0x3FFF, sig: 0x8000000000000000 }, 0, 0);
+    expect { r5.r.sign == 1; r5.r.exp == 0x7FD7; r5.r.sig == 0xDB578E0000000000; r5.flags == 0x20; r5.up == true; }
+    let r6 = Fp80Div(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0xB9AD6ECB8002BCB2 }, 0, 0);
+    expect { r6.r.sign == 0; r6.r.exp == 0x3FFE; r6.r.sig == 0xB07A620000000000; r6.flags == 0x20; r6.up == false; }
+    let r7 = Fp80Div(Fp80 { sign: 0, exp: 0x7FD0, sig: 0xBF9B1283A5F334ED }, Fp80 { sign: 0, exp: 0x23AF, sig: 0xF644823E6F055721 }, 0, 0);
+    expect { r7.r.sign == 0; r7.r.exp == 0x7FFF; r7.r.sig == 0x8000000000000000; r7.flags == 0x28; r7.up == true; }
+    let r8 = Fp80Div(Fp80 { sign: 0, exp: 0x3FF5, sig: 0xF10F1E71E58CEBBF }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000010000000000 }, 0, 0);
+    expect { r8.r.sign == 0; r8.r.exp == 0x3FF5; r8.r.sig == 0xF10F1D0000000000; r8.flags == 0x20; r8.up == true; }
+    let r9 = Fp80Div(Fp80 { sign: 0, exp: 0x0000, sig: 0x7FFFFFFFFFFFFFFF }, Fp80 { sign: 1, exp: 0x3FE3, sig: 0xBE9020719270AE7E }, 0, 0);
+    expect { r9.r.sign == 1; r9.r.exp == 0x001C; r9.r.sig == 0xABF4220000000000; r9.flags == 0x22; r9.up == true; }
+}
+
+test "x87 div, rounding 0, precision 2" {
+    let r0 = Fp80Div(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000400 }, Fp80 { sign: 1, exp: 0x0000, sig: 0x0006C1CCAA15D5B1 }, 2, 0);
+    expect { r0.r.sign == 1; r0.r.exp == 0x7FFF; r0.r.sig == 0x8000000000000000; r0.flags == 0x2A; r0.up == true; }
+    let r1 = Fp80Div(Fp80 { sign: 0, exp: 0x4004, sig: 0xF11BBF0300000000 }, Fp80 { sign: 0, exp: 0x4040, sig: 0x981BAB61C746A43A }, 2, 0);
+    expect { r1.r.sign == 0; r1.r.exp == 0x3FC3; r1.r.sig == 0xCAE4F519A17E5800; r1.flags == 0x20; r1.up == true; }
+    let r2 = Fp80Div(Fp80 { sign: 1, exp: 0x3FEC, sig: 0xF456DB9B053659C4 }, Fp80 { sign: 0, exp: 0x7FFE, sig: 0xFFFFFFFFFFFFFFFF }, 2, 0);
+    expect { r2.r.sign == 1; r2.r.exp == 0x0000; r2.r.sig == 0x000007A2B6DCD800; r2.flags == 0x30; r2.up == false; }
+    let r3 = Fp80Div(Fp80 { sign: 0, exp: 0x7FFF, sig: 0xA000000000000001 }, Fp80 { sign: 0, exp: 0x0034, sig: 0xA528000000000000 }, 2, 0);
+    expect { r3.r.sign == 0; r3.r.exp == 0x7FFF; r3.r.sig == 0xE000000000000001; r3.flags == 0x01; r3.up == false; }
+    let r4 = Fp80Div(Fp80 { sign: 0, exp: 0x4000, sig: 0xF0F0DC3B5B1DC2B0 }, Fp80 { sign: 1, exp: 0x4010, sig: 0xEDB8011A43C00900 }, 2, 0);
+    expect { r4.r.sign == 1; r4.r.exp == 0x3FEF; r4.r.sig == 0x81BC251480CAF800; r4.flags == 0x20; r4.up == true; }
+    let r5 = Fp80Div(Fp80 { sign: 0, exp: 0x0041, sig: 0xC275D8E21A032745 }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000001 }, 2, 0);
+    expect { r5.r.sign == 0; r5.r.exp == 0x0041; r5.r.sig == 0xC275D8E21A032800; r5.flags == 0x20; r5.up == true; }
+    let r6 = Fp80Div(Fp80 { sign: 1, exp: 0x3FFF, sig: 0x8000000000000000 }, Fp80 { sign: 1, exp: 0x4015, sig: 0xE61B0A8B84CA2AF6 }, 2, 0);
+    expect { r6.r.sign == 0; r6.r.exp == 0x3FE8; r6.r.sig == 0x8E677757AA590800; r6.flags == 0x20; r6.up == false; }
+    let r7 = Fp80Div(Fp80 { sign: 1, exp: 0x403A, sig: 0x8A409D515F69F778 }, Fp80 { sign: 0, exp: 0x3FD8, sig: 0xAF490F5982F6EBFC }, 2, 0);
+    expect { r7.r.sign == 1; r7.r.exp == 0x4060; r7.r.sig == 0xC9EA0AEE5C5E0000; r7.flags == 0x20; r7.up == true; }
+    let r8 = Fp80Div(Fp80 { sign: 1, exp: 0x3FF5, sig: 0x8D874A0000000000 }, Fp80 { sign: 0, exp: 0x3FFE, sig: 0xFFFFFFFFFFFFFFFF }, 2, 0);
+    expect { r8.r.sign == 1; r8.r.exp == 0x3FF5; r8.r.sig == 0x8D874A0000000000; r8.flags == 0x20; r8.up == false; }
+    let r9 = Fp80Div(Fp80 { sign: 0, exp: 0x7FFF, sig: 0xC000000000000000 }, Fp80 { sign: 1, exp: 0x0006, sig: 0xE139ECC8EC00DA44 }, 2, 0);
+    expect { r9.r.sign == 0; r9.r.exp == 0x7FFF; r9.r.sig == 0xC000000000000000; r9.flags == 0x00; r9.up == false; }
+}
+
+test "x87 div, rounding 0, precision 3" {
+    let r0 = Fp80Div(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000000 }, Fp80 { sign: 1, exp: 0x3FE9, sig: 0xE6C18AE953E68809 }, 3, 0);
+    expect { r0.r.sign == 1; r0.r.exp == 0x4014; r0.r.sig == 0x8E00B6FE076750AD; r0.flags == 0x20; r0.up == false; }
+    let r1 = Fp80Div(Fp80 { sign: 1, exp: 0x403B, sig: 0xC5C21D71B8A3D12C }, Fp80 { sign: 0, exp: 0x7FE0, sig: 0xC43C3AE235F1EC41 }, 3, 0);
+    expect { r1.r.sign == 1; r1.r.exp == 0x005A; r1.r.sig == 0x80FE5041E4924ACD; r1.flags == 0x20; r1.up == false; }
+    let r2 = Fp80Div(Fp80 { sign: 0, exp: 0x1F22, sig: 0xE52967BBA396AC5B }, Fp80 { sign: 0, exp: 0x0000, sig: 0x7FFFFFFFFFFFFFFF }, 3, 0);
+    expect { r2.r.sign == 0; r2.r.exp == 0x5F20; r2.r.sig == 0xE52967BBA396AC5D; r2.flags == 0x22; r2.up == true; }
+    let r3 = Fp80Div(Fp80 { sign: 0, exp: 0x7FFE, sig: 0xFFFFFFFFFFFFFFFF }, Fp80 { sign: 0, exp: 0x7D7A, sig: 0xA58CE8F24F807867 }, 3, 0);
+    expect { r3.r.sign == 0; r3.r.exp == 0x4283; r3.r.sig == 0xC5EF03620C42F380; r3.flags == 0x20; r3.up == true; }
+    let r4 = Fp80Div(Fp80 { sign: 1, exp: 0x3358, sig: 0xAE936D127BF01B1B }, Fp80 { sign: 1, exp: 0x3FDD, sig: 0xEFE2C2E548E07212 }, 3, 0);
+    expect { r4.r.sign == 0; r4.r.exp == 0x3379; r4.r.sig == 0xBA4D8D25C10E9F1F; r4.flags == 0x20; r4.up == false; }
+    let r5 = Fp80Div(Fp80 { sign: 0, exp: 0x402F, sig: 0xD4819023C772F445 }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000000 }, 3, 0);
+    expect { r5.r.sign == 0; r5.r.exp == 0x402F; r5.r.sig == 0xD4819023C772F445; r5.flags == 0x00; r5.up == false; }
+    let r6 = Fp80Div(Fp80 { sign: 0, exp: 0x3FFE, sig: 0xFFFFFFFFFFFFFFFF }, Fp80 { sign: 1, exp: 0x7FED, sig: 0xC37829A8A0071D0B }, 3, 0);
+    expect { r6.r.sign == 1; r6.r.exp == 0x0010; r6.r.sig == 0xA7A3337D1E791478; r6.flags == 0x20; r6.up == true; }
+    let r7 = Fp80Div(Fp80 { sign: 0, exp: 0x0000, sig: 0x000000000FA40776 }, Fp80 { sign: 0, exp: 0x3FF2, sig: 0x9781F4F188C095E0 }, 3, 0);
+    expect { r7.r.sign == 0; r7.r.exp == 0x0000; r7.r.sig == 0x000001A6D8AFA478; r7.flags == 0x32; r7.up == false; }
+    let r8 = Fp80Div(Fp80 { sign: 1, exp: 0x3FD6, sig: 0xA577F8A6FB6E8485 }, Fp80 { sign: 0, exp: 0x7FFE, sig: 0xFFFFFFFFFFFFFFFF }, 3, 0);
+    expect { r8.r.sign == 1; r8.r.exp == 0x0000; r8.r.sig == 0x000000000014AEFF; r8.flags == 0x30; r8.up == false; }
+    let r9 = Fp80Div(Fp80 { sign: 0, exp: 0x0000, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x4006, sig: 0xDEFB800000000000 }, 3, 0);
+    expect { r9.r.sign == 0; r9.r.exp == 0x0000; r9.r.sig == 0x0092F40AAA1DD620; r9.flags == 0x32; r9.up == false; }
+}
+
+test "x87 div, rounding 1, precision 0" {
+    let r0 = Fp80Div(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000001 }, Fp80 { sign: 0, exp: 0x0000, sig: 0x000061338133F2B5 }, 0, 1);
+    expect { r0.r.sign == 0; r0.r.exp == 0x7FFF; r0.r.sig == 0xC000000000000001; r0.flags == 0x01; r0.up == false; }
+    let r1 = Fp80Div(Fp80 { sign: 1, exp: 0x402C, sig: 0xA436400000000000 }, Fp80 { sign: 1, exp: 0x7FFF, sig: 0xE000000000000000 }, 0, 1);
+    expect { r1.r.sign == 1; r1.r.exp == 0x7FFF; r1.r.sig == 0xE000000000000000; r1.flags == 0x00; r1.up == false; }
+    let r2 = Fp80Div(Fp80 { sign: 1, exp: 0x402C, sig: 0xFB984F0000000000 }, Fp80 { sign: 0, exp: 0x3FD0, sig: 0x800A96B81DC80782 }, 0, 1);
+    expect { r2.r.sign == 1; r2.r.exp == 0x405B; r2.r.sig == 0xFB83810000000000; r2.flags == 0x20; r2.up == true; }
+    let r3 = Fp80Div(Fp80 { sign: 1, exp: 0x3FFF, sig: 0x8000000000000000 }, Fp80 { sign: 1, exp: 0x004E, sig: 0x9980D9C07263BFD1 }, 0, 1);
+    expect { r3.r.sign == 0; r3.r.exp == 0x7FAF; r3.r.sig == 0xD577BA0000000000; r3.flags == 0x20; r3.up == false; }
+    let r4 = Fp80Div(Fp80 { sign: 1, exp: 0x004D, sig: 0xEDFA66367C3333D9 }, Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000001 }, 0, 1);
+    expect { r4.r.sign == 1; r4.r.exp == 0x408A; r4.r.sig == 0xEDFA670000000000; r4.flags == 0x22; r4.up == true; }
+    let r5 = Fp80Div(Fp80 { sign: 0, exp: 0x403F, sig: 0x948FCCA106D947DA }, Fp80 { sign: 0, exp: 0x403E, sig: 0xCCEA09BEE6332E1D }, 0, 1);
+    expect { r5.r.sign == 0; r5.r.exp == 0x3FFF; r5.r.sig == 0xB999400000000000; r5.flags == 0x20; r5.up == false; }
+    let r6 = Fp80Div(Fp80 { sign: 1, exp: 0x0000, sig: 0x0000000000000000 }, Fp80 { sign: 1, exp: 0x7FCD, sig: 0x95967662A594FDE1 }, 0, 1);
+    expect { r6.r.sign == 0; r6.r.exp == 0x0000; r6.r.sig == 0x0000000000000000; r6.flags == 0x00; r6.up == false; }
+    let r7 = Fp80Div(Fp80 { sign: 1, exp: 0x314D, sig: 0xCFA2D00000000000 }, Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000000 }, 0, 1);
+    expect { r7.r.sign == 1; r7.r.exp == 0x7FFF; r7.r.sig == 0x8000000000000000; r7.flags == 0x04; r7.up == false; }
+    let r8 = Fp80Div(Fp80 { sign: 0, exp: 0x0041, sig: 0xC9E8E8E900000000 }, Fp80 { sign: 1, exp: 0x4019, sig: 0xFB2F85B9050CC925 }, 0, 1);
+    expect { r8.r.sign == 1; r8.r.exp == 0x0026; r8.r.sig == 0xCDC79C0000000000; r8.flags == 0x20; r8.up == true; }
+    let r9 = Fp80Div(Fp80 { sign: 0, exp: 0x0000, sig: 0x8000000000000000 }, Fp80 { sign: 1, exp: 0x3FC6, sig: 0xB2463D808D079B38 }, 0, 1);
+    expect { r9.r.sign == 1; r9.r.exp == 0x0039; r9.r.sig == 0xB7CE7B0000000000; r9.flags == 0x22; r9.up == true; }
+}
+
+test "x87 div, rounding 1, precision 2" {
+    let r0 = Fp80Div(Fp80 { sign: 0, exp: 0x7FFF, sig: 0xC000000000000000 }, Fp80 { sign: 0, exp: 0x403D, sig: 0xDEBB76D272CA32EF }, 2, 1);
+    expect { r0.r.sign == 0; r0.r.exp == 0x7FFF; r0.r.sig == 0xC000000000000000; r0.flags == 0x00; r0.up == false; }
+    let r1 = Fp80Div(Fp80 { sign: 1, exp: 0x002E, sig: 0xD99C4277B42FA12E }, Fp80 { sign: 0, exp: 0x7FFF, sig: 0xC000000000000000 }, 2, 1);
+    expect { r1.r.sign == 0; r1.r.exp == 0x7FFF; r1.r.sig == 0xC000000000000000; r1.flags == 0x00; r1.up == false; }
+    let r2 = Fp80Div(Fp80 { sign: 1, exp: 0x4E7D, sig: 0xFCFD2B7F70000000 }, Fp80 { sign: 1, exp: 0x4042, sig: 0xD9C01E4BD6000000 }, 2, 1);
+    expect { r2.r.sign == 0; r2.r.exp == 0x4E3A; r2.r.sig == 0x94B6D58ED450F000; r2.flags == 0x20; r2.up == false; }
+    let r3 = Fp80Div(Fp80 { sign: 1, exp: 0x3FFF, sig: 0x8000000000000000 }, Fp80 { sign: 1, exp: 0x0000, sig: 0x0000000000000092 }, 2, 1);
+    expect { r3.r.sign == 0; r3.r.exp == 0x7FFE; r3.r.sig == 0xFFFFFFFFFFFFF800; r3.flags == 0x2A; r3.up == false; }
+    let r4 = Fp80Div(Fp80 { sign: 1, exp: 0x7FF9, sig: 0xE652800000000000 }, Fp80 { sign: 0, exp: 0x3FFE, sig: 0xFFFFFFFFFFFFFFFF }, 2, 1);
+    expect { r4.r.sign == 1; r4.r.exp == 0x7FF9; r4.r.sig == 0xE652800000000800; r4.flags == 0x20; r4.up == true; }
+    let r5 = Fp80Div(Fp80 { sign: 0, exp: 0x2881, sig: 0xB9E3EB1200000000 }, Fp80 { sign: 0, exp: 0x7FC5, sig: 0xB48A97D0584F1C49 }, 2, 1);
+    expect { r5.r.sign == 0; r5.r.exp == 0x0000; r5.r.sig == 0x0000000000000000; r5.flags == 0x30; r5.up == false; }
+    let r6 = Fp80Div(Fp80 { sign: 0, exp: 0x4000, sig: 0x4000000000000000 }, Fp80 { sign: 1, exp: 0x3FC8, sig: 0xD56FEA6F4AE48716 }, 2, 1);
+    expect { r6.r.sign == 1; r6.r.exp == 0x7FFF; r6.r.sig == 0xC000000000000000; r6.flags == 0x01; r6.up == false; }
+    let r7 = Fp80Div(Fp80 { sign: 1, exp: 0x4586, sig: 0xB61F765C4740E39F }, Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000001 }, 2, 1);
+    expect { r7.r.sign == 1; r7.r.exp == 0x7FFF; r7.r.sig == 0x8000000000000000; r7.flags == 0x2A; r7.up == true; }
+    let r8 = Fp80Div(Fp80 { sign: 0, exp: 0x3FD3, sig: 0xDE053F69D46927F2 }, Fp80 { sign: 0, exp: 0x4034, sig: 0x9223883ECCCC72EC }, 2, 1);
+    expect { r8.r.sign == 0; r8.r.exp == 0x3F9E; r8.r.sig == 0xC27696CAAF82C000; r8.flags == 0x20; r8.up == false; }
+    let r9 = Fp80Div(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000001 }, Fp80 { sign: 1, exp: 0x3FDE, sig: 0xBD29929AD95BBE55 }, 2, 1);
+    expect { r9.r.sign == 1; r9.r.exp == 0x401F; r9.r.sig == 0xAD3A10ED91525000; r9.flags == 0x20; r9.up == true; }
+}
+
+test "x87 div, rounding 1, precision 3" {
+    let r0 = Fp80Div(Fp80 { sign: 0, exp: 0x7FFE, sig: 0xFFFFFFFFFFFFFFFF }, Fp80 { sign: 0, exp: 0x4029, sig: 0x8AAA1A13C6EC434C }, 3, 1);
+    expect { r0.r.sign == 0; r0.r.exp == 0x7FD4; r0.r.sig == 0xEC4FBB53F0965903; r0.flags == 0x20; r0.up == false; }
+    let r1 = Fp80Div(Fp80 { sign: 1, exp: 0x0004, sig: 0xB15BC599137E4BB5 }, Fp80 { sign: 1, exp: 0x7FFF, sig: 0xE000000000000000 }, 3, 1);
+    expect { r1.r.sign == 1; r1.r.exp == 0x7FFF; r1.r.sig == 0xE000000000000000; r1.flags == 0x00; r1.up == false; }
+    let r2 = Fp80Div(Fp80 { sign: 1, exp: 0x3FCA, sig: 0xC73ED98900000000 }, Fp80 { sign: 1, exp: 0x3FD7, sig: 0xB397A73946F76F54 }, 3, 1);
+    expect { r2.r.sign == 0; r2.r.exp == 0x3FF2; r2.r.sig == 0x8E01DC1D9391B7B8; r2.flags == 0x20; r2.up == false; }
+    let r3 = Fp80Div(Fp80 { sign: 0, exp: 0x0000, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x3FD9, sig: 0xBD0E69E18234BCEF }, 3, 1);
+    expect { r3.r.sign == 0; r3.r.exp == 0x0026; r3.r.sig == 0xAD52F382014A2AFA; r3.flags == 0x22; r3.up == false; }
+    let r4 = Fp80Div(Fp80 { sign: 0, exp: 0x1076, sig: 0xE0FC52DA2730CFA5 }, Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000000 }, 3, 1);
+    expect { r4.r.sign == 0; r4.r.exp == 0x7FFF; r4.r.sig == 0x8000000000000000; r4.flags == 0x04; r4.up == false; }
+    let r5 = Fp80Div(Fp80 { sign: 0, exp: 0x003F, sig: 0xBF971C8AD3CE93ED }, Fp80 { sign: 1, exp: 0x002F, sig: 0xCDCEC00000000000 }, 3, 1);
+    expect { r5.r.sign == 1; r5.r.exp == 0x400E; r5.r.sig == 0xEE50B9E06B294024; r5.flags == 0x20; r5.up == true; }
+    let r6 = Fp80Div(Fp80 { sign: 0, exp: 0x4000, sig: 0x4000000000000000 }, Fp80 { sign: 1, exp: 0x3FCC, sig: 0x9AE264E9A38E684B }, 3, 1);
+    expect { r6.r.sign == 1; r6.r.exp == 0x7FFF; r6.r.sig == 0xC000000000000000; r6.flags == 0x01; r6.up == false; }
+    let r7 = Fp80Div(Fp80 { sign: 0, exp: 0x4004, sig: 0xADC179E7B1199306 }, Fp80 { sign: 0, exp: 0x0000, sig: 0x8000000000000000 }, 3, 1);
+    expect { r7.r.sign == 0; r7.r.exp == 0x7FFE; r7.r.sig == 0xFFFFFFFFFFFFFFFF; r7.flags == 0x2A; r7.up == false; }
+    let r8 = Fp80Div(Fp80 { sign: 1, exp: 0x000A, sig: 0x9E3BEEB1A728D45B }, Fp80 { sign: 0, exp: 0x400F, sig: 0x8303ADC3FC000000 }, 3, 1);
+    expect { r8.r.sign == 1; r8.r.exp == 0x0000; r8.r.sig == 0x01352FDB63BD678C; r8.flags == 0x30; r8.up == true; }
+    let r9 = Fp80Div(Fp80 { sign: 1, exp: 0x0000, sig: 0x0000000000000000 }, Fp80 { sign: 1, exp: 0x3FC3, sig: 0xA75690EF40A4966A }, 3, 1);
+    expect { r9.r.sign == 0; r9.r.exp == 0x0000; r9.r.sig == 0x0000000000000000; r9.flags == 0x00; r9.up == false; }
+}
+
+test "x87 div, rounding 2, precision 0" {
+    let r0 = Fp80Div(Fp80 { sign: 1, exp: 0x0000, sig: 0x0000000000000000 }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0xC000000000000000 }, 0, 2);
+    expect { r0.r.sign == 1; r0.r.exp == 0x0000; r0.r.sig == 0x0000000000000000; r0.flags == 0x00; r0.up == false; }
+    let r1 = Fp80Div(Fp80 { sign: 1, exp: 0x4042, sig: 0x89BE33E9621779A0 }, Fp80 { sign: 1, exp: 0x403E, sig: 0x983DF751E27E90E8 }, 0, 2);
+    expect { r1.r.sign == 0; r1.r.exp == 0x4002; r1.r.sig == 0xE79E8D0000000000; r1.flags == 0x20; r1.up == true; }
+    let r2 = Fp80Div(Fp80 { sign: 0, exp: 0x0030, sig: 0xF6CFF4232F1FC7AD }, Fp80 { sign: 1, exp: 0x3FD7, sig: 0xCF3B700000000000 }, 0, 2);
+    expect { r2.r.sign == 1; r2.r.exp == 0x0058; r2.r.sig == 0x98727F0000000000; r2.flags == 0x20; r2.up == false; }
+    let r3 = Fp80Div(Fp80 { sign: 0, exp: 0x7FFF, sig: 0xA000000000000001 }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000400 }, 0, 2);
+    expect { r3.r.sign == 0; r3.r.exp == 0x7FFF; r3.r.sig == 0xE000000000000001; r3.flags == 0x01; r3.up == false; }
+    let r4 = Fp80Div(Fp80 { sign: 1, exp: 0x0034, sig: 0xE0639D0000000000 }, Fp80 { sign: 1, exp: 0x003A, sig: 0x95B0000000000000 }, 0, 2);
+    expect { r4.r.sign == 0; r4.r.exp == 0x3FF9; r4.r.sig == 0xBFE0E30000000000; r4.flags == 0x20; r4.up == true; }
+    let r5 = Fp80Div(Fp80 { sign: 0, exp: 0x3FBC, sig: 0xACEDDF0A2166E8F6 }, Fp80 { sign: 0, exp: 0x3FDB, sig: 0xAD79E662B867AE84 }, 0, 2);
+    expect { r5.r.sign == 0; r5.r.exp == 0x3FDF; r5.r.sig == 0xFF315C0000000000; r5.flags == 0x20; r5.up == true; }
+    let r6 = Fp80Div(Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000000 }, Fp80 { sign: 1, exp: 0x3FFF, sig: 0x8000000000000000 }, 0, 2);
+    expect { r6.r.sign == 1; r6.r.exp == 0x0000; r6.r.sig == 0x0000000000000000; r6.flags == 0x00; r6.up == false; }
+    let r7 = Fp80Div(Fp80 { sign: 0, exp: 0x3FF9, sig: 0xBB07EC6A01C7A211 }, Fp80 { sign: 0, exp: 0x0000, sig: 0x000001DABD7FD51C }, 0, 2);
+    expect { r7.r.sign == 0; r7.r.exp == 0x7FFF; r7.r.sig == 0x8000000000000000; r7.flags == 0x2A; r7.up == true; }
+    let r8 = Fp80Div(Fp80 { sign: 0, exp: 0x3FFC, sig: 0xB2C51E383DC0F4FC }, Fp80 { sign: 0, exp: 0x4038, sig: 0xC1C9A7910BCC9646 }, 0, 2);
+    expect { r8.r.sign == 0; r8.r.exp == 0x3FC2; r8.r.sig == 0xEC293E0000000000; r8.flags == 0x20; r8.up == true; }
+    let r9 = Fp80Div(Fp80 { sign: 1, exp: 0x7FFF, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000000 }, 0, 2);
+    expect { r9.r.sign == 1; r9.r.exp == 0x7FFF; r9.r.sig == 0xC000000000000000; r9.flags == 0x01; r9.up == false; }
+}
+
+test "x87 div, rounding 2, precision 2" {
+    let r0 = Fp80Div(Fp80 { sign: 1, exp: 0x0000, sig: 0x0000000000000000 }, Fp80 { sign: 0, exp: 0x0001, sig: 0x8000000000000000 }, 2, 2);
+    expect { r0.r.sign == 1; r0.r.exp == 0x0000; r0.r.sig == 0x0000000000000000; r0.flags == 0x00; r0.up == false; }
+    let r1 = Fp80Div(Fp80 { sign: 0, exp: 0x3FC4, sig: 0x948B5BBA62EBD992 }, Fp80 { sign: 0, exp: 0x7FD5, sig: 0xE434E5FA7D486180 }, 2, 2);
+    expect { r1.r.sign == 0; r1.r.exp == 0x0000; r1.r.sig == 0x00000A6A2B93D000; r1.flags == 0x30; r1.up == true; }
+    let r2 = Fp80Div(Fp80 { sign: 1, exp: 0x4028, sig: 0xD4EA99F2E0000000 }, Fp80 { sign: 1, exp: 0x7FDE, sig: 0x9ECE3294EE46E641 }, 2, 2);
+    expect { r2.r.sign == 0; r2.r.exp == 0x0049; r2.r.sig == 0xAB9D481B4FD77800; r2.flags == 0x20; r2.up == true; }
+    let r3 = Fp80Div(Fp80 { sign: 0, exp: 0x4000, sig: 0x4000000000000000 }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000400 }, 2, 2);
+    expect { r3.r.sign == 1; r3.r.exp == 0x7FFF; r3.r.sig == 0xC000000000000000; r3.flags == 0x01; r3.up == false; }
+    let r4 = Fp80Div(Fp80 { sign: 1, exp: 0x533C, sig: 0xE210000000000000 }, Fp80 { sign: 0, exp: 0x401C, sig: 0xE533E79E0436B63E }, 2, 2);
+    expect { r4.r.sign == 1; r4.r.exp == 0x531E; r4.r.sig == 0xFC7E1B5065009800; r4.flags == 0x20; r4.up == false; }
+    let r5 = Fp80Div(Fp80 { sign: 0, exp: 0x4031, sig: 0xECA644DCFE6458E8 }, Fp80 { sign: 1, exp: 0x4018, sig: 0xA6B95379FF25E23B }, 2, 2);
+    expect { r5.r.sign == 1; r5.r.exp == 0x4018; r5.r.sig == 0xB5AF33C80183A000; r5.flags == 0x20; r5.up == false; }
+    let r6 = Fp80Div(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000001 }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000010000000000 }, 2, 2);
+    expect { r6.r.sign == 0; r6.r.exp == 0x3FFE; r6.r.sig == 0xFFFFFE0000040800; r6.flags == 0x20; r6.up == true; }
+    let r7 = Fp80Div(Fp80 { sign: 1, exp: 0x3FD3, sig: 0xFD53500000000000 }, Fp80 { sign: 0, exp: 0x3FE5, sig: 0xDF24938000000000 }, 2, 2);
+    expect { r7.r.sign == 1; r7.r.exp == 0x3FED; r7.r.sig == 0x91503CD53279C000; r7.flags == 0x20; r7.up == false; }
+    let r8 = Fp80Div(Fp80 { sign: 0, exp: 0x3FF5, sig: 0xC67C415CCB61EAD1 }, Fp80 { sign: 1, exp: 0x400C, sig: 0xB767D4D918D0B6DC }, 2, 2);
+    expect { r8.r.sign == 1; r8.r.exp == 0x3FE8; r8.r.sig == 0x8A863743E763B000; r8.flags == 0x20; r8.up == false; }
+    let r9 = Fp80Div(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000400 }, Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000001 }, 2, 2);
+    expect { r9.r.sign == 0; r9.r.exp == 0x7FFF; r9.r.sig == 0xC000000000000001; r9.flags == 0x01; r9.up == false; }
+}
+
+test "x87 div, rounding 2, precision 3" {
+    let r0 = Fp80Div(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000001 }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000400 }, 3, 2);
+    expect { r0.r.sign == 0; r0.r.exp == 0x7FFF; r0.r.sig == 0xC000000000000001; r0.flags == 0x01; r0.up == false; }
+    let r1 = Fp80Div(Fp80 { sign: 1, exp: 0x403C, sig: 0x86EAF00696F10C05 }, Fp80 { sign: 1, exp: 0x400F, sig: 0xA38FDBAC4EE579B1 }, 3, 2);
+    expect { r1.r.sign == 0; r1.r.exp == 0x402B; r1.r.sig == 0xD32AD56EDE56CC5A; r1.flags == 0x20; r1.up == true; }
+    let r2 = Fp80Div(Fp80 { sign: 1, exp: 0x4001, sig: 0xBB5E354000000000 }, Fp80 { sign: 0, exp: 0x4042, sig: 0x9B749DB4AC8FCC4E }, 3, 2);
+    expect { r2.r.sign == 1; r2.r.exp == 0x3FBE; r2.r.sig == 0x9A46BB83C088F715; r2.flags == 0x20; r2.up == false; }
+    let r3 = Fp80Div(Fp80 { sign: 0, exp: 0x7FFF, sig: 0xC000000000000000 }, Fp80 { sign: 0, exp: 0x7FFF, sig: 0xC000000000000000 }, 3, 2);
+    expect { r3.r.sign == 0; r3.r.exp == 0x7FFF; r3.r.sig == 0xC000000000000000; r3.flags == 0x00; r3.up == false; }
+    let r4 = Fp80Div(Fp80 { sign: 0, exp: 0x7FBD, sig: 0xDBD11CD432F0FE21 }, Fp80 { sign: 1, exp: 0x3FDC, sig: 0xA2D076E69AFB1D45 }, 3, 2);
+    expect { r4.r.sign == 1; r4.r.exp == 0x7FE0; r4.r.sig == 0xACD053922CDE6863; r4.flags == 0x20; r4.up == false; }
+    let r5 = Fp80Div(Fp80 { sign: 1, exp: 0x0034, sig: 0xA7F8000000000000 }, Fp80 { sign: 0, exp: 0x402E, sig: 0xDDAB3CE84A7B9E3F }, 3, 2);
+    expect { r5.r.sign == 1; r5.r.exp == 0x0004; r5.r.sig == 0xC1FBA684F2DFE573; r5.flags == 0x20; r5.up == false; }
+    let r6 = Fp80Div(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000001 }, Fp80 { sign: 1, exp: 0x0000, sig: 0x0000000000000000 }, 3, 2);
+    expect { r6.r.sign == 0; r6.r.exp == 0x7FFF; r6.r.sig == 0xC000000000000001; r6.flags == 0x01; r6.up == false; }
+    let r7 = Fp80Div(Fp80 { sign: 1, exp: 0x4025, sig: 0x8805F68800000000 }, Fp80 { sign: 0, exp: 0x3FFD, sig: 0xABEFF15C78000000 }, 3, 2);
+    expect { r7.r.sign == 1; r7.r.exp == 0x4026; r7.r.sig == 0xCA86F1EDF385E647; r7.flags == 0x20; r7.up == false; }
+    let r8 = Fp80Div(Fp80 { sign: 0, exp: 0x7FFA, sig: 0xD4F84B5F03F66B83 }, Fp80 { sign: 1, exp: 0x3FDB, sig: 0xEF61FFBB4C12FFBA }, 3, 2);
+    expect { r8.r.sign == 1; r8.r.exp == 0x7FFE; r8.r.sig == 0xFFFFFFFFFFFFFFFF; r8.flags == 0x28; r8.up == false; }
+    let r9 = Fp80Div(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x0001, sig: 0xFFFFFFFFFFFFFFFF }, 3, 2);
+    expect { r9.r.sign == 0; r9.r.exp == 0x7FFF; r9.r.sig == 0x8000000000000000; r9.flags == 0x00; r9.up == false; }
+}
+
+test "x87 div, rounding 3, precision 0" {
+    let r0 = Fp80Div(Fp80 { sign: 1, exp: 0x7FFF, sig: 0x8000000000000000 }, Fp80 { sign: 1, exp: 0x0000, sig: 0x00000000002877EF }, 0, 3);
+    expect { r0.r.sign == 0; r0.r.exp == 0x7FFF; r0.r.sig == 0x8000000000000000; r0.flags == 0x02; r0.up == false; }
+    let r1 = Fp80Div(Fp80 { sign: 0, exp: 0x3FED, sig: 0xAAB89BD6BB202E65 }, Fp80 { sign: 1, exp: 0x3FCB, sig: 0xB9135B1A9F42E884 }, 0, 3);
+    expect { r1.r.sign == 1; r1.r.exp == 0x4020; r1.r.sig == 0xEC25050000000000; r1.flags == 0x20; r1.up == false; }
+    let r2 = Fp80Div(Fp80 { sign: 0, exp: 0x2D61, sig: 0xF620000000000000 }, Fp80 { sign: 1, exp: 0x3FFF, sig: 0x8000000000000000 }, 0, 3);
+    expect { r2.r.sign == 1; r2.r.exp == 0x2D61; r2.r.sig == 0xF620000000000000; r2.flags == 0x00; r2.up == false; }
+    let r3 = Fp80Div(Fp80 { sign: 0, exp: 0x3FFE, sig: 0xFFFFFFFFFFFFFFFF }, Fp80 { sign: 0, exp: 0x7FDA, sig: 0xE05F367B4C9D09C5 }, 0, 3);
+    expect { r3.r.sign == 0; r3.r.exp == 0x0023; r3.r.sig == 0x920B100000000000; r3.flags == 0x20; r3.up == false; }
+    let r4 = Fp80Div(Fp80 { sign: 0, exp: 0x7258, sig: 0xB971E50000000000 }, Fp80 { sign: 0, exp: 0x7FB4, sig: 0xFFA4800000000000 }, 0, 3);
+    expect { r4.r.sign == 0; r4.r.exp == 0x32A2; r4.r.sig == 0xB9B4440000000000; r4.flags == 0x20; r4.up == false; }
+    let r5 = Fp80Div(Fp80 { sign: 0, exp: 0x4027, sig: 0xA0247C2000000000 }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000010000000000 }, 0, 3);
+    expect { r5.r.sign == 0; r5.r.exp == 0x4027; r5.r.sig == 0xA0247A0000000000; r5.flags == 0x20; r5.up == false; }
+    let r6 = Fp80Div(Fp80 { sign: 0, exp: 0x0001, sig: 0xFFFFFFFFFFFFFFFF }, Fp80 { sign: 1, exp: 0x13BB, sig: 0xA8DA78FCE1808987 }, 0, 3);
+    expect { r6.r.sign == 1; r6.r.exp == 0x2C45; r6.r.sig == 0xC20FD30000000000; r6.flags == 0x20; r6.up == false; }
+    let r7 = Fp80Div(Fp80 { sign: 0, exp: 0x4001, sig: 0xA29DC7A601043000 }, Fp80 { sign: 0, exp: 0x400C, sig: 0xA053F65D67E63BC5 }, 0, 3);
+    expect { r7.r.sign == 0; r7.r.exp == 0x3FF4; r7.r.sig == 0x81D3B10000000000; r7.flags == 0x20; r7.up == false; }
+    let r8 = Fp80Div(Fp80 { sign: 0, exp: 0x0000, sig: 0x000000001CB69006 }, Fp80 { sign: 0, exp: 0x0001, sig: 0x8000000000000000 }, 0, 3);
+    expect { r8.r.sign == 0; r8.r.exp == 0x3FDC; r8.r.sig == 0xE5B4800000000000; r8.flags == 0x22; r8.up == false; }
+    let r9 = Fp80Div(Fp80 { sign: 0, exp: 0x0001, sig: 0x8000000000000000 }, Fp80 { sign: 1, exp: 0x402D, sig: 0x86C3C50D32E5B8B7 }, 0, 3);
+    expect { r9.r.sign == 1; r9.r.exp == 0x0000; r9.r.sig == 0x0000000000000000; r9.flags == 0x30; r9.up == false; }
+}
+
+test "x87 div, rounding 3, precision 2" {
+    let r0 = Fp80Div(Fp80 { sign: 0, exp: 0x3FFF, sig: 0xC000000000000000 }, Fp80 { sign: 1, exp: 0x0000, sig: 0x0000000001115706 }, 2, 3);
+    expect { r0.r.sign == 1; r0.r.exp == 0x7FFE; r0.r.sig == 0xFFFFFFFFFFFFF800; r0.flags == 0x2A; r0.up == false; }
+    let r1 = Fp80Div(Fp80 { sign: 0, exp: 0x0011, sig: 0xB3D0000000000000 }, Fp80 { sign: 0, exp: 0x4023, sig: 0xC3E891DF9AD709ED }, 2, 3);
+    expect { r1.r.sign == 0; r1.r.exp == 0x0000; r1.r.sig == 0x00000757BC22A000; r1.flags == 0x30; r1.up == false; }
+    let r2 = Fp80Div(Fp80 { sign: 1, exp: 0x403E, sig: 0xCA31C61140000000 }, Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000001 }, 2, 3);
+    expect { r2.r.sign == 1; r2.r.exp == 0x7FFE; r2.r.sig == 0xFFFFFFFFFFFFF800; r2.flags == 0x2A; r2.up == false; }
+    let r3 = Fp80Div(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000400 }, Fp80 { sign: 0, exp: 0x3FDE, sig: 0xE1944A3A03B0C0E3 }, 2, 3);
+    expect { r3.r.sign == 0; r3.r.exp == 0x401F; r3.r.sig == 0x9142F7169D483800; r3.flags == 0x20; r3.up == false; }
+    let r4 = Fp80Div(Fp80 { sign: 1, exp: 0x401F, sig: 0xA6E4F45BE5B7DBAE }, Fp80 { sign: 0, exp: 0x4031, sig: 0xBA35513EB1460C92 }, 2, 3);
+    expect { r4.r.sign == 1; r4.r.exp == 0x3FEC; r4.r.sig == 0xE5727786877C6000; r4.flags == 0x20; r4.up == false; }
+    let r5 = Fp80Div(Fp80 { sign: 0, exp: 0x401B, sig: 0xB4D39EC112344AFC }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0xC000000000000000 }, 2, 3);
+    expect { r5.r.sign == 0; r5.r.exp == 0x401A; r5.r.sig == 0xF11A29016D9B0800; r5.flags == 0x20; r5.up == false; }
+    let r6 = Fp80Div(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000000 }, Fp80 { sign: 0, exp: 0x0623, sig: 0xFE782430C2AB60FB }, 2, 3);
+    expect { r6.r.sign == 0; r6.r.exp == 0x7FFF; r6.r.sig == 0x8000000000000000; r6.flags == 0x00; r6.up == false; }
+    let r7 = Fp80Div(Fp80 { sign: 1, exp: 0x1A63, sig: 0x85845D8000000000 }, Fp80 { sign: 1, exp: 0x4021, sig: 0x83C05FC400000000 }, 2, 3);
+    expect { r7.r.sign == 0; r7.r.exp == 0x1A41; r7.r.sig == 0x81B71F0AA6AC8000; r7.flags == 0x20; r7.up == false; }
+    let r8 = Fp80Div(Fp80 { sign: 0, exp: 0x7FE1, sig: 0x99FF41EE610BDF5A }, Fp80 { sign: 0, exp: 0x0000, sig: 0x7FFFFFFFFFFFFFFF }, 2, 3);
+    expect { r8.r.sign == 0; r8.r.exp == 0x7FFE; r8.r.sig == 0xFFFFFFFFFFFFF800; r8.flags == 0x2A; r8.up == false; }
+    let r9 = Fp80Div(Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000000 }, Fp80 { sign: 0, exp: 0x4034, sig: 0xE20689A6F7B6D937 }, 2, 3);
+    expect { r9.r.sign == 0; r9.r.exp == 0x0000; r9.r.sig == 0x0000000000000000; r9.flags == 0x00; r9.up == false; }
+}
+
+test "x87 div, rounding 3, precision 3" {
+    let r0 = Fp80Div(Fp80 { sign: 1, exp: 0x0000, sig: 0x0000000000000000 }, Fp80 { sign: 0, exp: 0x516C, sig: 0xF695BB8000000000 }, 3, 3);
+    expect { r0.r.sign == 1; r0.r.exp == 0x0000; r0.r.sig == 0x0000000000000000; r0.flags == 0x00; r0.up == false; }
+    let r1 = Fp80Div(Fp80 { sign: 1, exp: 0x4002, sig: 0x9236000000000000 }, Fp80 { sign: 0, exp: 0x3FAA, sig: 0xED09D52BA9BB2D36 }, 3, 3);
+    expect { r1.r.sign == 1; r1.r.exp == 0x4056; r1.r.sig == 0x9DE82A80F9F65244; r1.flags == 0x20; r1.up == false; }
+    let r2 = Fp80Div(Fp80 { sign: 0, exp: 0x4044, sig: 0xE373794774FF71C7 }, Fp80 { sign: 0, exp: 0x3FFF, sig: 0xC000000000000000 }, 3, 3);
+    expect { r2.r.sign == 0; r2.r.exp == 0x4044; r2.r.sig == 0x97A250DA4DFFA12F; r2.flags == 0x20; r2.up == false; }
+    let r3 = Fp80Div(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000010000000000 }, Fp80 { sign: 1, exp: 0x3FFE, sig: 0xFD5485DE5835F2C4 }, 3, 3);
+    expect { r3.r.sign == 1; r3.r.exp == 0x3FFF; r3.r.sig == 0x81595813917A2E78; r3.flags == 0x20; r3.up == false; }
+    let r4 = Fp80Div(Fp80 { sign: 1, exp: 0x3FE0, sig: 0xB472B1E7A60B8123 }, Fp80 { sign: 1, exp: 0x4002, sig: 0x9655D6C44C86FAA7 }, 3, 3);
+    expect { r4.r.sign == 0; r4.r.exp == 0x3FDD; r4.r.sig == 0x99A38D3C6B17E117; r4.flags == 0x20; r4.up == false; }
+    let r5 = Fp80Div(Fp80 { sign: 1, exp: 0x0000, sig: 0x00000000000223B0 }, Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000000 }, 3, 3);
+    expect { r5.r.sign == 1; r5.r.exp == 0x0000; r5.r.sig == 0x0000000000000000; r5.flags == 0x02; r5.up == false; }
+    let r6 = Fp80Div(Fp80 { sign: 0, exp: 0x3FFE, sig: 0xFFFFFFFFFFFFFFFF }, Fp80 { sign: 1, exp: 0x4002, sig: 0xBB1962A471EB591A }, 3, 3);
+    expect { r6.r.sign == 1; r6.r.exp == 0x3FFB; r6.r.sig == 0xAF231765010BF976; r6.flags == 0x20; r6.up == false; }
+    let r7 = Fp80Div(Fp80 { sign: 0, exp: 0x4027, sig: 0x917BC9A8FF5753E4 }, Fp80 { sign: 0, exp: 0x3FC4, sig: 0xCE7330B7691049E6 }, 3, 3);
+    expect { r7.r.sign == 0; r7.r.exp == 0x4061; r7.r.sig == 0xB466AA839B1E6F61; r7.flags == 0x20; r7.up == false; }
+    let r8 = Fp80Div(Fp80 { sign: 1, exp: 0x3FD7, sig: 0x9B77E5A1481CC956 }, Fp80 { sign: 0, exp: 0x0001, sig: 0xFFFFFFFFFFFFFFFF }, 3, 3);
+    expect { r8.r.sign == 1; r8.r.exp == 0x7FD4; r8.r.sig == 0x9B77E5A1481CC956; r8.flags == 0x20; r8.up == false; }
+    let r9 = Fp80Div(Fp80 { sign: 0, exp: 0x0000, sig: 0x7FFFFFFFFFFFFFFF }, Fp80 { sign: 0, exp: 0x6EC2, sig: 0x89161AD581BC1932 }, 3, 3);
+    expect { r9.r.sign == 0; r9.r.exp == 0x0000; r9.r.sig == 0x0000000000000000; r9.flags == 0x32; r9.up == false; }
+}
+
+test "x87 sqrt, rounding 0, precision 0" {
+    let r0 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x7839, sig: 0x90478C56B6957B56 }, 0, 0);
+    expect { r0.r.sign == 0; r0.r.exp == 0x5C1C; r0.r.sig == 0x87E56D0000000000; r0.flags == 0x20; r0.up == true; }
+    let r1 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x0000, sig: 0x000000000EF850A5 }, 0, 0);
+    expect { r1.r.sign == 0; r1.r.exp == 0x1FEE; r1.r.sig == 0xAF18830000000000; r1.flags == 0x22; r1.up == true; }
+    let r2 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000001 }, 0, 0);
+    expect { r2.r.sign == 0; r2.r.exp == 0x7FFF; r2.r.sig == 0xC000000000000001; r2.flags == 0x01; r2.up == false; }
+    let r3 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x4012, sig: 0xAFB79CD8027F3994 }, 0, 0);
+    expect { r3.r.sign == 1; r3.r.exp == 0x7FFF; r3.r.sig == 0xC000000000000000; r3.flags == 0x01; r3.up == false; }
+    let r4 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x3FD7, sig: 0xFFCDF04E6DF0D203 }, 0, 0);
+    expect { r4.r.sign == 0; r4.r.exp == 0x3FEB; r4.r.sig == 0xB4F33F0000000000; r4.flags == 0x20; r4.up == false; }
+    let r5 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x7FFF, sig: 0x8000000000000000 }, 0, 0);
+    expect { r5.r.sign == 1; r5.r.exp == 0x7FFF; r5.r.sig == 0xC000000000000000; r5.flags == 0x01; r5.up == false; }
+    let r6 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x3FEC, sig: 0xF9825BDE60000000 }, 0, 0);
+    expect { r6.r.sign == 0; r6.r.exp == 0x3FF5; r6.r.sig == 0xFCBBD80000000000; r6.flags == 0x20; r6.up == false; }
+    let r7 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x0000, sig: 0x05642548C5387C65 }, 0, 0);
+    expect { r7.r.sign == 1; r7.r.exp == 0x7FFF; r7.r.sig == 0xC000000000000000; r7.flags == 0x01; r7.up == false; }
+    let r8 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000000 }, 0, 0);
+    expect { r8.r.sign == 0; r8.r.exp == 0x0000; r8.r.sig == 0x0000000000000000; r8.flags == 0x00; r8.up == false; }
+    let r9 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x3FDE, sig: 0x9E3B91E28594BBB5 }, 0, 0);
+    expect { r9.r.sign == 1; r9.r.exp == 0x7FFF; r9.r.sig == 0xC000000000000000; r9.flags == 0x01; r9.up == false; }
+}
+
+test "x87 sqrt, rounding 0, precision 2" {
+    let r0 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x0C44, sig: 0x9C26317BBB5DFD50 }, 2, 0);
+    expect { r0.r.sign == 0; r0.r.exp == 0x2621; r0.r.sig == 0xC7EF7B25AAF6B800; r0.flags == 0x20; r0.up == true; }
+    let r1 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x003F, sig: 0x951F62BBB8A102B5 }, 2, 0);
+    expect { r1.r.sign == 1; r1.r.exp == 0x7FFF; r1.r.sig == 0xC000000000000000; r1.flags == 0x01; r1.up == false; }
+    let r2 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x0000, sig: 0x7FFFFFFFFFFFFFFF }, 2, 0);
+    expect { r2.r.sign == 0; r2.r.exp == 0x2000; r2.r.sig == 0x8000000000000000; r2.flags == 0x22; r2.up == true; }
+    let r3 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x3FFA, sig: 0x96103E00E65C91E3 }, 2, 0);
+    expect { r3.r.sign == 1; r3.r.exp == 0x7FFF; r3.r.sig == 0xC000000000000000; r3.flags == 0x01; r3.up == false; }
+    let r4 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x3FCA, sig: 0xC8FC3F66F9687AE7 }, 2, 0);
+    expect { r4.r.sign == 0; r4.r.exp == 0x3FE4; r4.r.sig == 0xE2D4B47C5879B000; r4.flags == 0x20; r4.up == true; }
+    let r5 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x0000, sig: 0x7FFFFFFFFFFFFFFF }, 2, 0);
+    expect { r5.r.sign == 0; r5.r.exp == 0x2000; r5.r.sig == 0x8000000000000000; r5.flags == 0x22; r5.up == true; }
+    let r6 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x001F, sig: 0x84CCC1D6A6A8B4EA }, 2, 0);
+    expect { r6.r.sign == 1; r6.r.exp == 0x7FFF; r6.r.sig == 0xC000000000000000; r6.flags == 0x01; r6.up == false; }
+    let r7 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x000A, sig: 0x907C504F5669EE0F }, 2, 0);
+    expect { r7.r.sign == 1; r7.r.exp == 0x7FFF; r7.r.sig == 0xC000000000000000; r7.flags == 0x01; r7.up == false; }
+    let r8 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000001 }, 2, 0);
+    expect { r8.r.sign == 0; r8.r.exp == 0x3FFF; r8.r.sig == 0x8000000000000000; r8.flags == 0x20; r8.up == false; }
+    let r9 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x403E, sig: 0xFB3B22ACD130AE15 }, 2, 0);
+    expect { r9.r.sign == 0; r9.r.exp == 0x401E; r9.r.sig == 0xFD9AB2B0BE234000; r9.flags == 0x20; r9.up == true; }
+}
+
+test "x87 sqrt, rounding 0, precision 3" {
+    let r0 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x0026, sig: 0x8CD61E195B2D8A0C }, 3, 0);
+    expect { r0.r.sign == 0; r0.r.exp == 0x2012; r0.r.sig == 0xBDE11474C08D4963; r0.flags == 0x20; r0.up == true; }
+    let r1 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x4001, sig: 0xAEE594FDC4D04EE7 }, 3, 0);
+    expect { r1.r.sign == 0; r1.r.exp == 0x4000; r1.r.sig == 0x959F45EDE9784ACC; r1.flags == 0x20; r1.up == false; }
+    let r2 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x0000, sig: 0x8000000000000000 }, 3, 0);
+    expect { r2.r.sign == 0; r2.r.exp == 0x2000; r2.r.sig == 0x8000000000000000; r2.flags == 0x02; r2.up == false; }
+    let r3 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x3FC1, sig: 0xCBA7DE2015DE9534 }, 3, 0);
+    expect { r3.r.sign == 0; r3.r.exp == 0x3FE0; r3.r.sig == 0xA174A6E217415F06; r3.flags == 0x20; r3.up == false; }
+    let r4 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x7FDE, sig: 0x97F84E6518000000 }, 3, 0);
+    expect { r4.r.sign == 0; r4.r.exp == 0x5FEE; r4.r.sig == 0xC53DE30B1D75C3AC; r4.flags == 0x20; r4.up == true; }
+    let r5 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x7FFF, sig: 0xC000000000000000 }, 3, 0);
+    expect { r5.r.sign == 0; r5.r.exp == 0x7FFF; r5.r.sig == 0xC000000000000000; r5.flags == 0x00; r5.up == false; }
+    let r6 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x0039, sig: 0xC455F14CB9957958 }, 3, 0);
+    expect { r6.r.sign == 0; r6.r.exp == 0x201C; r6.r.sig == 0x9E870ADDE4B3657B; r6.flags == 0x20; r6.up == false; }
+    let r7 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x3FBA, sig: 0x9C91A2A82745D291 }, 3, 0);
+    expect { r7.r.sign == 0; r7.r.exp == 0x3FDC; r7.r.sig == 0xC8343852B4056094; r7.flags == 0x20; r7.up == false; }
+    let r8 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x0000, sig: 0x7FFFFFFFFFFFFFFF }, 3, 0);
+    expect { r8.r.sign == 0; r8.r.exp == 0x1FFF; r8.r.sig == 0xFFFFFFFFFFFFFFFF; r8.flags == 0x22; r8.up == true; }
+    let r9 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x0023, sig: 0xB6AEF2A112000000 }, 3, 0);
+    expect { r9.r.sign == 0; r9.r.exp == 0x2011; r9.r.sig == 0x98EAA3951E33D5D3; r9.flags == 0x20; r9.up == false; }
+}
+
+test "x87 sqrt, rounding 1, precision 0" {
+    let r0 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x001E, sig: 0xBBA9DF1B4EE8553C }, 0, 1);
+    expect { r0.r.sign == 0; r0.r.exp == 0x200E; r0.r.sig == 0xDB2F3F0000000000; r0.flags == 0x20; r0.up == false; }
+    let r1 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x0017, sig: 0xA329389038000000 }, 0, 1);
+    expect { r1.r.sign == 0; r1.r.exp == 0x200B; r1.r.sig == 0x9083DC0000000000; r1.flags == 0x20; r1.up == false; }
+    let r2 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000001 }, 0, 1);
+    expect { r2.r.sign == 0; r2.r.exp == 0x1FE0; r2.r.sig == 0xB504F30000000000; r2.flags == 0x22; r2.up == false; }
+    let r3 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x004B, sig: 0xF85B37B4D4000000 }, 0, 1);
+    expect { r3.r.sign == 0; r3.r.exp == 0x2025; r3.r.sig == 0xB24BE10000000000; r3.flags == 0x20; r3.up == false; }
+    let r4 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x0000, sig: 0x00000000006F4159 }, 0, 1);
+    expect { r4.r.sign == 1; r4.r.exp == 0x7FFF; r4.r.sig == 0xC000000000000000; r4.flags == 0x01; r4.up == false; }
+    let r5 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000001 }, 0, 1);
+    expect { r5.r.sign == 0; r5.r.exp == 0x1FE0; r5.r.sig == 0xB504F30000000000; r5.flags == 0x22; r5.up == false; }
+    let r6 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x4004, sig: 0x8855B9B3467B23F0 }, 0, 1);
+    expect { r6.r.sign == 0; r6.r.exp == 0x4001; r6.r.sig == 0xBAD1ED0000000000; r6.flags == 0x20; r6.up == false; }
+    let r7 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x3FDB, sig: 0x926D71FF96E85487 }, 0, 1);
+    expect { r7.r.sign == 0; r7.r.exp == 0x3FED; r7.r.sig == 0x88E7700000000000; r7.flags == 0x20; r7.up == false; }
+    let r8 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000010000000000 }, 0, 1);
+    expect { r8.r.sign == 0; r8.r.exp == 0x3FFF; r8.r.sig == 0x8000000000000000; r8.flags == 0x20; r8.up == false; }
+    let r9 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x4037, sig: 0x8BEEF65A9DD20A6F }, 0, 1);
+    expect { r9.r.sign == 0; r9.r.exp == 0x401B; r9.r.sig == 0x85D5720000000000; r9.flags == 0x20; r9.up == false; }
+}
+
+test "x87 sqrt, rounding 1, precision 2" {
+    let r0 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x3FFC, sig: 0x83F2C72E57183F6A }, 2, 1);
+    expect { r0.r.sign == 0; r0.r.exp == 0x3FFD; r0.r.sig == 0xB7CA3FED63AC3800; r0.flags == 0x20; r0.up == false; }
+    let r1 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x7FF1, sig: 0xD5075396794A8646 }, 2, 1);
+    expect { r1.r.sign == 1; r1.r.exp == 0x7FFF; r1.r.sig == 0xC000000000000000; r1.flags == 0x01; r1.up == false; }
+    let r2 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x3FFF, sig: 0x8000000000000000 }, 2, 1);
+    expect { r2.r.sign == 1; r2.r.exp == 0x7FFF; r2.r.sig == 0xC000000000000000; r2.flags == 0x01; r2.up == false; }
+    let r3 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x7FDD, sig: 0xC4B9E881B2E07E5E }, 2, 1);
+    expect { r3.r.sign == 1; r3.r.exp == 0x7FFF; r3.r.sig == 0xC000000000000000; r3.flags == 0x01; r3.up == false; }
+    let r4 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x3FC9, sig: 0xF000000000000000 }, 2, 1);
+    expect { r4.r.sign == 1; r4.r.exp == 0x7FFF; r4.r.sig == 0xC000000000000000; r4.flags == 0x01; r4.up == false; }
+    let r5 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x4000, sig: 0x4000000000000000 }, 2, 1);
+    expect { r5.r.sign == 1; r5.r.exp == 0x7FFF; r5.r.sig == 0xC000000000000000; r5.flags == 0x01; r5.up == false; }
+    let r6 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x4025, sig: 0xDF196DF2334E8A5D }, 2, 1);
+    expect { r6.r.sign == 0; r6.r.exp == 0x4012; r6.r.sig == 0xA8FCC115A29C9000; r6.flags == 0x20; r6.up == false; }
+    let r7 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x4022, sig: 0xF0DEC00000000000 }, 2, 1);
+    expect { r7.r.sign == 1; r7.r.exp == 0x7FFF; r7.r.sig == 0xC000000000000000; r7.flags == 0x01; r7.up == false; }
+    let r8 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000001 }, 2, 1);
+    expect { r8.r.sign == 0; r8.r.exp == 0x7FFF; r8.r.sig == 0xC000000000000001; r8.flags == 0x01; r8.up == false; }
+    let r9 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x3FF1, sig: 0xC2CC644BF95647E4 }, 2, 1);
+    expect { r9.r.sign == 0; r9.r.exp == 0x3FF8; r9.r.sig == 0x9DE7D902262EF000; r9.flags == 0x20; r9.up == false; }
+}
+
+test "x87 sqrt, rounding 1, precision 3" {
+    let r0 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x3FBC, sig: 0xFF9796F15100A9AA }, 3, 1);
+    expect { r0.r.sign == 0; r0.r.exp == 0x3FDD; r0.r.sig == 0xFFCBC624E17478E9; r0.flags == 0x20; r0.up == false; }
+    let r1 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x4001, sig: 0x82D1A9A3B2CB0177 }, 3, 1);
+    expect { r1.r.sign == 1; r1.r.exp == 0x7FFF; r1.r.sig == 0xC000000000000000; r1.flags == 0x01; r1.up == false; }
+    let r2 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000000 }, 3, 1);
+    expect { r2.r.sign == 0; r2.r.exp == 0x3FFF; r2.r.sig == 0x8000000000000000; r2.flags == 0x00; r2.up == false; }
+    let r3 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x0000, sig: 0x00001C9BD594EBC5 }, 3, 1);
+    expect { r3.r.sign == 0; r3.r.exp == 0x1FF6; r3.r.sig == 0xF20E1B7051F2540F; r3.flags == 0x22; r3.up == false; }
+    let r4 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x3FF8, sig: 0xFEFE498A24319EC3 }, 3, 1);
+    expect { r4.r.sign == 0; r4.r.exp == 0x3FFB; r4.r.sig == 0xFF7F0446B9B33E07; r4.flags == 0x20; r4.up == false; }
+    let r5 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000000 }, 3, 1);
+    expect { r5.r.sign == 0; r5.r.exp == 0x7FFF; r5.r.sig == 0x8000000000000000; r5.flags == 0x00; r5.up == false; }
+    let r6 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x402E, sig: 0xBE9A06F9B6217827 }, 3, 1);
+    expect { r6.r.sign == 1; r6.r.exp == 0x7FFF; r6.r.sig == 0xC000000000000000; r6.flags == 0x01; r6.up == false; }
+    let r7 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x4035, sig: 0xD20698056BB66B31 }, 3, 1);
+    expect { r7.r.sign == 1; r7.r.exp == 0x7FFF; r7.r.sig == 0xC000000000000000; r7.flags == 0x01; r7.up == false; }
+    let r8 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x4000, sig: 0x4000000000000000 }, 3, 1);
+    expect { r8.r.sign == 1; r8.r.exp == 0x7FFF; r8.r.sig == 0xC000000000000000; r8.flags == 0x01; r8.up == false; }
+    let r9 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x71C6, sig: 0xF9C4D2B680000000 }, 3, 1);
+    expect { r9.r.sign == 1; r9.r.exp == 0x7FFF; r9.r.sig == 0xC000000000000000; r9.flags == 0x01; r9.up == false; }
+}
+
+test "x87 sqrt, rounding 2, precision 0" {
+    let r0 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x3FCF, sig: 0x92B65EF824C5A48E }, 0, 2);
+    expect { r0.r.sign == 0; r0.r.exp == 0x3FE7; r0.r.sig == 0x8909840000000000; r0.flags == 0x20; r0.up == true; }
+    let r1 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x4031, sig: 0xAB56DB3A37642A97 }, 0, 2);
+    expect { r1.r.sign == 1; r1.r.exp == 0x7FFF; r1.r.sig == 0xC000000000000000; r1.flags == 0x01; r1.up == false; }
+    let r2 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000010000000000 }, 0, 2);
+    expect { r2.r.sign == 0; r2.r.exp == 0x3FFF; r2.r.sig == 0x8000010000000000; r2.flags == 0x20; r2.up == true; }
+    let r3 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x0009, sig: 0x955DD9422E1A5D4A }, 0, 2);
+    expect { r3.r.sign == 0; r3.r.exp == 0x2004; r3.r.sig == 0x8A456E0000000000; r3.flags == 0x20; r3.up == true; }
+    let r4 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x0000, sig: 0x00C8B8949DB9CEEF }, 0, 2);
+    expect { r4.r.sign == 1; r4.r.exp == 0x7FFF; r4.r.sig == 0xC000000000000000; r4.flags == 0x01; r4.up == false; }
+    let r5 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x0001, sig: 0x8000000000000000 }, 0, 2);
+    expect { r5.r.sign == 0; r5.r.exp == 0x2000; r5.r.sig == 0x8000000000000000; r5.flags == 0x00; r5.up == false; }
+    let r6 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x3FC5, sig: 0x94D8CEC013351171 }, 0, 2);
+    expect { r6.r.sign == 1; r6.r.exp == 0x7FFF; r6.r.sig == 0xC000000000000000; r6.flags == 0x01; r6.up == false; }
+    let r7 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x4012, sig: 0xE3129D03A364D197 }, 0, 2);
+    expect { r7.r.sign == 1; r7.r.exp == 0x7FFF; r7.r.sig == 0xC000000000000000; r7.flags == 0x01; r7.up == false; }
+    let r8 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x4000, sig: 0x4000000000000000 }, 0, 2);
+    expect { r8.r.sign == 1; r8.r.exp == 0x7FFF; r8.r.sig == 0xC000000000000000; r8.flags == 0x01; r8.up == false; }
+    let r9 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x3FE6, sig: 0xC12888B691A89087 }, 0, 2);
+    expect { r9.r.sign == 1; r9.r.exp == 0x7FFF; r9.r.sig == 0xC000000000000000; r9.flags == 0x01; r9.up == false; }
+}
+
+test "x87 sqrt, rounding 2, precision 2" {
+    let r0 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x0000, sig: 0x000000000001EE89 }, 2, 2);
+    expect { r0.r.sign == 0; r0.r.exp == 0x1FE8; r0.r.sig == 0xFB988D4E7ACD5800; r0.flags == 0x22; r0.up == true; }
+    let r1 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x3FE1, sig: 0xBE28808E1D24DF2C }, 2, 2);
+    expect { r1.r.sign == 0; r1.r.exp == 0x3FF0; r1.r.sig == 0x9C037CE81DB14800; r1.flags == 0x20; r1.up == true; }
+    let r2 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x0001, sig: 0xFFFFFFFFFFFFFFFF }, 2, 2);
+    expect { r2.r.sign == 0; r2.r.exp == 0x2000; r2.r.sig == 0xB504F333F9DE6800; r2.flags == 0x20; r2.up == true; }
+    let r3 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x4026, sig: 0xE20C000000000000 }, 2, 2);
+    expect { r3.r.sign == 0; r3.r.exp == 0x4012; r3.r.sig == 0xF08EC4783DC5F000; r3.flags == 0x20; r3.up == true; }
+    let r4 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x2593, sig: 0xE86431077782E953 }, 2, 2);
+    expect { r4.r.sign == 0; r4.r.exp == 0x32C9; r4.r.sig == 0xAC7876F11F955800; r4.flags == 0x20; r4.up == true; }
+    let r5 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x3FFF, sig: 0xC000000000000000 }, 2, 2);
+    expect { r5.r.sign == 0; r5.r.exp == 0x3FFF; r5.r.sig == 0x9CC470A049097800; r5.flags == 0x20; r5.up == true; }
+    let r6 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x4037, sig: 0xC3FB102D24AF8E92 }, 2, 2);
+    expect { r6.r.sign == 1; r6.r.exp == 0x7FFF; r6.r.sig == 0xC000000000000000; r6.flags == 0x01; r6.up == false; }
+    let r7 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x3FEA, sig: 0xFB77DC542D52BE37 }, 2, 2);
+    expect { r7.r.sign == 0; r7.r.exp == 0x3FF4; r7.r.sig == 0xFDB95717DF361800; r7.flags == 0x20; r7.up == true; }
+    let r8 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000001 }, 2, 2);
+    expect { r8.r.sign == 0; r8.r.exp == 0x1FE0; r8.r.sig == 0xB504F333F9DE6800; r8.flags == 0x22; r8.up == true; }
+    let r9 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x3FDF, sig: 0x84AEEA047AE88A51 }, 2, 2);
+    expect { r9.r.sign == 0; r9.r.exp == 0x3FEF; r9.r.sig == 0x82521268CDC67800; r9.flags == 0x20; r9.up == true; }
+}
+
+test "x87 sqrt, rounding 2, precision 3" {
+    let r0 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x3FCF, sig: 0x9A6F48ECD0000000 }, 3, 2);
+    expect { r0.r.sign == 0; r0.r.exp == 0x3FE7; r0.r.sig == 0x8C98F25CFC754700; r0.flags == 0x20; r0.up == true; }
+    let r1 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x4031, sig: 0xEF6E000000000000 }, 3, 2);
+    expect { r1.r.sign == 0; r1.r.exp == 0x4018; r1.r.sig == 0xAF1016AA8A00BA36; r1.flags == 0x20; r1.up == true; }
+    let r2 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x7FFF, sig: 0x8000000000000000 }, 3, 2);
+    expect { r2.r.sign == 1; r2.r.exp == 0x7FFF; r2.r.sig == 0xC000000000000000; r2.flags == 0x01; r2.up == false; }
+    let r3 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x3FC5, sig: 0xDC30AE910C039990 }, 3, 2);
+    expect { r3.r.sign == 1; r3.r.exp == 0x7FFF; r3.r.sig == 0xC000000000000000; r3.flags == 0x01; r3.up == false; }
+    let r4 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x3FD1, sig: 0xD7BC72B3BE50D744 }, 3, 2);
+    expect { r4.r.sign == 1; r4.r.exp == 0x7FFF; r4.r.sig == 0xC000000000000000; r4.flags == 0x01; r4.up == false; }
+    let r5 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x3FFE, sig: 0xFFFFFFFFFFFFFFFF }, 3, 2);
+    expect { r5.r.sign == 0; r5.r.exp == 0x3FFF; r5.r.sig == 0x8000000000000000; r5.flags == 0x20; r5.up == true; }
+    let r6 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x7FB4, sig: 0xD16B8270F684D00A }, 3, 2);
+    expect { r6.r.sign == 0; r6.r.exp == 0x5FD9; r6.r.sig == 0xE78AA5DFB3750858; r6.flags == 0x20; r6.up == true; }
+    let r7 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x7FB5, sig: 0xB1CCB6170FD53665 }, 3, 2);
+    expect { r7.r.sign == 0; r7.r.exp == 0x5FDA; r7.r.sig == 0x96DBD58FBD4B49F8; r7.flags == 0x20; r7.up == true; }
+    let r8 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000400 }, 3, 2);
+    expect { r8.r.sign == 0; r8.r.exp == 0x3FFF; r8.r.sig == 0x8000000000000200; r8.flags == 0x20; r8.up == true; }
+    let r9 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x3FEC, sig: 0xF5C13C4181624E28 }, 3, 2);
+    expect { r9.r.sign == 1; r9.r.exp == 0x7FFF; r9.r.sig == 0xC000000000000000; r9.flags == 0x01; r9.up == false; }
+}
+
+test "x87 sqrt, rounding 3, precision 0" {
+    let r0 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x0003, sig: 0x9522271E98000000 }, 0, 3);
+    expect { r0.r.sign == 0; r0.r.exp == 0x2001; r0.r.sig == 0x8A29C90000000000; r0.flags == 0x20; r0.up == false; }
+    let r1 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x6E65, sig: 0xDE0B593A00000000 }, 0, 3);
+    expect { r1.r.sign == 0; r1.r.exp == 0x5732; r1.r.sig == 0xA896580000000000; r1.flags == 0x20; r1.up == false; }
+    let r2 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x0000, sig: 0x7FFFFFFFFFFFFFFF }, 0, 3);
+    expect { r2.r.sign == 0; r2.r.exp == 0x1FFF; r2.r.sig == 0xFFFFFF0000000000; r2.flags == 0x22; r2.up == false; }
+    let r3 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x402F, sig: 0xCBB03912D9B6C63C }, 0, 3);
+    expect { r3.r.sign == 1; r3.r.exp == 0x7FFF; r3.r.sig == 0xC000000000000000; r3.flags == 0x01; r3.up == false; }
+    let r4 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x4695, sig: 0xA48E86E506708021 }, 0, 3);
+    expect { r4.r.sign == 1; r4.r.exp == 0x7FFF; r4.r.sig == 0xC000000000000000; r4.flags == 0x01; r4.up == false; }
+    let r5 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x7FFF, sig: 0xC000000000000000 }, 0, 3);
+    expect { r5.r.sign == 0; r5.r.exp == 0x7FFF; r5.r.sig == 0xC000000000000000; r5.flags == 0x00; r5.up == false; }
+    let r6 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x7FC5, sig: 0xB3465A33DF3D4E0F }, 0, 3);
+    expect { r6.r.sign == 0; r6.r.exp == 0x5FE2; r6.r.sig == 0x977BB60000000000; r6.flags == 0x20; r6.up == false; }
+    let r7 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x403A, sig: 0xE502FD23A2BC6915 }, 0, 3);
+    expect { r7.r.sign == 0; r7.r.exp == 0x401C; r7.r.sig == 0xF2214E0000000000; r7.flags == 0x20; r7.up == false; }
+    let r8 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x0001, sig: 0x8000000000000000 }, 0, 3);
+    expect { r8.r.sign == 0; r8.r.exp == 0x2000; r8.r.sig == 0x8000000000000000; r8.flags == 0x00; r8.up == false; }
+    let r9 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x0471, sig: 0xF2CB07A0C4C0CAF0 }, 0, 3);
+    expect { r9.r.sign == 1; r9.r.exp == 0x7FFF; r9.r.sig == 0xC000000000000000; r9.flags == 0x01; r9.up == false; }
+}
+
+test "x87 sqrt, rounding 3, precision 2" {
+    let r0 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x7FC8, sig: 0xF5BE777CF9947D51 }, 2, 3);
+    expect { r0.r.sign == 0; r0.r.exp == 0x5FE3; r0.r.sig == 0xFAD1D0A73A9AF000; r0.flags == 0x20; r0.up == false; }
+    let r1 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x7FB9, sig: 0xA29F3FECAEE31945 }, 2, 3);
+    expect { r1.r.sign == 0; r1.r.exp == 0x5FDC; r1.r.sig == 0x9046B5B7856A4000; r1.flags == 0x20; r1.up == false; }
+    let r2 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000001 }, 2, 3);
+    expect { r2.r.sign == 0; r2.r.exp == 0x3FFF; r2.r.sig == 0x8000000000000000; r2.flags == 0x20; r2.up == false; }
+    let r3 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x3FD8, sig: 0xEC293964491B8290 }, 2, 3);
+    expect { r3.r.sign == 1; r3.r.exp == 0x7FFF; r3.r.sig == 0xC000000000000000; r3.flags == 0x01; r3.up == false; }
+    let r4 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x3FC2, sig: 0xFF3BC271D62E206C }, 2, 3);
+    expect { r4.r.sign == 1; r4.r.exp == 0x7FFF; r4.r.sig == 0xC000000000000000; r4.flags == 0x01; r4.up == false; }
+    let r5 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x0000, sig: 0x0000000000000000 }, 2, 3);
+    expect { r5.r.sign == 0; r5.r.exp == 0x0000; r5.r.sig == 0x0000000000000000; r5.flags == 0x00; r5.up == false; }
+    let r6 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x7FFB, sig: 0xD947E75CC765E241 }, 2, 3);
+    expect { r6.r.sign == 0; r6.r.exp == 0x5FFD; r6.r.sig == 0xA6C4E780D5A50800; r6.flags == 0x20; r6.up == false; }
+    let r7 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x3FF7, sig: 0xEB34000000000000 }, 2, 3);
+    expect { r7.r.sign == 0; r7.r.exp == 0x3FFB; r7.r.sig == 0xAD82C4385328E000; r7.flags == 0x20; r7.up == false; }
+    let r8 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x7FFF, sig: 0x8000000000000000 }, 2, 3);
+    expect { r8.r.sign == 1; r8.r.exp == 0x7FFF; r8.r.sig == 0xC000000000000000; r8.flags == 0x01; r8.up == false; }
+    let r9 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x3FFF, sig: 0xEAD11A9800000000 }, 2, 3);
+    expect { r9.r.sign == 0; r9.r.exp == 0x3FFF; r9.r.sig == 0xAD5E45FA7A06F000; r9.flags == 0x20; r9.up == false; }
+}
+
+test "x87 sqrt, rounding 3, precision 3" {
+    let r0 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x0000, sig: 0x00000000000CC666 }, 3, 3);
+    expect { r0.r.sign == 0; r0.r.exp == 0x1FEA; r0.r.sig == 0xA1C01952B011FFEC; r0.flags == 0x22; r0.up == false; }
+    let r1 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x4010, sig: 0x93B4F500CF806765 }, 3, 3);
+    expect { r1.r.sign == 0; r1.r.exp == 0x4007; r1.r.sig == 0xC2749E4546833E76; r1.flags == 0x20; r1.up == false; }
+    let r2 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x3FFF, sig: 0x8000000000000000 }, 3, 3);
+    expect { r2.r.sign == 1; r2.r.exp == 0x7FFF; r2.r.sig == 0xC000000000000000; r2.flags == 0x01; r2.up == false; }
+    let r3 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x3FF3, sig: 0xD451C8A24E000000 }, 3, 3);
+    expect { r3.r.sign == 0; r3.r.exp == 0x3FF9; r3.r.sig == 0xA4DAA9CA90B25508; r3.flags == 0x20; r3.up == false; }
+    let r4 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x7FDA, sig: 0xC9800F91D068BF91 }, 3, 3);
+    expect { r4.r.sign == 0; r4.r.exp == 0x5FEC; r4.r.sig == 0xE31F0A0A5D531426; r4.flags == 0x20; r4.up == false; }
+    let r5 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000000 }, 3, 3);
+    expect { r5.r.sign == 0; r5.r.exp == 0x7FFF; r5.r.sig == 0x8000000000000000; r5.flags == 0x00; r5.up == false; }
+    let r6 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x3FFA, sig: 0xC992DF21D90C3F2F }, 3, 3);
+    expect { r6.r.sign == 1; r6.r.exp == 0x7FFF; r6.r.sig == 0xC000000000000000; r6.flags == 0x01; r6.up == false; }
+    let r7 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x7FB8, sig: 0xEF35CDC000000000 }, 3, 3);
+    expect { r7.r.sign == 0; r7.r.exp == 0x5FDB; r7.r.sig == 0xF776759A1AE69863; r7.flags == 0x20; r7.up == false; }
+    let r8 = Fp80Sqrt(Fp80 { sign: 0, exp: 0x0000, sig: 0x8000000000000000 }, 3, 3);
+    expect { r8.r.sign == 0; r8.r.exp == 0x2000; r8.r.sig == 0x8000000000000000; r8.flags == 0x02; r8.up == false; }
+    let r9 = Fp80Sqrt(Fp80 { sign: 1, exp: 0x0000, sig: 0x000000000003462C }, 3, 3);
+    expect { r9.r.sign == 1; r9.r.exp == 0x7FFF; r9.r.sig == 0xC000000000000000; r9.flags == 0x01; r9.up == false; }
+}

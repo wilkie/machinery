@@ -1,0 +1,247 @@
+// The x87's arithmetic: the 80-bit extended format and what the
+// coprocessor does with it, as units an isa calls (the 486's FPU; a 387
+// beside a 386 is the same arithmetic).
+//
+// A number is a sign, a 15-bit exponent (biased by 16383) and a 64-bit
+// significand whose top bit is the integer bit, kept in the number, not
+// implied. The results here are the IEEE 754 ones every x87 gives: add,
+// subtract, multiply, divide and square root rounded once, from the exact
+// result, to the precision and by the mode the control word asks. They
+// are checked against a host processor's own x87 (`host_cases.c`).
+//
+// Exception flags are the status word's low bits: invalid (IE, 1),
+// denormal operand (DE, 2), divide by zero (ZE, 4), overflow (OE, 8),
+// underflow (UE, 16), precision (PE, 32). What is returned is the masked
+// response; the caller sees to an unmasked exception.
+
+bundle Fp80 { sign: u1, exp: u15, sig: u64 }
+
+/// The kinds of number: `Finite` is normalised here whatever it was (a
+/// denormal's significand shifted up, its exponent below the format's
+/// least); `Unsupported` is what a 387 and later take for invalid (an
+/// unnormal, a pseudo-NaN, a pseudo-infinity).
+enum FpClass : u3 { Zero, Finite, Inf, QNaN, SNaN, Unsupported }
+
+unit Fp80Unpack(x: Fp80) -> (class: FpClass, sign: u1, e: i32, sig: u64, denormal: bool) {
+    if x.exp == 0 {
+        if x.sig == 0 { return (class: FpClass::Zero, sign: x.sign, e: 0, sig: 0, denormal: false); }
+        let c = clz(x.sig) as u32;
+        return (class: FpClass::Finite, sign: x.sign, e: -16382 - (c as i32), sig: x.sig << c, denormal: true);
+    }
+    if x.sig[63] == 0 { return (class: FpClass::Unsupported, sign: x.sign, e: 0, sig: x.sig, denormal: false); }
+    if x.exp == 0x7FFF {
+        if (x.sig << 1) == 0 { return (class: FpClass::Inf, sign: x.sign, e: 0, sig: x.sig, denormal: false); }
+        return (class: if x.sig[62] == 1 { FpClass::QNaN } else { FpClass::SNaN }, sign: x.sign, e: 0, sig: x.sig, denormal: false);
+    }
+    return (class: FpClass::Finite, sign: x.sign, e: (x.exp as i32) - 16383, sig: x.sig, denormal: false);
+}
+
+/// The default NaN ("real indefinite").
+unit Fp80Indefinite() -> Fp80 { return Fp80 { sign: 1, exp: 0x7FFF, sig: 0xC000000000000000 }; }
+
+/// The bits of precision the control word's PC field asks for.
+unit FpPrecision(pc: u2) -> u8 { return if pc == 0 { 24 } else if pc == 2 { 53 } else { 64 }; }
+
+/// An exact result rounded: `m` (its top bit set) over 2^127 times 2^e,
+/// with `sticky` for what lies below `m`, to `p` bits by the rounding
+/// mode `rc` (0 nearest even, 1 down, 2 up, 3 toward zero), in a format
+/// whose exponents run from `emin` to `emax`. A result below the format's
+/// least is denormalised first, so that it is rounded once. `e` comes
+/// back as `emax + 1` for an infinity; `sig` holds the kept bits at its
+/// top (the integer bit clear in a denormal, all clear in a zero).
+unit FpRound(sign: u1, e: i32, m: u128, sticky: bool, p: u8, emin: i32, emax: i32, rc: u2) -> (e: i32, sig: u64, flags: u8, up: bool) {
+    let d: u32 = if e < emin { (emin - e) as u32 } else { 0 };
+    let m1: u128 = if d == 0 { m } else if d >= 128 { 0 } else { m >> d };
+    let st1: bool = if d == 0 { sticky } else if d >= 128 { true } else { sticky || (m << (128 - d)) != 0 };
+    let e1: i32 = if d == 0 { e } else { emin };
+    let drop: u32 = 128 - (p as u32);
+    let keep: u128 = m1 >> drop;
+    let rest: u128 = m1 << (p as u32);
+    let half: u128 = 1 << 127;
+    let inexact = rest != 0 || st1;
+    let up = if rc == 0 { rest > half || (rest == half && (st1 || keep[0] == 1)) }
+        else if rc == 1 { sign == 1 && inexact }
+        else if rc == 2 { sign == 0 && inexact }
+        else { false };
+    let k2: u128 = if up { keep + 1 } else { keep };
+    // (A carry out of the kept bits: the significand is 1.0, an exponent up.)
+    let carried = (k2 >> (p as u32)) != 0;
+    let k3: u128 = if carried { k2 >> 1 } else { k2 };
+    let e2: i32 = if carried { e1 + 1 } else { e1 };
+    let sig: u64 = (k3 << (64 - (p as u32))) as u64;
+    let pe: u8 = if inexact { 0x20 } else { 0 };
+    if e2 > emax {
+        // Overflow: an infinity, or the largest number where the mode
+        // rounds away from it.
+        let inf = rc == 0 || (rc == 1 && sign == 1) || (rc == 2 && sign == 0);
+        let most: u64 = ((0xFFFFFFFFFFFFFFFF_u64 >> (64 - (p as u32))) << (64 - (p as u32)));
+        return (e: if inf { emax + 1 } else { emax }, sig: if inf { 0x8000000000000000 } else { most }, flags: 0x28, up: inf);
+    }
+    // Underflow is flagged when the result is both tiny and inexact, and
+    // tiny is judged after rounding: what rounds, with no least exponent,
+    // up to the format's least number is not tiny.
+    let keep_u: u128 = m >> drop;
+    let rest_u: u128 = m << (p as u32);
+    let inexact_u = rest_u != 0 || sticky;
+    let up_u = if rc == 0 { rest_u > half || (rest_u == half && (sticky || keep_u[0] == 1)) }
+        else if rc == 1 { sign == 1 && inexact_u }
+        else if rc == 2 { sign == 0 && inexact_u }
+        else { false };
+    let reaches = e + 1 == emin && up_u && ((keep_u + 1) >> (p as u32)) != 0;
+    let ue: u8 = if d != 0 && inexact && !reaches { 0x10 } else { 0 };
+    return (e: e2, sig: sig, flags: pe | ue, up: up);
+}
+
+/// `FpRound`'s result as an extended number.
+unit Fp80Make(sign: u1, e: i32, sig: u64) -> Fp80 {
+    if e > 16383 { return Fp80 { sign: sign, exp: 0x7FFF, sig: 0x8000000000000000 }; }
+    if sig[63] == 0 { return Fp80 { sign: sign, exp: 0, sig: sig }; }
+    return Fp80 { sign: sign, exp: (e + 16383) as u15, sig: sig };
+}
+
+/// What an operation gives when an operand is a NaN or unsupported:
+/// the NaN (quieted), of two the one with the larger significand; the
+/// indefinite for an unsupported operand. `flags` has IE for a signalling
+/// NaN or an unsupported operand.
+unit Fp80NaNs(a: Fp80, b: Fp80) -> (r: Fp80, flags: u8) {
+    let ua = Fp80Unpack(a);
+    let ub = Fp80Unpack(b);
+    if ua.class == FpClass::Unsupported || ub.class == FpClass::Unsupported { return (r: Fp80Indefinite(), flags: 1); }
+    let an = ua.class == FpClass::QNaN || ua.class == FpClass::SNaN;
+    let bn = ub.class == FpClass::QNaN || ub.class == FpClass::SNaN;
+    let ie: u8 = if ua.class == FpClass::SNaN || ub.class == FpClass::SNaN { 1 } else { 0 };
+    let qa = Fp80 { sign: a.sign, exp: 0x7FFF, sig: a.sig | 0x4000000000000000 };
+    let qb = Fp80 { sign: b.sign, exp: 0x7FFF, sig: b.sig | 0x4000000000000000 };
+    if an && bn {
+        if a.sig > b.sig { return (r: qa, flags: ie); }
+        if b.sig > a.sig { return (r: qb, flags: ie); }
+        return (r: if a.sign == 0 { qa } else { qb }, flags: ie);
+    }
+    return (r: if an { qa } else { qb }, flags: ie);
+}
+
+/// Whether a number is a NaN or unsupported: what `Fp80NaNs` answers for.
+unit Fp80Special(x: Fp80) -> bool {
+    let c = Fp80Unpack(x).class;
+    return c == FpClass::QNaN || c == FpClass::SNaN || c == FpClass::Unsupported;
+}
+
+/// a + b, or a - b (`sub`).
+unit Fp80Add(a: Fp80, b0: Fp80, sub: bool, pc: u2, rc: u2) -> (r: Fp80, flags: u8, up: bool) {
+    if Fp80Special(a) || Fp80Special(b0) { let n = Fp80NaNs(a, b0); return (r: n.r, flags: n.flags, up: false); }
+    let b = Fp80 { sign: if sub { ~b0.sign } else { b0.sign }, exp: b0.exp, sig: b0.sig };
+    let ua = Fp80Unpack(a);
+    let ub = Fp80Unpack(b);
+    let de: u8 = if ua.denormal || ub.denormal { 2 } else { 0 };
+    let p = FpPrecision(pc);
+    if ua.class == FpClass::Inf || ub.class == FpClass::Inf {
+        if ua.class == FpClass::Inf && ub.class == FpClass::Inf && a.sign != b.sign { return (r: Fp80Indefinite(), flags: 1, up: false); }
+        return (r: if ua.class == FpClass::Inf { a } else { b }, flags: de, up: false);
+    }
+    if ua.class == FpClass::Zero && ub.class == FpClass::Zero {
+        let s: u1 = if a.sign == b.sign { a.sign } else if rc == 1 { 1 } else { 0 };
+        return (r: Fp80 { sign: s, exp: 0, sig: 0 }, flags: 0, up: false);
+    }
+    if ua.class == FpClass::Zero || ub.class == FpClass::Zero {
+        // The other operand, rounded to the precision.
+        let x = if ua.class == FpClass::Zero { ub } else { ua };
+        let r = FpRound(x.sign, x.e, (x.sig as u128) << 64, false, p, -16382, 16383, rc);
+        return (r: Fp80Make(x.sign, r.e, r.sig), flags: de | r.flags, up: r.up);
+    }
+    // Both finite: the larger in magnitude first.
+    let a_big = ua.e > ub.e || (ua.e == ub.e && ua.sig >= ub.sig);
+    let x = if a_big { ua } else { ub };
+    let y = if a_big { ub } else { ua };
+    let diff: u32 = (x.e - y.e) as u32;
+    // (Significands at bit 126: a bit of room above for a carry, 63 below
+    // for what a shift moves down.)
+    let xm: u128 = (x.sig as u128) << 63;
+    let ym0: u128 = (y.sig as u128) << 63;
+    let ym: u128 = if diff >= 127 { 0 } else { ym0 >> diff };
+    let lost: bool = if diff >= 127 { true } else if diff == 0 { false } else { (ym0 << (128 - diff)) != 0 };
+    let same = x.sign == y.sign;
+    // (A difference with bits lost below: one less, and sticky.)
+    let sum: u128 = if same { xm + ym } else if lost { xm - ym - 1 } else { xm - ym };
+    if sum == 0 {
+        return (r: Fp80 { sign: if rc == 1 { 1 } else { 0 }, exp: 0, sig: 0 }, flags: de, up: false);
+    }
+    let c = clz(sum) as u32;
+    let r = FpRound(x.sign, x.e + 1 - (c as i32), sum << c, lost, p, -16382, 16383, rc);
+    return (r: Fp80Make(x.sign, r.e, r.sig), flags: de | r.flags, up: r.up);
+}
+
+/// a * b.
+unit Fp80Mul(a: Fp80, b: Fp80, pc: u2, rc: u2) -> (r: Fp80, flags: u8, up: bool) {
+    if Fp80Special(a) || Fp80Special(b) { let n = Fp80NaNs(a, b); return (r: n.r, flags: n.flags, up: false); }
+    let ua = Fp80Unpack(a);
+    let ub = Fp80Unpack(b);
+    let s: u1 = a.sign ^ b.sign;
+    let de: u8 = if ua.denormal || ub.denormal { 2 } else { 0 };
+    if ua.class == FpClass::Inf || ub.class == FpClass::Inf {
+        if ua.class == FpClass::Zero || ub.class == FpClass::Zero { return (r: Fp80Indefinite(), flags: 1, up: false); }
+        return (r: Fp80 { sign: s, exp: 0x7FFF, sig: 0x8000000000000000 }, flags: de, up: false);
+    }
+    if ua.class == FpClass::Zero || ub.class == FpClass::Zero { return (r: Fp80 { sign: s, exp: 0, sig: 0 }, flags: de, up: false); }
+    let prod: u128 = (ua.sig as u128) * (ub.sig as u128);
+    let c = clz(prod) as u32;
+    let r = FpRound(s, ua.e + ub.e + 1 - (c as i32), prod << c, false, FpPrecision(pc), -16382, 16383, rc);
+    return (r: Fp80Make(s, r.e, r.sig), flags: de | r.flags, up: r.up);
+}
+
+/// a / b.
+unit Fp80Div(a: Fp80, b: Fp80, pc: u2, rc: u2) -> (r: Fp80, flags: u8, up: bool) {
+    if Fp80Special(a) || Fp80Special(b) { let n = Fp80NaNs(a, b); return (r: n.r, flags: n.flags, up: false); }
+    let ua = Fp80Unpack(a);
+    let ub = Fp80Unpack(b);
+    let s: u1 = a.sign ^ b.sign;
+    let de: u8 = if ua.denormal || ub.denormal { 2 } else { 0 };
+    if ua.class == FpClass::Inf {
+        if ub.class == FpClass::Inf { return (r: Fp80Indefinite(), flags: 1, up: false); }
+        return (r: Fp80 { sign: s, exp: 0x7FFF, sig: 0x8000000000000000 }, flags: de, up: false);
+    }
+    if ub.class == FpClass::Inf { return (r: Fp80 { sign: s, exp: 0, sig: 0 }, flags: de, up: false); }
+    if ub.class == FpClass::Zero {
+        if ua.class == FpClass::Zero { return (r: Fp80Indefinite(), flags: 1, up: false); }
+        // (A denormal dividend is not remarked on.)
+        return (r: Fp80 { sign: s, exp: 0x7FFF, sig: 0x8000000000000000 }, flags: 4, up: false);
+    }
+    if ua.class == FpClass::Zero { return (r: Fp80 { sign: s, exp: 0, sig: 0 }, flags: de, up: false); }
+    // The quotient in two steps of 64 bits, and whether anything is left.
+    let d: u128 = ub.sig as u128;
+    let n1: u128 = (ua.sig as u128) << 64;
+    let q1: u128 = n1 / d;
+    let r1: u128 = n1 % d;
+    let n2: u128 = r1 << 64;
+    let q2: u128 = n2 / d;
+    let r2: u128 = n2 % d;
+    let q: u128 = (q1 << 62) | (q2 >> 2);
+    let sticky = (q2 & 3) != 0 || r2 != 0;
+    let c = clz(q) as u32;
+    let r = FpRound(s, ua.e - ub.e + 1 - (c as i32), q << c, sticky, FpPrecision(pc), -16382, 16383, rc);
+    return (r: Fp80Make(s, r.e, r.sig), flags: de | r.flags, up: r.up);
+}
+
+/// The square root of a.
+unit Fp80Sqrt(a: Fp80, pc: u2, rc: u2) -> (r: Fp80, flags: u8, up: bool) {
+    if Fp80Special(a) { let n = Fp80NaNs(a, a); return (r: n.r, flags: n.flags, up: false); }
+    let ua = Fp80Unpack(a);
+    if ua.class == FpClass::Zero { return (r: a, flags: 0, up: false); }
+    if a.sign == 1 { return (r: Fp80Indefinite(), flags: 1, up: false); }
+    let de: u8 = if ua.denormal { 2 } else { 0 };
+    if ua.class == FpClass::Inf { return (r: a, flags: 0, up: false); }
+    // (An even exponent: the root of sig * 2^63; an odd one: of sig * 2^64,
+    // an exponent down. Either way the root has 64 bits.)
+    let odd = (ua.e & 1) != 0;
+    let n: u128 = if odd { (ua.sig as u128) << 64 } else { (ua.sig as u128) << 63 };
+    let mut root: u128 = 0;
+    for i in 0..64 {
+        let t: u128 = root | ((1 as u128) << (63 - (i as u32)));
+        if t * t <= n { root = t; }
+    }
+    let rem: u128 = n - root * root;
+    // (More than the root left over: above the half; anything: inexact.)
+    let m: u128 = (root << 64) | (if rem > root { (1 as u128) << 63 } else { 0 });
+    let e: i32 = if odd { (ua.e - 1) / 2 } else { ua.e / 2 };
+    let r = FpRound(0, e, m, rem != 0, FpPrecision(pc), -16382, 16383, rc);
+    return (r: Fp80Make(0, r.e, r.sig), flags: de | r.flags, up: r.up);
+}

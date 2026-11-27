@@ -382,3 +382,90 @@ unit Fp80Compare(a: Fp80, b: Fp80) -> (c: u3, flags: u8, nan: bool) {
     if same { return (c: 4, flags: de, nan: false); }
     return (c: if bigger == (a.sign == 0) { 0 } else { 1 }, flags: de, nan: false);
 }
+
+// -- remainders, scaling, taking apart -------------------------------------------------------
+
+/// The partial remainder of a by b (FPREM; `nearest`: FPREM1, the IEEE
+/// remainder): a less b times the quotient, exactly. When the exponents
+/// are 64 or more apart the reduction is partial (`partial`, C2): the
+/// exponent comes down by 32 to 63 and the instruction is run again.
+/// `q` is the quotient's low three bits (for C0, C3 and C1) when it is
+/// complete.
+unit Fp80Rem(a: Fp80, b: Fp80, nearest: bool) -> (r: Fp80, flags: u8, partial: bool, q: u3) {
+    if Fp80Special(a) || Fp80Special(b) { let n = Fp80NaNs(a, b); return (r: n.r, flags: n.flags, partial: false, q: 0); }
+    let ua = Fp80Unpack(a);
+    let ub = Fp80Unpack(b);
+    let de: u8 = if ua.denormal || ub.denormal { 2 } else { 0 };
+    if ua.class == FpClass::Inf || ub.class == FpClass::Zero { return (r: Fp80Indefinite(), flags: 1, partial: false, q: 0); }
+    // (A pseudo-denormal, the integer bit set under an exponent of zero,
+    // comes back as the normal number it is.)
+    let same = if a.exp == 0 && a.sig[63] == 1 { Fp80 { sign: a.sign, exp: 1, sig: a.sig } } else { a };
+    if ua.class == FpClass::Zero || ub.class == FpClass::Inf { return (r: same, flags: de, partial: false, q: 0); }
+    let d: i32 = ua.e - ub.e;
+    if d >= 64 {
+        // (By 32 and the difference's low five bits, as the chips do.)
+        let n: u32 = 32 + ((d as u32) & 31);
+        let rem: u128 = ((ua.sig as u128) << n) % (ub.sig as u128);
+        if rem == 0 { return (r: Fp80 { sign: a.sign, exp: 0, sig: 0 }, flags: de, partial: true, q: 0); }
+        let c = clz(rem as u64) as u32;
+        let e: i32 = ua.e - (n as i32) - (c as i32);
+        return (r: Fp80Make(a.sign, e, (rem as u64) << c), flags: de, partial: true, q: 0);
+    }
+    // (Below the divisor by more than a place: itself, the quotient 0;
+    // but the nearest quotient of something over a half is 1.)
+    if d < -1 { return (r: same, flags: de, partial: false, q: 0); }
+    let num: u128 = if d < 0 { (ua.sig as u128) } else { (ua.sig as u128) << (d as u32) };
+    let den: u128 = if d < 0 { (ub.sig as u128) << 1 } else { ub.sig as u128 };
+    let q0: u128 = num / den;
+    let r0: u128 = num % den;
+    let away = nearest && (r0 * 2 > den || (r0 * 2 == den && q0[0] == 1));
+    let q1: u128 = if away { q0 + 1 } else { q0 };
+    let r1: u128 = if away { den - r0 } else { r0 };
+    let s: u1 = if away { ~a.sign } else { a.sign };
+    if r1 == 0 { return (r: Fp80 { sign: a.sign, exp: 0, sig: 0 }, flags: de, partial: false, q: q1 as u3); }
+    // (The remainder is in units of the smaller exponent's last place.)
+    let base: i32 = if d < 0 { ua.e } else { ub.e };
+    let c = clz(r1) as u32;
+    let e: i32 = base + 64 - (c as i32);
+    let sig: u64 = ((r1 << c) >> 64) as u64;
+    // (A remainder below the least number is a denormal, exactly.)
+    let under: u32 = if e < -16382 { (-16382 - e) as u32 } else { 0 };
+    return (r: Fp80Make(s, if under != 0 { -16382 } else { e }, if under >= 64 { 0 } else { sig >> under }), flags: de, partial: false, q: q1 as u3);
+}
+
+/// a times two to the power of b's integer part (FSCALE).
+unit Fp80Scale(a: Fp80, b: Fp80, pc: u2, rc: u2) -> (r: Fp80, flags: u8, up: bool) {
+    if Fp80Special(a) || Fp80Special(b) { let n = Fp80NaNs(a, b); return (r: n.r, flags: n.flags, up: false); }
+    let ua = Fp80Unpack(a);
+    let ub = Fp80Unpack(b);
+    let de: u8 = if ua.denormal || ub.denormal { 2 } else { 0 };
+    if ub.class == FpClass::Inf {
+        // By +infinity: an infinity (of a zero: invalid); by -infinity: a
+        // zero (of an infinity: invalid).
+        if b.sign == 0 {
+            if ua.class == FpClass::Zero { return (r: Fp80Indefinite(), flags: 1, up: false); }
+            return (r: Fp80 { sign: a.sign, exp: 0x7FFF, sig: 0x8000000000000000 }, flags: de, up: false);
+        }
+        if ua.class == FpClass::Inf { return (r: Fp80Indefinite(), flags: 1, up: false); }
+        return (r: Fp80 { sign: a.sign, exp: 0, sig: 0 }, flags: de, up: false);
+    }
+    if ua.class == FpClass::Zero || ua.class == FpClass::Inf { return (r: a, flags: de, up: false); }
+    // (The power's integer part, toward zero; beyond what any exponent
+    // can take, the nearest that still overflows or underflows.)
+    let t = FpToInteger(b.sign, ub.e, ub.sig, 3);
+    let far = t.big || t.mag > 40000;
+    let n: i32 = if ub.class == FpClass::Zero { 0 } else if far { 40000 } else { t.mag as i32 };
+    let e: i32 = if b.sign == 1 { ua.e - n } else { ua.e + n };
+    let r = FpRound(a.sign, e, (ua.sig as u128) << 64, false, 64, -16382, 16383, rc);
+    return (r: Fp80Make(a.sign, r.e, r.sig), flags: de | r.flags, up: r.up);
+}
+
+/// a taken apart (FXTRACT): its exponent as a number, and its significand
+/// with an exponent of zero. Of a zero: minus infinity (ZE) and the zero.
+unit Fp80Extract(a: Fp80) -> (exp: Fp80, sig: Fp80, flags: u8) {
+    if Fp80Special(a) { let n = Fp80NaNs(a, a); return (exp: n.r, sig: n.r, flags: n.flags); }
+    let ua = Fp80Unpack(a);
+    if ua.class == FpClass::Zero { return (exp: Fp80 { sign: 1, exp: 0x7FFF, sig: 0x8000000000000000 }, sig: a, flags: 4); }
+    if ua.class == FpClass::Inf { return (exp: Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000000 }, sig: a, flags: 0); }
+    return (exp: Fp80FromInt(ua.e as i64), sig: Fp80 { sign: a.sign, exp: 0x3FFF, sig: ua.sig }, flags: if ua.denormal { 2 } else { 0 });
+}

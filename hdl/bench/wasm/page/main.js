@@ -19,7 +19,7 @@ $('start').onclick = async () => {
   try {
     const disk = $('disk').value;
     const [module, bios, vga, image, hd] = await Promise.all([
-      bytes(`at386-${$('profile').value}${$('clock').value}.wasm`),
+      bytes($('clock').value === '486' ? `at486-${$('profile').value}.wasm` : `at386-${$('profile').value}${$('clock').value}.wasm`),
       bytes('media/BIOS-bochs-legacy-at'),
       bytes('media/VGABIOS-lgpl-latest'),
       bytes(`media/${disk}.img`),

@@ -2,10 +2,15 @@
 # and as a native program that does the same (target/wasm/at386-PROFILE), from targets/i386/at386_wasm.rs.
 # MHZ: the same machine with its processor's clock that many MHz and not 25 (no machine there was: a 386
 # overclocked, its bus's clock kept near 8.33 MHz by the divider), as at386-PROFILE-MHZ.
+# MHZ "486": the 486 AT (At486Vga, targets/i486), as at486-PROFILE.
 set -e
 H=$(cd "$(dirname "$0")/../.." && pwd); pr=$1; mhz=$2; W=$H/target/wasm; P=$H/targets/pc; I=$H/targets/i386
 ulimit -v 8000000; export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
-tag=$pr; board=$I/board.machine
+tag=$pr; board=$I/board.machine; sys=At386Vga; crate=machine_at386_vga; cpu=I386; out=at386; more=""
+if [ "$mhz" = 486 ]; then
+  mhz=""; tag=$pr-486; sys=At486Vga; crate=machine_at486_vga; cpu=I486; out=at486
+  more="$H/targets/i486/i486.machine $H/targets/i486/timing.machine $H/targets/i486/at486.machine"
+fi
 mkdir -p $W
 if [ -n "$mhz" ]; then
   tag=$pr-$mhz; board=$W/board-$mhz.machine
@@ -20,7 +25,7 @@ b = b.replace('clock cpu_clk: 25 MHz;', 'clock cpu_clk: %d MHz;' % mhz).replace(
 open(out, 'w').write(s[:i] + b + s[j:])
 CLOCK
 fi
-$H/target/release/machine build --system At386Vga --profile $pr --out $W/gen-$tag $P/isabus.machine $P/crtc.machine $P/pc.machine $P/vga.machine $P/sb.machine $P/opl.machine $H/targets/i286/alu.machine $I/i386.machine $I/timing.machine $board | tail -1
+$H/target/release/machine build --system $sys --profile $pr --out $W/gen-$tag $P/isabus.machine $P/crtc.machine $P/pc.machine $P/vga.machine $P/sb.machine $P/opl.machine $H/targets/i286/alu.machine $I/i386.machine $I/timing.machine $board $more | tail -1
 mkdir -p $W/run-$tag/src
 cat > $W/run-$tag/Cargo.toml <<TOML
 [package]
@@ -38,7 +43,7 @@ name = "at386_run"
 path = "src/main.rs"
 
 [dependencies]
-machine_at386_vga = { path = "../gen-$tag" }
+$crate = { path = "../gen-$tag" }
 
 [features]
 # (The profile has the JIT core: its counts, its threshold; and its bulk
@@ -53,7 +58,7 @@ codegen-units = 1
 
 [workspace]
 TOML
-cp $I/at386_wasm.rs $W/run-$tag/src/lib.rs
+sed "s/machine_at386_vga::I386/$crate::$cpu/g; s/machine_at386_vga/$crate/g" $I/at386_wasm.rs > $W/run-$tag/src/lib.rs
 cat > $W/run-$tag/src/main.rs <<'RS'
 //! at386_run BIOS VGABIOS DISK HD|- STEPS [STATE]: as `run.mjs` does with the
 //! module (STATE: from that saved state, what is observed recorded).
@@ -91,6 +96,7 @@ feat=""; grep -q "pub fn jit_set_hot" $W/gen-$tag/src/lib.rs && feat="--features
 grep -q "pub jit_bulk_mark" $W/gen-$tag/src/lib.rs && feat="--features jit,bulk"
 RUSTFLAGS="-C link-arg=--export-table -C link-arg=--growable-table" CARGO_TARGET_DIR=$W/tgt-$tag cargo build -q --release --lib --target wasm32-unknown-unknown $feat
 CARGO_TARGET_DIR=$W/tgt-$tag cargo build -q --release --bin at386_run $feat
-cp $W/tgt-$tag/wasm32-unknown-unknown/release/at386_run.wasm $W/at386-$tag.wasm
-cp $W/tgt-$tag/release/at386_run $W/at386-$tag
-ls -la $W/at386-$tag.wasm $W/at386-$tag | awk '{print $5, $9}'
+[ $out = at486 ] && tag=$pr
+cp $W/tgt-${tag%-486}${more:+-486}/wasm32-unknown-unknown/release/at386_run.wasm $W/$out-$tag.wasm
+cp $W/tgt-${tag%-486}${more:+-486}/release/at386_run $W/$out-$tag
+ls -la $W/$out-$tag.wasm $W/$out-$tag | awk '{print $5, $9}'

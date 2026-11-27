@@ -68,10 +68,17 @@ bundle Descriptor { base: u32, limit: u32, rights: u8, big: bool, w0: u16, w3: u
 /// 16- or 32-bit displacement (an 8-bit one costs nothing) and one for an
 /// index register (16-bit base+index forms, or a SIB that names an index);
 /// a register operand none.
-unit EaWork(mode: u2, rm: u3, a32: bool, sib_index: u3, sib_base: u3) -> u32 {
+unit EaWork(rule: u1, mode: u2, rm: u3, a32: bool, sib_index: u3, sib_base: u3) -> u32 {
     if mode == 3 { return 0; }
-    let disp = if a32 { mode == 2 || (mode == 0 && (rm == 5 || (rm == 4 && sib_base == 5))) } else { mode == 2 || (mode == 0 && rm == 6) };
     let index = if a32 { rm == 4 && sib_index != 4 } else { rm < 4 };
+    // (Rule 1, a 486's: bit 0 an index register, bit 1 a displacement of
+    // any size; each is a clock there, the second only beside an
+    // immediate.)
+    if rule == 1 {
+        let any = if a32 { mode != 0 || rm == 5 || (rm == 4 && sib_base == 5) } else { mode != 0 || rm == 6 };
+        return (if index { 1 } else { 0 }) | (if any { 2 } else { 0 });
+    }
+    let disp = if a32 { mode == 2 || (mode == 0 && (rm == 5 || (rm == 4 && sib_base == 5))) } else { mode == 2 || (mode == 0 && rm == 6) };
     return (if disp { 1 } else { 0 }) + (if index { 1 } else { 0 });
 }
 
@@ -285,6 +292,9 @@ isa I386 {
     // so a changed table entry takes effect only then, as on the 386.
     // Which way a fill replaces is not documented: here each set fills its
     // ways in turn.
+
+    /// Which rule of `EaWork` the kinds' `ea` goes by: the 386's.
+    const EA_RULE: u1 = 0;
 
     /// What of EFLAGS a 32-bit IRET to another privilege and a task
     /// switch load, and what they leave.
@@ -1334,7 +1344,7 @@ isa I386 {
     operand_kind rm<const W: width> in [8, 16, 32] : u<W> from m: ModRM {
         is_mem => m.mod != 3;
         /// Address work, for timing.
-        ea => if (adsize ^ (CS.big as u1)) == 1 && m.mod != 3 && m.rm == 4 { EaWork(m.mod, m.rm, true, m.tail.Sib.index, m.tail.Sib.base) } else { EaWork(m.mod, m.rm, (adsize ^ (CS.big as u1)) == 1, 4, 0) };
+        ea => if (adsize ^ (CS.big as u1)) == 1 && m.mod != 3 && m.rm == 4 { EaWork(EA_RULE, m.mod, m.rm, true, m.tail.Sib.index, m.tail.Sib.base) } else { EaWork(EA_RULE, m.mod, m.rm, (adsize ^ (CS.big as u1)) == 1, 4, 0) };
         /// The register a register form names.
         index => m.rm;
         read => if m.mod == 3 { r<W>.select(m.rm) } else { ea_read<W>(m) };
@@ -1346,7 +1356,7 @@ isa I386 {
     operand_kind pop_rm<const W: width> in [16, 32] : u<W> from m: ModRM {
         is_mem => m.mod != 3;
         /// Address work, for timing.
-        ea => if (adsize ^ (CS.big as u1)) == 1 && m.mod != 3 && m.rm == 4 { EaWork(m.mod, m.rm, true, m.tail.Sib.index, m.tail.Sib.base) } else { EaWork(m.mod, m.rm, (adsize ^ (CS.big as u1)) == 1, 4, 0) };
+        ea => if (adsize ^ (CS.big as u1)) == 1 && m.mod != 3 && m.rm == 4 { EaWork(EA_RULE, m.mod, m.rm, true, m.tail.Sib.index, m.tail.Sib.base) } else { EaWork(EA_RULE, m.mod, m.rm, (adsize ^ (CS.big as u1)) == 1, 4, 0) };
         read => unreachable("POP's destination is not read");
         write(v: u<W>) => pop_store<W>(m, v);
     }
@@ -2115,7 +2125,7 @@ isa I386 {
     operand_kind mem_offset : u32 from m: ModRM {
         is_mem => m.mod != 3;
         /// Address work, for timing.
-        ea => if (adsize ^ (CS.big as u1)) == 1 && m.mod != 3 && m.rm == 4 { EaWork(m.mod, m.rm, true, m.tail.Sib.index, m.tail.Sib.base) } else { EaWork(m.mod, m.rm, (adsize ^ (CS.big as u1)) == 1, 4, 0) };
+        ea => if (adsize ^ (CS.big as u1)) == 1 && m.mod != 3 && m.rm == 4 { EaWork(EA_RULE, m.mod, m.rm, true, m.tail.Sib.index, m.tail.Sib.base) } else { EaWork(EA_RULE, m.mod, m.rm, (adsize ^ (CS.big as u1)) == 1, 4, 0) };
         read => effective_address(m).off;
     }
     /// The register form is #UD.
@@ -2525,7 +2535,7 @@ isa I386 {
     operand_kind far_mem<const W: width> in [16, 32] : (off: u32, seg: u16) from m: ModRM {
         is_mem => m.mod != 3;
         /// Address work, for timing.
-        ea => if (adsize ^ (CS.big as u1)) == 1 && m.mod != 3 && m.rm == 4 { EaWork(m.mod, m.rm, true, m.tail.Sib.index, m.tail.Sib.base) } else { EaWork(m.mod, m.rm, (adsize ^ (CS.big as u1)) == 1, 4, 0) };
+        ea => if (adsize ^ (CS.big as u1)) == 1 && m.mod != 3 && m.rm == 4 { EaWork(EA_RULE, m.mod, m.rm, true, m.tail.Sib.index, m.tail.Sib.base) } else { EaWork(EA_RULE, m.mod, m.rm, (adsize ^ (CS.big as u1)) == 1, 4, 0) };
         read => {
             let (s, o) = effective_address(m);
             let off = seg_read<W>(s, o);
@@ -2590,7 +2600,7 @@ isa I386 {
     operand_kind bounds<const W: width> in [16, 32] : (lo: u<W>, hi: u<W>) from m: ModRM {
         is_mem => m.mod != 3;
         /// Address work, for timing.
-        ea => if (adsize ^ (CS.big as u1)) == 1 && m.mod != 3 && m.rm == 4 { EaWork(m.mod, m.rm, true, m.tail.Sib.index, m.tail.Sib.base) } else { EaWork(m.mod, m.rm, (adsize ^ (CS.big as u1)) == 1, 4, 0) };
+        ea => if (adsize ^ (CS.big as u1)) == 1 && m.mod != 3 && m.rm == 4 { EaWork(EA_RULE, m.mod, m.rm, true, m.tail.Sib.index, m.tail.Sib.base) } else { EaWork(EA_RULE, m.mod, m.rm, (adsize ^ (CS.big as u1)) == 1, 4, 0) };
         read => {
             let (s, o) = effective_address(m);
             let lo = seg_read<W>(s, o);
@@ -3141,7 +3151,7 @@ isa I386 {
     operand_kind place : (seg: Segment, off: u32) from m: ModRM {
         is_mem => m.mod != 3;
         /// Address work, for timing.
-        ea => if (adsize ^ (CS.big as u1)) == 1 && m.mod != 3 && m.rm == 4 { EaWork(m.mod, m.rm, true, m.tail.Sib.index, m.tail.Sib.base) } else { EaWork(m.mod, m.rm, (adsize ^ (CS.big as u1)) == 1, 4, 0) };
+        ea => if (adsize ^ (CS.big as u1)) == 1 && m.mod != 3 && m.rm == 4 { EaWork(EA_RULE, m.mod, m.rm, true, m.tail.Sib.index, m.tail.Sib.base) } else { EaWork(EA_RULE, m.mod, m.rm, (adsize ^ (CS.big as u1)) == 1, 4, 0) };
         index => m.rm;
         read => effective_address(m);
     }

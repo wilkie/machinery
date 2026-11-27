@@ -1,0 +1,281 @@
+// An AT-style 80486 board: the 386 AT's devices and buses
+// (`targets/i386/board.machine`) with a 486 in the socket
+// (`research/i486`). As yet a 486SX2-66 whose cache holds everything: an
+// access to system memory costs no bus time (a hit), and the rest goes
+// to the local bus at 33 MHz as the 386's does at 25.
+
+use i486::{I486};
+use isabus::{Space, BusSize, IsaBus, IrqLines};
+use pc::{Pic8259, Pit8254, Dma8237, Mc146818, Kbc8042, Fdc765, Wd1003, PostCard};
+use vga::{Vga};
+use sb::{SoundBlaster};
+use opl::{Opl2};
+use board::{LocalBus386, Rom386, AtBus386, Lanes};
+
+/// The processor's way to what its cache holds: the shape of the local
+/// bus's transfers, in no clocks at all.
+bus CacheBus486 {
+    clock clk;
+    wires {
+        addr:  u32  driven_by Master;
+        data:  u32  shared;
+        be:    u4   driven_by Master;
+        wr:    bool driven_by Master;
+        ready: bool wired_and;
+    }
+    roles { Master; Slave; }
+
+    transaction read(space: Space, addr: u32, be: u4) -> (data: u32) {
+        Master {
+            wait until ready;
+        }
+    }
+    transaction write(space: Space, addr: u32, be: u4, data: u32) {
+        Master {
+            wait until ready;
+        }
+    }
+}
+
+/// What the cache holds: system memory (below the adapters' space, and
+/// from 1 MB up).
+unit Cached486(a: u32) -> bool { return a <= 0x09FFFF || (a >= 0x100000 && a <= 0x3FFFFF); }
+
+/// The processor: the i486 isa. System memory is reached through the
+/// cache (`cache`), everything else through the local bus (`local`), a
+/// dword at a time; an access that crosses a dword boundary is two
+/// transfers.
+component Cpu486 {
+    isa I486;
+    ports {
+        bus local: LocalBus386::Master;
+        bus cache: CacheBus486::Master;
+        /// INTR, from the master interrupt controller.
+        in intr_line: bool;
+        /// RESET (from the keyboard controller).
+        in reset_pin: bool;
+        /// The A20 gate (the keyboard controller's output port).
+        in a20_gate: bool;
+    }
+    model {
+        /// The code dword last fetched, and whether it is still good.
+        state code: u32 = 0;
+        state code_addr: u32 = 0;
+        state code_valid: bool = false;
+
+        on intr() -> bool { return intr_line; }
+        on reset_line() -> bool { return reset_pin; }
+        on reset { code_valid = false; }
+        on acknowledge() -> u8 { return local.inta().vector; }
+
+        fn gate(a: u32) -> u32 { return if a20_gate { a } else { a & 0xFFEFFFFF }; }
+        on mem.address(addr: u32) -> u32 { return gate(addr); }
+
+        fn bus_read(space: Space, a: u32, be: u4) -> u32 {
+            if space == Space::Mem && Cached486(a) { return cache.read(space: space, addr: a, be: be).data; }
+            return local.read(space: space, addr: a, be: be).data;
+        }
+        fn bus_write(space: Space, a: u32, be: u4, data: u32) {
+            if space == Space::Mem && Cached486(a) { cache.write(space: space, addr: a, be: be, data: data); return; }
+            local.write(space: space, addr: a, be: be, data: data);
+        }
+
+        on mem.fetch_u8(addr: u32) -> u8 {
+            let d = gate(addr) & 0xFFFFFFFC;
+            if !code_valid || d != code_addr {
+                code = bus_read(Space::Mem, d, 0xF);
+                code_addr = d;
+                code_valid = true;
+            }
+            return (code >> ((addr & 3) * 8)) as u8;
+        }
+
+        /// A store into the buffered dword makes it stale.
+        fn wrote(addr: u32, n: u3) {
+            if (gate(addr) & 0xFFFFFFFC) == code_addr || (gate(addr + (n as u32) - 1) & 0xFFFFFFFC) == code_addr {
+                code_valid = false;
+            }
+        }
+
+        fn read_in(space: Space, addr: u32, n: u3) -> u32 {
+            let a = if space == Space::Mem { gate(addr) } else { addr };
+            let v = bus_read(space, a & 0xFFFFFFFC, Lanes(addr, n));
+            return v >> ((addr & 3) * 8);
+        }
+        fn write_in(space: Space, addr: u32, n: u3, data: u32) {
+            let a = if space == Space::Mem { gate(addr) } else { addr };
+            bus_write(space, a & 0xFFFFFFFC, Lanes(addr, n), data << ((addr & 3) * 8));
+        }
+
+        fn read_n(space: Space, addr: u32, n: u3) -> u32 {
+            let first = 4 - (addr & 3);
+            if (n as u32) <= first { return read_in(space, addr, n); }
+            let lo = read_in(space, addr, first as u3);
+            let hi = read_in(space, (addr & 0xFFFFFFFC) + 4, n - (first as u3));
+            return lo | (hi << (first * 8));
+        }
+        fn write_n(space: Space, addr: u32, n: u3, data: u32) {
+            let first = 4 - (addr & 3);
+            if (n as u32) <= first { write_in(space, addr, n, data); return; }
+            write_in(space, addr, first as u3, data);
+            write_in(space, (addr & 0xFFFFFFFC) + 4, n - (first as u3), data >> (first * 8));
+        }
+
+        on mem.read_u8(addr: u32) -> u8 { return read_n(Space::Mem, addr, 1) as u8; }
+        on mem.read_u16(addr: u32) -> u16 { return read_n(Space::Mem, addr, 2) as u16; }
+        on mem.read_u32(addr: u32) -> u32 { return read_n(Space::Mem, addr, 4); }
+        on mem.write_u8(addr: u32, data: u8) { wrote(addr, 1); write_n(Space::Mem, addr, 1, data as u32); }
+        on mem.write_u16(addr: u32, data: u16) { wrote(addr, 2); write_n(Space::Mem, addr, 2, data as u32); }
+        on mem.write_u32(addr: u32, data: u32) { wrote(addr, 4); write_n(Space::Mem, addr, 4, data); }
+        on io.read_u8(addr: u16) -> u8 { return read_n(Space::Io, addr as u32, 1) as u8; }
+        on io.read_u16(addr: u16) -> u16 { return read_n(Space::Io, addr as u32, 2) as u16; }
+        on io.read_u32(addr: u16) -> u32 { return read_n(Space::Io, addr as u32, 4); }
+        on io.write_u8(addr: u16, data: u8) { write_n(Space::Io, addr as u32, 1, data as u32); }
+        on io.write_u16(addr: u16, data: u16) { write_n(Space::Io, addr as u32, 2, data as u32); }
+        on io.write_u32(addr: u16, data: u32) { write_n(Space::Io, addr as u32, 4, data); }
+    }
+}
+
+/// 4 MB of system memory, as the 386 AT's: reached by the processor
+/// through its cache (`fast`, directly and in no time), and by the bus's
+/// other masters (the DMA controllers) on the local bus (`port`).
+component Ram486 {
+    ports {
+        bus fast: CacheBus486::Slave;
+        bus port: LocalBus386::Slave;
+    }
+    model {
+        mem cells: [u8; 0x400000] { direct: fast(addr & 0x3FFFFF), wait: 0 };
+        fn get(addr: u32) -> u32 {
+            let a = addr & 0x3FFFFC;
+            return concat(cells[a + 3], cells[a + 2], cells[a + 1], cells[a]);
+        }
+        fn put(addr: u32, be: u4, data: u32) {
+            let a = addr & 0x3FFFFC;
+            if be[0] == 1 { cells[a] = data as u8; }
+            if be[1] == 1 { cells[a + 1] = (data >> 8) as u8; }
+            if be[2] == 1 { cells[a + 2] = (data >> 16) as u8; }
+            if be[3] == 1 { cells[a + 3] = (data >> 24) as u8; }
+        }
+        on fast.read(space: Space, addr: u32, be: u4) -> (data: u32, wait: u8) { return (data: get(addr), wait: 0); }
+        on fast.write(space: Space, addr: u32, be: u4, data: u32) -> (wait: u8) { put(addr, be, data); return (wait: 0); }
+        on port.read(space: Space, addr: u32, be: u4) -> (data: u32, wait: u8) { return (data: get(addr), wait: 0); }
+        on port.write(space: Space, addr: u32, be: u4, data: u32) -> (wait: u8) { put(addr, be, data); return (wait: 0); }
+    }
+}
+
+/// A 486 AT with a VGA: `At386Vga`'s devices with a 486SX2-66 (a 66 MHz
+/// core on a 33 MHz bus).
+system At486Vga {
+    clock osc: 14.31818 MHz;
+    clock cpu_clk: 66 MHz;
+    clock bus_clk = cpu_clk / 2;
+    clock bclk = cpu_clk / 8;
+    clock pit_clk = osc / 12;
+    clock dma_clk = osc / 3;
+    clock rtc_clk: 32.768 kHz;
+    clock vga25: 25.175 MHz;
+    clock vga28: 28.322 MHz;
+    clock sb_clk: 1 MHz;
+    clock opl_clk = osc / 288;
+
+    component cpu: Cpu486 @ cpu_clk;
+    component ram: Ram486;
+    component rom: Rom386;
+    component atbus: AtBus386;
+    component pic1: Pic8259;
+    component pic2: Pic8259;
+    component pit: Pit8254 @ pit_clk;
+    component dma: Dma8237 @ dma_clk;
+    component dma2: Dma8237 @ dma_clk;
+    component rtc: Mc146818 @ rtc_clk;
+    component kbc: Kbc8042 @ pit_clk;
+    component fdc: Fdc765 @ pit_clk;
+    component hdc: Wd1003 @ pit_clk;
+    component post: PostCard;
+    component vga: Vga @ (dot25: vga25, dot28: vga28);
+    component sb: SoundBlaster @ sb_clk;
+    component opl: Opl2 @ opl_clk;
+
+    bus cache: CacheBus486 @ cpu_clk {
+        master cpu.cache;
+        slave ram.fast @ mem 0x000000..=0x09FFFF, mem 0x100000..=0x3FFFFF;
+    }
+
+    bus local: LocalBus386 @ bus_clk {
+        master cpu.local;
+        master atbus.mem;
+        slave ram.port @ mem 0x000000..=0x09FFFF, mem 0x100000..=0x3FFFFF;
+        slave rom.port @ mem 0xF0000..=0xFFFFF, mem 0xFFFF0000..=0xFFFFFFFF;
+        slave atbus.local;
+    }
+
+    bus isa: IsaBus @ bclk {
+        master atbus.isa;
+        master dma.dma;
+        master dma2.dma;
+        slave atbus.sysmem @ mem 0x000000..=0x09FFFF, mem 0x0F0000..=0x3FFFFF;
+        slave pic1.port @ io 0x20..=0x21;
+        slave pic2.port @ io 0xA0..=0xA1;
+        slave pit.port @ io 0x40..=0x43;
+        slave pit.portb @ io 0x61..=0x61;
+        slave dma.regs @ io 0x00..=0x0F;
+        slave dma.pages @ io 0x81..=0x87;
+        slave dma2.regs @ io 0xC0..=0xDF;
+        slave dma2.pages @ io 0x88..=0x8F;
+        slave post.port @ io 0x80..=0x80;
+        slave rtc.port @ io 0x70..=0x71;
+        slave kbc.port @ io 0x60..=0x60, io 0x64..=0x64;
+        slave fdc.port @ io 0x3F2..=0x3F2, io 0x3F4..=0x3F5, io 0x3F7..=0x3F7;
+        slave hdc.port @ io 0x1F0..=0x1F7, io 0x3F6..=0x3F6;
+        slave vga.port @ mem 0xA0000..=0xBFFFF, mem 0xC0000..=0xCFFFF, io 0x3B0..=0x3DF;
+        slave sb.port @ io 0x220..=0x227, io 0x22A..=0x22F;
+        slave opl.port @ io 0x388..=0x389, io 0x228..=0x229;
+    }
+
+    bus irq_master: IrqLines @ cpu_clk {
+        master pic1.ir;
+        slave pit.irq;
+        slave kbc.irq;
+        slave pic2.cascade;
+        slave sb.irq;
+        slave fdc.irq;
+    }
+    bus irq_slave: IrqLines @ cpu_clk {
+        master pic2.ir;
+        slave rtc.irq;
+        slave hdc.irq;
+    }
+
+    wire pic1.sp = true;
+    wire pic2.sp = false;
+    wire pic2.cas_in = pic1.cas_out;
+    wire sb.dma_ch = 1;
+    wire sb.irq_line = 5;
+    wire dma2.word = true;
+    wire kbc.switches = 0xAF;
+    wire cpu.intr_line = pic1.int;
+    wire cpu.a20_gate = kbc.a20;
+    wire cpu.reset_pin = kbc.cpu_reset;
+
+    // The 386 AT's profiles (which see), with no claims between them yet:
+    // those are for a corpus of this machine to bear out.
+    profile reference { default: model; }
+    profile emulate { default: model; memory: direct; }
+    profile jit { default: model; memory: direct; core: jit; }
+    profile blocks { default: model; memory: direct; core: jit; sync: block; events: block; repeat: bulk; }
+    profile lazy { default: model; memory: direct; core: jit; sync: block; events: block; repeat: bulk; devices: lazy; }
+    profile coarse { default: model; memory: direct; core: jit; sync: block; events: block; repeat: bulk; devices: lazy(10 us); }
+    profile trusting { default: model; memory: direct; core: jit; sync: block; events: block; repeat: bulk; devices: lazy(10 us);
+        concede: segment_limits; }
+    profile loose { default: model; memory: direct; core: jit; sync: block; events: block; repeat: bulk; devices: lazy(10 us);
+        concede: segment_limits; concede: aligned_time; concede: waits; }
+
+    observe {
+        picture = vga.frame by 720 in 8 at vga.frames;
+        sound = sb.pcm at write;
+        fm = opl.pcm at write;
+        ram = ram.cells;
+        time = now;
+    }
+}

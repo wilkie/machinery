@@ -59,6 +59,9 @@ isa I486: I386 {
     /// page.
     override fn supervisor_protected() -> bool { return CR0.WP == 1; }
 
+    /// The kinds' `ea` by the 486's rule (`EaWork`).
+    override const EA_RULE: u1 = 1;
+
     // -- the alignment check --------------------------------------------------------------
     //
     // With CR0.AM and EFLAGS.AC both set, a program's access at CPL 3 to

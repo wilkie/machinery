@@ -113,6 +113,25 @@ and the extension's together before anything is checked, so that the
 checker and the generator see an isa like any other. `I486` is in
 `targets/i486/i486.machine`, with nothing in it yet.
 
+Stage 2 (2026-11-27): the 486's instructions and state are in
+`targets/i486/i486.machine`; what an override replaces is `base_NAME`
+to it; three hooks went into the 386 (the EFLAGS bits an IRET loads,
+whether write protection binds the supervisor, which rule the kinds'
+`ea` goes by). BSWAP, XADD and CMPXCHG agree with a host processor in
+112 cases. The 386's vectors differ on the 486 in PUSHFD, POPFD and
+IRETD alone, by AC and ID.
+
+Stage 3 (2026-11-27): `targets/i486/timing.machine` (from the public
+list of Intel's counts, by `table.py`) and `targets/i486/at486.machine`
+(`At486Vga`: the 386 AT's devices, a 66 MHz core, a 33 MHz local bus,
+system memory through a bus of no clocks that stands for a cache that
+always hits). `bench/wasm/build.sh PROFILE 486`. It boots the Bochs
+BIOS and DOS, and One Must Fall takes it for a 486. In a fight under
+Node, `loose`: 27.6 M guest instructions an emulated second (the 386
+at 25 MHz 4.9 M, at 100 MHz 15.8 M), at 4.2 times real time, more
+than the overclocked 386 had, because system memory costs the emulator
+no bus bookkeeping.
+
 ## Timing
 
 **There are no measured traces.** The 286's and 386's tables are

@@ -1,0 +1,347 @@
+// The Sharp SM83, the Game Boy's processor (`research/gameboy`).
+//
+// The 8080's registers and most of its instructions, the Z80's relative
+// jumps and its CB page (with SWAP where the Z80 has SLL), and its own:
+// loads through HL that step it, loads at FF00h + n, SP arithmetic, STOP.
+// No IX or IY, no alternate registers, no I/O space, no ED page. Four
+// flags, in F's upper half: zero, subtract, half carry, carry; the lower
+// half is always zero.
+//
+// Checked against the SingleStepTests SM83 vectors (see `vectors` at the
+// end): `machine vectors --isa SM83 targets/gb/sm83.machine`.
+
+isa SM83 {
+    space mem: addr u16 -> u8, little_endian;
+
+    register AF: u16 {
+        F: u8 @ 0; A: u8 @ 8;
+        CF: u1 @ 4; HF: u1 @ 5; NF: u1 @ 6; ZF: u1 @ 7;
+    }
+    register BC: u16 { C: u8 @ 0; B: u8 @ 8; }
+    register DE: u16 { E: u8 @ 0; D: u8 @ 8; }
+    register HL: u16 { L: u8 @ 0; H: u8 @ 8; }
+    register SP: u16;
+    register PC: u16;
+    /// The interrupt master enable, and EI's delay: IME is set after the
+    /// instruction that follows EI.
+    register IME: u1;
+    register EI: u1;
+
+    fault UD { vector: 0, class: Fault }
+
+    // -- the instruction stream ------------------------------------------------------
+
+    fn code_address() -> u16 { return PC; }
+    fn code_window() -> u32 { return 0x10000 - (PC as u32); }
+    fn next_byte() -> u8 {
+        let b = mem.read_u8(code_address());
+        PC = PC + 1;
+        return b;
+    }
+    /// Before each instruction: an EI before the last one takes effect.
+    /// (Interrupts are not taken yet.)
+    fn boundary() -> bool {
+        if EI == 1 { IME = 1; EI = 0; }
+        return false;
+    }
+
+    istream { space mem; address code_address; next next_byte; boundary boundary; window code_window; undefined UD; }
+
+    // -- flags --------------------------------------------------------------------------
+
+    fn flags(z: bool, n: u1, h: u1, c: u1) {
+        F = ((z as u1 as u8) << 7) | ((n as u8) << 6) | ((h as u8) << 5) | ((c as u8) << 4);
+    }
+
+    /// ADD ADC SUB SBC AND XOR OR CP.
+    fn alu(op: u3, a: u8, b: u8) -> u8 {
+        let c = CF as u16;
+        let aw = a as u16;
+        let bw = b as u16;
+        return match op {
+            0 | 1 => {
+                let k = if op == 1 { c } else { 0 };
+                let z = aw + bw + k;
+                flags((z as u8) == 0, 0, (((a & 0x0F) as u16) + ((b & 0x0F) as u16) + k)[4], z[8]);
+                z as u8
+            }
+            2 | 3 | 7 => {
+                let k = if op == 3 { c } else { 0 };
+                let z = aw - bw - k;
+                flags((z as u8) == 0, 1, (((a & 0x0F) as u16) - ((b & 0x0F) as u16) - k)[4], z[8]);
+                if op == 7 { a } else { z as u8 }
+            }
+            4 => { let r = a & b; flags(r == 0, 0, 1, 0); r }
+            5 => { let r = a ^ b; flags(r == 0, 0, 0, 0); r }
+            _ => { let r = a | b; flags(r == 0, 0, 0, 0); r }
+        };
+    }
+    fn alu_name(op: u3) -> str {
+        return match op { 0 => "add", 1 => "adc", 2 => "sub", 3 => "sbc", 4 => "and", 5 => "xor", 6 => "or", _ => "cp" };
+    }
+
+    /// INC and DEC leave the carry.
+    fn inc8(v: u8) -> u8 {
+        let z = v + 1;
+        flags(z == 0, 0, ((z & 0x0F) == 0) as u1, CF);
+        return z;
+    }
+    fn dec8(v: u8) -> u8 {
+        let z = v - 1;
+        flags(z == 0, 1, ((z & 0x0F) == 0x0F) as u1, CF);
+        return z;
+    }
+
+    /// The CB page's rotates and shifts: RLC RRC RL RR SLA SRA SWAP SRL.
+    fn rot(op: u3, x: u8) -> u8 {
+        let old = CF as u8;
+        let c: u1 = match op { 0 | 2 | 4 => x[7], 6 => 0, _ => x[0] };
+        let r: u8 = match op {
+            0 => (x << 1) | (x >> 7),
+            1 => (x >> 1) | (x << 7),
+            2 => (x << 1) | old,
+            3 => (x >> 1) | (old << 7),
+            4 => x << 1,
+            5 => (x & 0x80) | (x >> 1),
+            6 => (x << 4) | (x >> 4),
+            _ => x >> 1,
+        };
+        flags(r == 0, 0, 0, c);
+        return r;
+    }
+    fn rot_name(op: u3) -> str {
+        return match op { 0 => "rlc", 1 => "rrc", 2 => "rl", 3 => "rr", 4 => "sla", 5 => "sra", 6 => "swap", _ => "srl" };
+    }
+
+    /// The conditions: NZ Z NC C.
+    fn cond(c: u2) -> bool {
+        return match c { 0 => ZF == 0, 1 => ZF == 1, 2 => CF == 0, _ => CF == 1 };
+    }
+
+    /// SP plus a signed byte, with the flags of the low bytes' sum.
+    fn sp_plus(d: i8) -> u16 {
+        let b = d as u8;
+        let lo = (SP as u8) as u16;
+        flags(false, 0, (((SP as u8) & 0x0F) + (b & 0x0F))[4], (lo + (b as u16))[8]);
+        return SP + ((d as i16) as u16);
+    }
+
+    // -- the stack ----------------------------------------------------------------------
+
+    fn push(v: u16) {
+        SP = SP - 1;
+        mem.write_u8(SP, (v >> 8) as u8);
+        SP = SP - 1;
+        mem.write_u8(SP, v as u8);
+    }
+    fn pop() -> u16 {
+        let lo = mem.read_u8(SP);
+        SP = SP + 1;
+        let hi = mem.read_u8(SP);
+        SP = SP + 1;
+        return ((hi as u16) << 8) | (lo as u16);
+    }
+
+    // -- operands -----------------------------------------------------------------------
+
+    operand Imm8  { size 1; fields { value: u8 @ 0; } }
+    operand Imm16 { size 2; fields { value: u16 @ 0; } }
+    operand Disp8 { size 1; fields { value: i8 @ 0; } }
+    /// The CB page's operation byte: the operation (x), the bit or rotate
+    /// (y) and the register (z).
+    operand CbOp { size 1; fields { x: u2 @ 6; y: u3 @ 3; z: u3 @ 0; } }
+
+    /// B C D E H L - A (6, memory, is never selected: those forms are
+    /// their own instructions).
+    operand_kind r : u8 {
+        select(n: u3) => match n { 0 => B, 1 => C, 2 => D, 3 => E, 4 => H, 5 => L, 6 => A, _ => A };
+    }
+    operand_kind rd : u8 {
+        select(n: u3) => match n { 0 => B, 1 => C, 2 => D, 3 => E, 4 => H, 5 => L, 6 => A, _ => A };
+    }
+    operand_kind rs : u8 {
+        select(n: u3) => match n { 0 => B, 1 => C, 2 => D, 3 => E, 4 => H, 5 => L, 6 => A, _ => A };
+    }
+    /// BC DE HL SP.
+    operand_kind rp : u16 {
+        select(n: u2) => match n { 0 => BC, 1 => DE, 2 => HL, _ => SP };
+    }
+    operand_kind bits3 : u3 { value(n: u3) => n; }
+    operand_kind bits2 : u2 { value(n: u2) => n; }
+    operand_kind imm8  : u8  from i: Imm8  { read => i.value; }
+    operand_kind imm16 : u16 from i: Imm16 { read => i.value; }
+    operand_kind disp  : i8  from d: Disp8 { read => d.value; }
+    operand_kind bity : u3 { value(n: u3) => n; }
+    operand_kind regz : u3 { value(n: u3) => n; }
+
+    // -- 8-bit loads ---------------------------------------------------------------------
+
+    instruction Ld_r_r { mnemonic "ld"; encoding { opcode "01dddsss" { d: rd, s: rs } } operands (dst: rd, src: rs); semantics { dst = src; } }
+    instruction Ld_r_hl { mnemonic "ld"; encoding { opcode "01ddd110" { d: r } } operands (dst: r); semantics { dst = mem.read_u8(HL); } }
+    instruction Ld_hl_r { mnemonic "ld"; encoding { opcode "01110sss" { s: r } } operands (src: r); semantics { mem.write_u8(HL, src); } }
+    instruction Halt { mnemonic "halt"; encoding { opcode 0x76; } semantics { halt; } }
+    instruction Ld_r_n { mnemonic "ld"; encoding { opcode "00ddd110" { d: r }; Imm8 } operands (dst: r, n: imm8); semantics { dst = n; } }
+    instruction Ld_hl_n { mnemonic "ld"; encoding { opcode 0x36; Imm8 } operands (n: imm8); semantics { mem.write_u8(HL, n); } }
+
+    instruction Ld_bc_a { mnemonic "ld"; encoding { opcode 0x02; } semantics { mem.write_u8(BC, A); } }
+    instruction Ld_de_a { mnemonic "ld"; encoding { opcode 0x12; } semantics { mem.write_u8(DE, A); } }
+    instruction Ld_a_bc { mnemonic "ld"; encoding { opcode 0x0A; } semantics { A = mem.read_u8(BC); } }
+    instruction Ld_a_de { mnemonic "ld"; encoding { opcode 0x1A; } semantics { A = mem.read_u8(DE); } }
+    /// Through HL, which then steps.
+    instruction Ld_hli_a { mnemonic "ld"; encoding { opcode 0x22; } semantics { mem.write_u8(HL, A); HL = HL + 1; } }
+    instruction Ld_hld_a { mnemonic "ld"; encoding { opcode 0x32; } semantics { mem.write_u8(HL, A); HL = HL - 1; } }
+    instruction Ld_a_hli { mnemonic "ld"; encoding { opcode 0x2A; } semantics { A = mem.read_u8(HL); HL = HL + 1; } }
+    instruction Ld_a_hld { mnemonic "ld"; encoding { opcode 0x3A; } semantics { A = mem.read_u8(HL); HL = HL - 1; } }
+    /// At FF00h + n, and at FF00h + C: the registers of the machine.
+    instruction Ldh_n_a { mnemonic "ldh"; encoding { opcode 0xE0; Imm8 } operands (n: imm8); semantics { mem.write_u8(0xFF00 | (n as u16), A); } }
+    instruction Ldh_a_n { mnemonic "ldh"; encoding { opcode 0xF0; Imm8 } operands (n: imm8); semantics { A = mem.read_u8(0xFF00 | (n as u16)); } }
+    instruction Ldh_c_a { mnemonic "ldh"; encoding { opcode 0xE2; } semantics { mem.write_u8(0xFF00 | (C as u16), A); } }
+    instruction Ldh_a_c { mnemonic "ldh"; encoding { opcode 0xF2; } semantics { A = mem.read_u8(0xFF00 | (C as u16)); } }
+    instruction Ld_nn_a { mnemonic "ld"; encoding { opcode 0xEA; Imm16 } operands (nn: imm16); semantics { mem.write_u8(nn, A); } }
+    instruction Ld_a_nn { mnemonic "ld"; encoding { opcode 0xFA; Imm16 } operands (nn: imm16); semantics { A = mem.read_u8(nn); } }
+
+    // -- 16-bit loads and the stack ------------------------------------------------------
+
+    instruction Ld_rp_nn { mnemonic "ld"; encoding { opcode "00pp0001" { p: rp }; Imm16 } operands (dst: rp, nn: imm16); semantics { dst = nn; } }
+    instruction Ld_nn_sp {
+        mnemonic "ld";
+        encoding { opcode 0x08; Imm16 }
+        operands (nn: imm16);
+        semantics { mem.write_u8(nn, SP as u8); mem.write_u8(nn + 1, (SP >> 8) as u8); }
+    }
+    instruction Ld_sp_hl { mnemonic "ld"; encoding { opcode 0xF9; } semantics { SP = HL; } }
+    instruction Ld_hl_sp { mnemonic "ld"; encoding { opcode 0xF8; Disp8 } operands (d: disp); semantics { HL = sp_plus(d); } }
+    instruction Add_sp { mnemonic "add"; encoding { opcode 0xE8; Disp8 } operands (d: disp); semantics { SP = sp_plus(d); } }
+    instruction Push_bc { mnemonic "push"; encoding { opcode 0xC5; } semantics { push(BC); } }
+    instruction Push_de { mnemonic "push"; encoding { opcode 0xD5; } semantics { push(DE); } }
+    instruction Push_hl { mnemonic "push"; encoding { opcode 0xE5; } semantics { push(HL); } }
+    instruction Push_af { mnemonic "push"; encoding { opcode 0xF5; } semantics { push(AF); } }
+    instruction Pop_bc { mnemonic "pop"; encoding { opcode 0xC1; } semantics { BC = pop(); } }
+    instruction Pop_de { mnemonic "pop"; encoding { opcode 0xD1; } semantics { DE = pop(); } }
+    instruction Pop_hl { mnemonic "pop"; encoding { opcode 0xE1; } semantics { HL = pop(); } }
+    /// (F's lower half stays zero.)
+    instruction Pop_af { mnemonic "pop"; encoding { opcode 0xF1; } semantics { AF = pop() & 0xFFF0; } }
+
+    // -- 8-bit arithmetic ----------------------------------------------------------------
+
+    instruction Alu_r { mnemonic alu_name(op); encoding { opcode "10ooosss" { o: bits3, s: r } } operands (op: bits3, src: r); semantics { A = alu(op, A, src); } }
+    instruction Alu_hl { mnemonic alu_name(op); encoding { opcode "10ooo110" { o: bits3 } } operands (op: bits3); semantics { A = alu(op, A, mem.read_u8(HL)); } }
+    instruction Alu_n { mnemonic alu_name(op); encoding { opcode "11ooo110" { o: bits3 }; Imm8 } operands (op: bits3, n: imm8); semantics { A = alu(op, A, n); } }
+    instruction Inc_r { mnemonic "inc"; encoding { opcode "00ddd100" { d: r } } operands (dst: r); semantics { dst = inc8(dst); } }
+    instruction Dec_r { mnemonic "dec"; encoding { opcode "00ddd101" { d: r } } operands (dst: r); semantics { dst = dec8(dst); } }
+    instruction Inc_hl { mnemonic "inc"; encoding { opcode 0x34; } semantics { mem.write_u8(HL, inc8(mem.read_u8(HL))); } }
+    instruction Dec_hl { mnemonic "dec"; encoding { opcode 0x35; } semantics { mem.write_u8(HL, dec8(mem.read_u8(HL))); } }
+
+    instruction Daa {
+        mnemonic "daa";
+        encoding { opcode 0x27; }
+        semantics {
+            let mut v = A;
+            let mut c = CF;
+            if NF == 0 {
+                if CF == 1 || v > 0x99 { v = v + 0x60; c = 1; }
+                if HF == 1 || (v & 0x0F) > 9 { v = v + 0x06; }
+            } else {
+                if CF == 1 { v = v - 0x60; }
+                if HF == 1 { v = v - 0x06; }
+            }
+            A = v;
+            flags(v == 0, NF, 0, c);
+        }
+    }
+    instruction Cpl { mnemonic "cpl"; encoding { opcode 0x2F; } semantics { A = ~A; NF = 1; HF = 1; } }
+    instruction Scf { mnemonic "scf"; encoding { opcode 0x37; } semantics { NF = 0; HF = 0; CF = 1; } }
+    instruction Ccf { mnemonic "ccf"; encoding { opcode 0x3F; } semantics { NF = 0; HF = 0; CF = ~CF; } }
+    /// The accumulator's rotates clear the zero flag.
+    instruction Rlca { mnemonic "rlca"; encoding { opcode 0x07; } semantics { let c = A[7]; A = (A << 1) | (A >> 7); flags(false, 0, 0, c); } }
+    instruction Rrca { mnemonic "rrca"; encoding { opcode 0x0F; } semantics { let c = A[0]; A = (A >> 1) | (A << 7); flags(false, 0, 0, c); } }
+    instruction Rla { mnemonic "rla"; encoding { opcode 0x17; } semantics { let c = A[7]; A = (A << 1) | (CF as u8); flags(false, 0, 0, c); } }
+    instruction Rra { mnemonic "rra"; encoding { opcode 0x1F; } semantics { let c = A[0]; A = (A >> 1) | ((CF as u8) << 7); flags(false, 0, 0, c); } }
+
+    // -- 16-bit arithmetic ---------------------------------------------------------------
+
+    instruction Add_hl {
+        mnemonic "add";
+        encoding { opcode "00pp1001" { p: rp } }
+        operands (src: rp);
+        semantics {
+            let a = HL as u32;
+            let b = src as u32;
+            let z = a + b;
+            NF = 0; HF = ((a & 0x0FFF) + (b & 0x0FFF))[12]; CF = z[16];
+            HL = z as u16;
+        }
+    }
+    instruction Inc_rp { mnemonic "inc"; encoding { opcode "00pp0011" { p: rp } } operands (dst: rp); semantics { dst = dst + 1; } }
+    instruction Dec_rp { mnemonic "dec"; encoding { opcode "00pp1011" { p: rp } } operands (dst: rp); semantics { dst = dst - 1; } }
+
+    // -- jumps, calls and returns ----------------------------------------------------------
+
+    instruction Jp { mnemonic "jp"; encoding { opcode 0xC3; Imm16 } operands (nn: imm16); semantics { PC = nn; } }
+    instruction Jp_cc { mnemonic "jp"; encoding { opcode "110cc010" { c: bits2 }; Imm16 } operands (c: bits2, nn: imm16); semantics { if cond(c) { PC = nn; } } }
+    instruction Jp_hl { mnemonic "jp"; encoding { opcode 0xE9; } semantics { PC = HL; } }
+    instruction Jr { mnemonic "jr"; encoding { opcode 0x18; Disp8 } operands (e: disp); semantics { PC = PC + ((e as i16) as u16); } }
+    instruction Jr_cc { mnemonic "jr"; encoding { opcode "001cc000" { c: bits2 }; Disp8 } operands (c: bits2, e: disp); semantics { if cond(c) { PC = PC + ((e as i16) as u16); } } }
+    instruction Call { mnemonic "call"; encoding { opcode 0xCD; Imm16 } operands (nn: imm16); semantics { push(PC); PC = nn; } }
+    instruction Call_cc { mnemonic "call"; encoding { opcode "110cc100" { c: bits2 }; Imm16 } operands (c: bits2, nn: imm16); semantics { if cond(c) { push(PC); PC = nn; } } }
+    instruction Ret { mnemonic "ret"; encoding { opcode 0xC9; } semantics { PC = pop(); } }
+    instruction Ret_cc { mnemonic "ret"; encoding { opcode "110cc000" { c: bits2 } } operands (c: bits2); semantics { if cond(c) { PC = pop(); } } }
+    /// RETI enables interrupts at once (no delay, as EI has).
+    instruction Reti { mnemonic "reti"; encoding { opcode 0xD9; } semantics { PC = pop(); IME = 1; } }
+    instruction Rst { mnemonic "rst"; encoding { opcode "11ttt111" { t: bits3 } } operands (t: bits3); semantics { push(PC); PC = (t as u16) << 3; } }
+
+    // -- control ---------------------------------------------------------------------------
+
+    instruction Nop { mnemonic "nop"; encoding { opcode 0x00; } semantics { } }
+    /// STOP: its second byte is fetched and dropped. (The clock's switch
+    /// on a Game Boy Color, and the wait for a key, are the board's.)
+    instruction Stop { mnemonic "stop"; encoding { opcode 0x10; } semantics { } }
+    instruction Di { mnemonic "di"; encoding { opcode 0xF3; } semantics { IME = 0; EI = 0; } }
+    instruction Ei { mnemonic "ei"; encoding { opcode 0xFB; } semantics { EI = 1; } }
+
+    // -- the CB page -----------------------------------------------------------------------
+
+    instruction Cb_rot {
+        mnemonic rot_name(y);
+        encoding { opcode 0xCB; CbOp { x: 0, y: bity, z: regz } }
+        operands (y: bity, z: regz);
+        semantics { if z == 6 { let v = rot(y, mem.read_u8(HL)); mem.write_u8(HL, v); } else { r.select(z) = rot(y, r.select(z)); } }
+    }
+    instruction Cb_bit {
+        mnemonic "bit";
+        encoding { opcode 0xCB; CbOp { x: 1, y: bity, z: regz } }
+        operands (y: bity, z: regz);
+        semantics { let v = if z == 6 { mem.read_u8(HL) } else { r.select(z) }; flags(((v >> y) & 1) == 0, 0, 1, CF); }
+    }
+    instruction Cb_res {
+        mnemonic "res";
+        encoding { opcode 0xCB; CbOp { x: 2, y: bity, z: regz } }
+        operands (y: bity, z: regz);
+        semantics { let m = ~((1 as u8) << y); if z == 6 { mem.write_u8(HL, mem.read_u8(HL) & m); } else { r.select(z) = r.select(z) & m; } }
+    }
+    instruction Cb_set {
+        mnemonic "set";
+        encoding { opcode 0xCB; CbOp { x: 3, y: bity, z: regz } }
+        operands (y: bity, z: regz);
+        semantics { let m = (1 as u8) << y; if z == 6 { mem.write_u8(HL, mem.read_u8(HL) | m); } else { r.select(z) = r.select(z) | m; } }
+    }
+}
+
+// -- hardware vectors -------------------------------------------------------------------------
+
+vectors "../../../simulators/test/sm83/SingleStepTests/v1/*.json" on SM83 {
+    format json;
+    memory mem;
+    reg pc = PC;
+    reg sp = SP;
+    reg a = A;
+    reg f = F;
+    reg b = B;
+    reg c = C;
+    reg d = D;
+    reg e = E;
+    reg h = H;
+    reg l = L;
+    reg ime = IME;
+    reg ei = EI;
+}

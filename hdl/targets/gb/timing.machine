@@ -1,0 +1,92 @@
+// Machine cycles of each SM83 instruction beyond its bus transfers,
+// measured from the SingleStepTests SM83 traces (one entry a machine
+// cycle, four clocks).
+//
+// Every machine cycle of an SM83 instruction is a bus transfer or an
+// internal one; a transfer is one cycle, so an entry here is the count of
+// internal ones. `machine vectors --isa SM83 --fit` suggested every
+// entry; the data-dependent ones are the conditional transfers, which
+// cost a cycle more when taken (a return's condition costs one either
+// way).
+//
+// HALT and STOP's entries are the traces' (two idle cycles after the
+// fetch): what a halted processor then does is the board's. Interrupts
+// are not taken yet, so the table has no `interrupt` entry.
+
+use sm83::{SM83};
+
+timing on SM83 {
+    /// No prefetch: an instruction's cycles follow its fetches.
+    fetch => serial;
+    Add_hl => 1;
+    Add_sp => 2;
+    Inc_rp => 1;
+    Dec_rp => 1;
+    Ld_hl_sp => 1;
+    Ld_sp_hl => 1;
+    Push_af => 1;
+    Push_bc => 1;
+    Push_de => 1;
+    Push_hl => 1;
+    Jp => 1;
+    Jp_cc => if cond(c) { 1 } else { 0 };
+    Jr => 1;
+    Jr_cc => if cond(c) { 1 } else { 0 };
+    Call => 1;
+    Call_cc => if cond(c) { 1 } else { 0 };
+    Ret => 1;
+    Ret_cc => if cond(c) { 2 } else { 1 };
+    Reti => 1;
+    Rst => 1;
+    Halt => 2;
+    Stop => 2;
+    // No internal cycle: the transfers are all of it.
+    Ld_r_r => 0;
+    Ld_r_hl => 0;
+    Ld_hl_r => 0;
+    Ld_r_n => 0;
+    Ld_hl_n => 0;
+    Ld_bc_a => 0;
+    Ld_de_a => 0;
+    Ld_a_bc => 0;
+    Ld_a_de => 0;
+    Ld_hli_a => 0;
+    Ld_hld_a => 0;
+    Ld_a_hli => 0;
+    Ld_a_hld => 0;
+    Ldh_n_a => 0;
+    Ldh_a_n => 0;
+    Ldh_c_a => 0;
+    Ldh_a_c => 0;
+    Ld_nn_a => 0;
+    Ld_a_nn => 0;
+    Ld_rp_nn => 0;
+    Ld_nn_sp => 0;
+    Pop_bc => 0;
+    Pop_de => 0;
+    Pop_hl => 0;
+    Pop_af => 0;
+    Alu_r => 0;
+    Alu_hl => 0;
+    Alu_n => 0;
+    Inc_r => 0;
+    Dec_r => 0;
+    Inc_hl => 0;
+    Dec_hl => 0;
+    Daa => 0;
+    Cpl => 0;
+    Scf => 0;
+    Ccf => 0;
+    Rlca => 0;
+    Rrca => 0;
+    Rla => 0;
+    Rra => 0;
+    Jp_hl => 0;
+    Nop => 0;
+    Di => 0;
+    Ei => 0;
+    Cb_rot => 0;
+    Cb_bit => 0;
+    Cb_res => 0;
+    Cb_set => 0;
+}

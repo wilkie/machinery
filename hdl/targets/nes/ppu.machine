@@ -1,0 +1,338 @@
+// The NES's video chip (the Ricoh 2C02), a dot at a time.
+//
+// 341 dots a line, 262 lines; a frame in which it is drawing is a dot
+// short every other time. Lines 0 to 239 are the picture, 241 to 260 the
+// vertical blank (its flag, and NMI, from line 241's second dot), and
+// line 261 gets ready for the next frame.
+//
+// The background comes through two 16-bit shift registers of pattern
+// bits and two of attribute bits, fed a tile every eight dots by four
+// fetches of two dots each: the tile's name, its attribute, and the two
+// planes of its row of pattern. Where the fetches come from is a 15-bit
+// register, `v`, which the chip steps as it goes (a tile across after
+// each; a line down at dot 256) and reloads from another, `t`, that the
+// program writes through 2000h, 2005h and 2006h: so scrolling is the
+// chip's own addressing, and a write in the middle of a line takes
+// effect where it lands. Eight sprites a line are found in the line
+// before and fetched after it ends.
+//
+// Not as the chip, yet: the sprites of a line are chosen in one step at
+// dot 257 (so the overflow flag is the plain one, without the chip's
+// famous mistake); reads of sprite memory while drawing; the bus's last
+// value fading; the status read that lands on the very dot the flag is
+// set.
+
+use nesbus::{Space, NesBus, NesIrq, NesPpuBus};
+
+/// A place in the palette's 32 entries, of which the sprites' first of
+/// each four is the background's.
+unit PalAt(a: u16) -> u8 { let i = (a & 0x1F) as u8; return if (i & 0x13) == 0x10 { i & 0x0F } else { i }; }
+
+component NesPpu {
+    ports {
+        bus port: NesBus::Slave;
+        bus irq: NesIrq::Device;
+        bus chr: NesPpuBus::Master;
+    }
+    model {
+        /// The picture: 256 by 240 colours (the chip's 64, by number),
+        /// and the count of frames finished.
+        mem frame: [u8; 61440];
+        state frames: u32 = 0;
+
+        mem oam: [u8; 256];
+        state pal: [u8; 32];
+        state ctrl: u8 = 0;
+        state mask: u8 = 0;
+        state vblank: bool = false;
+        state hit: bool = false;
+        state overflow: bool = false;
+        state oam_addr: u8 = 0;
+        /// The address registers: where fetches come from, what the
+        /// program has set, the fine horizontal scroll, and which of two
+        /// writes is next.
+        state v: u16 = 0;
+        state t: u16 = 0;
+        state fx: u8 = 0;
+        state w: bool = false;
+        /// 2007h's read buffer, and what the registers' bus last carried.
+        state buffer: u8 = 0;
+        state last: u8 = 0;
+
+        state dot: u16 = 0;
+        state line: u16 = 0;
+        state odd: bool = false;
+        /// NMI's line as it was, and an edge the processor has not taken.
+        state nmi_was: bool = false;
+        state nmi_raised: bool = false;
+
+        // The background's shift registers and what the fetches hold.
+        state bg_lo: u16 = 0;
+        state bg_hi: u16 = 0;
+        state at_lo: u16 = 0;
+        state at_hi: u16 = 0;
+        state f_name: u8 = 0;
+        state f_attr: u8 = 0;
+        state f_lo: u8 = 0;
+        state f_hi: u8 = 0;
+
+        // The line's sprites: each a row of pattern, a count of dots
+        // until it starts, and its attributes; how many, and whether the
+        // first is sprite 0.
+        state sp_lo: [u8; 8];
+        state sp_hi: [u8; 8];
+        state sp_x: [u8; 8];
+        state sp_at: [u8; 8];
+        state sp_n: u8 = 0;
+        state sp_zero: bool = false;
+        // The next line's, as found: OAM's four bytes each.
+        state next: [u8; 32];
+        state next_n: u8 = 0;
+        state next_zero: bool = false;
+        state f_sprite: u8 = 0;
+
+        fn drawing() -> bool { return (mask & 0x18) != 0; }
+
+        on irq.take(line: u3) -> (raised: bool, wait: u8) {
+            if line != 0 { decline; }
+            let r = nmi_raised;
+            nmi_raised = false;
+            return (raised: r, wait: 0);
+        }
+        fn nmi_check() {
+            let now = vblank && (ctrl & 0x80) != 0;
+            if now && !nmi_was { nmi_raised = true; }
+            nmi_was = now;
+        }
+
+        fn get(addr: u16) -> u8 { return chr.read(addr: addr & 0x3FFF).data; }
+
+        /// `v` a tile across: the coarse X, wrapping into the next table.
+        fn step_x() {
+            if (v & 0x001F) == 31 { v = (v & 0x7FE0) ^ 0x0400; } else { v = v + 1; }
+        }
+        /// `v` a line down: the fine Y, then the coarse (row 29 wraps
+        /// into the next table; 31 wraps without).
+        fn step_y() {
+            if (v & 0x7000) != 0x7000 { v = v + 0x1000; return; }
+            v = v & 0x0FFF;
+            let y = (v >> 5) & 31;
+            if y == 29 { v = (v & 0x7C1F) ^ 0x0800; }
+            else if y == 31 { v = v & 0x7C1F; }
+            else { v = v + 0x20; }
+        }
+
+        fn load() {
+            bg_lo = (bg_lo & 0xFF00) | (f_lo as u16);
+            bg_hi = (bg_hi & 0xFF00) | (f_hi as u16);
+            at_lo = (at_lo & 0xFF00) | (if (f_attr & 1) != 0 { 0xFF } else { 0 });
+            at_hi = (at_hi & 0xFF00) | (if (f_attr & 2) != 0 { 0xFF } else { 0 });
+        }
+        fn shift() {
+            if (mask & 0x08) != 0 { bg_lo = bg_lo << 1; bg_hi = bg_hi << 1; at_lo = at_lo << 1; at_hi = at_hi << 1; }
+            if (mask & 0x10) != 0 && dot >= 2 && dot < 258 {
+                for i in 0..8 {
+                    if (i as u8) < sp_n {
+                        if sp_x[i as u8] > 0 { sp_x[i as u8] = sp_x[i as u8] - 1; }
+                        else { sp_lo[i as u8] = sp_lo[i as u8] << 1; sp_hi[i as u8] = sp_hi[i as u8] << 1; }
+                    }
+                }
+            }
+        }
+
+        /// The background's fetches, by the dot within the tile.
+        fn fetch() {
+            let k = (dot - 1) & 7;
+            if k == 0 {
+                load();
+                f_name = get(0x2000 | (v & 0x0FFF));
+            } else if k == 2 {
+                let a = get(0x23C0 | (v & 0x0C00) | ((v >> 4) & 0x38) | ((v >> 2) & 0x07));
+                let sh: u8 = (if (v & 0x40) != 0 { 4 } else { 0 }) + (if (v & 0x02) != 0 { 2 } else { 0 });
+                f_attr = (a >> sh) & 3;
+            } else if k == 4 || k == 6 {
+                let base: u16 = if (ctrl & 0x10) != 0 { 0x1000 } else { 0 };
+                let a = base + ((f_name as u16) << 4) + ((v >> 12) & 7);
+                if k == 4 { f_lo = get(a); } else { f_hi = get(a + 8); }
+            } else if k == 7 {
+                step_x();
+            }
+        }
+
+        /// The sprites on the next line: the first eight in OAM's order
+        /// whose rows include this line.
+        fn evaluate() {
+            let tall: u16 = if (ctrl & 0x20) != 0 { 16 } else { 8 };
+            next_n = 0;
+            next_zero = false;
+            if line >= 240 { return; }
+            let mut i: u16 = 0;
+            while i < 64 {
+                let y = oam[i * 4] as u16;
+                if line >= y && line < y + tall {
+                    if next_n < 8 {
+                        for b in 0..4 { next[(next_n as u16) * 4 + (b as u16)] = oam[i * 4 + (b as u16)]; }
+                        if i == 0 { next_zero = true; }
+                        next_n = next_n + 1;
+                    } else {
+                        overflow = true;
+                    }
+                }
+                i = i + 1;
+            }
+        }
+        /// A sprite's fetches (dots 257 to 320, eight to a sprite): two
+        /// of a name that go unused, then its row's two planes. An empty
+        /// place fetches tile FFh.
+        fn sprite_fetch() {
+            let s: u8 = ((dot - 257) >> 3) as u8;
+            let k = (dot - 257) & 7;
+            if k == 0 || k == 2 { let _ = get(0x2000 | (v & 0x0FFF)); return; }
+            if k != 4 && k != 6 { return; }
+            let have = s < next_n;
+            let y: u16 = if have { next[(s as u16) * 4] as u16 } else { 0xFF };
+            let tile: u8 = if have { next[(s as u16) * 4 + 1] } else { 0xFF };
+            let attr: u8 = if have { next[(s as u16) * 4 + 2] } else { 0xFF };
+            let tall = (ctrl & 0x20) != 0;
+            let mut row: u16 = (line - y) & (if tall { 15 } else { 7 });
+            if (attr & 0x80) != 0 { row = (if tall { 15 } else { 7 }) - row; }
+            let a: u16 = if tall {
+                (((tile & 1) as u16) << 12) | ((((tile & 0xFE) as u16) + (row >> 3)) << 4) | (row & 7)
+            } else {
+                (if (ctrl & 0x08) != 0 { 0x1000 } else { 0 }) | ((tile as u16) << 4) | row
+            };
+            let mut bits = get(if k == 4 { a } else { a + 8 });
+            if (attr & 0x40) != 0 {
+                let mut r: u8 = 0;
+                for b in 0..8 { r = r | (((bits >> (b as u8)) & 1) << (7 - (b as u8))); }
+                bits = r;
+            }
+            if k == 4 { f_sprite = bits; return; }
+            sp_lo[s] = if have { f_sprite } else { 0 };
+            sp_hi[s] = if have { bits } else { 0 };
+            sp_x[s] = if have { next[(s as u16) * 4 + 3] } else { 0xFF };
+            sp_at[s] = attr;
+            if s == 7 { sp_n = next_n; sp_zero = next_zero; }
+        }
+
+        /// A dot of the picture.
+        fn pixel() {
+            let x: u16 = dot - 1;
+            let bit: u16 = 0x8000 >> (fx as u16);
+            let mut bg: u8 = 0;
+            let mut bg_pal: u8 = 0;
+            if (mask & 0x08) != 0 && (x >= 8 || (mask & 0x02) != 0) {
+                bg = (if (bg_hi & bit) != 0 { 2 } else { 0 }) | (if (bg_lo & bit) != 0 { 1 } else { 0 });
+                bg_pal = (if (at_hi & bit) != 0 { 2 } else { 0 }) | (if (at_lo & bit) != 0 { 1 } else { 0 });
+            }
+            let mut sp: u8 = 0;
+            let mut sp_pal: u8 = 0;
+            let mut behind = false;
+            let mut zero = false;
+            if (mask & 0x10) != 0 && (x >= 8 || (mask & 0x04) != 0) {
+                for i in 0..8 {
+                    let k = i as u8;
+                    if sp == 0 && k < sp_n && sp_x[k] == 0 {
+                        let p: u8 = ((sp_hi[k] >> 7) << 1) | (sp_lo[k] >> 7);
+                        if p != 0 { sp = p; sp_pal = (sp_at[k] & 3) + 4; behind = (sp_at[k] & 0x20) != 0; zero = k == 0 && sp_zero; }
+                    }
+                }
+            }
+            if zero && bg != 0 && sp != 0 && x != 255 { hit = true; }
+            let index: u16 = if sp != 0 && (bg == 0 || !behind) { ((sp_pal as u16) << 2) | (sp as u16) }
+                else if bg != 0 { ((bg_pal as u16) << 2) | (bg as u16) }
+                else { 0 };
+            let colour = pal[PalAt(index)] & (if (mask & 1) != 0 { 0x30 } else { 0x3F });
+            frame[(line as u32) * 256 + (x as u32)] = colour;
+        }
+
+        /// One dot.
+        fn step() {
+            let pre = line == 261;
+            if line < 240 || pre {
+                if drawing() {
+                    if (dot >= 2 && dot < 258) || (dot >= 321 && dot < 338) { shift(); fetch(); }
+                    if dot == 256 { step_y(); }
+                    if dot == 257 {
+                        load();
+                        v = (v & 0x7BE0) | (t & 0x041F);
+                        evaluate();
+                    }
+                    if dot >= 257 && dot < 321 { oam_addr = 0; sprite_fetch(); }
+                    if dot == 338 || dot == 340 { let _ = get(0x2000 | (v & 0x0FFF)); }
+                    if pre && dot >= 280 && dot < 305 { v = (v & 0x041F) | (t & 0x7BE0); }
+                }
+                if line < 240 && dot >= 1 && dot <= 256 {
+                    if drawing() { pixel(); }
+                    else { frame[(line as u32) * 256 + ((dot - 1) as u32)] = pal[if (v & 0x3F00) == 0x3F00 { PalAt(v) } else { 0 }] & 0x3F; }
+                }
+                if pre && dot == 1 { vblank = false; hit = false; overflow = false; }
+            }
+            if line == 241 && dot == 1 { vblank = true; frames = frames + 1; }
+            nmi_check();
+            dot = dot + 1;
+            // (An odd frame in which it draws is a dot short.)
+            if pre && dot == 340 && odd && drawing() { dot = 341; }
+            if dot == 341 {
+                dot = 0;
+                line = line + 1;
+                if line == 262 { line = 0; odd = !odd; }
+            }
+        }
+
+        on tick (n: u32) -> u32 {
+            let mut left = n;
+            while left > 0 { step(); left = left - 1; }
+            return 341 - (dot as u32);
+        }
+
+        on port.read(space: Space, addr: u16) -> (data: u8, wait: u8) {
+            let r = addr & 7;
+            if r == 2 {
+                last = (if vblank { 0x80 } else { 0 }) | (if hit { 0x40 } else { 0 }) | (if overflow { 0x20 } else { 0 }) | (last & 0x1F);
+                vblank = false;
+                w = false;
+                nmi_check();
+            } else if r == 4 {
+                last = oam[oam_addr];
+            } else if r == 7 {
+                let a = v & 0x3FFF;
+                if a >= 0x3F00 {
+                    last = pal[PalAt(a)];
+                    buffer = get(a - 0x1000);
+                } else {
+                    last = buffer;
+                    buffer = get(a);
+                }
+                v = (v + (if (ctrl & 4) != 0 { 32 } else { 1 })) & 0x7FFF;
+            }
+            return (data: last, wait: 0);
+        }
+        on port.write(space: Space, addr: u16, data: u8) -> (wait: u8) {
+            last = data;
+            match addr & 7 {
+                0 => { ctrl = data; t = (t & 0x73FF) | (((data & 3) as u16) << 10); nmi_check(); }
+                1 => { mask = data; }
+                3 => { oam_addr = data; }
+                4 => { oam[oam_addr] = data; oam_addr = oam_addr + 1; }
+                5 => {
+                    if !w { t = (t & 0x7FE0) | ((data >> 3) as u16); fx = data & 7; }
+                    else { t = (t & 0x0C1F) | (((data & 7) as u16) << 12) | (((data & 0xF8) as u16) << 2); }
+                    w = !w;
+                }
+                6 => {
+                    if !w { t = (t & 0x00FF) | (((data & 0x3F) as u16) << 8); }
+                    else { t = (t & 0x7F00) | (data as u16); v = t; }
+                    w = !w;
+                }
+                7 => {
+                    let a = v & 0x3FFF;
+                    if a >= 0x3F00 { pal[PalAt(a)] = data & 0x3F; } else { chr.write(addr: a, data: data); }
+                    v = (v + (if (ctrl & 4) != 0 { 32 } else { 1 })) & 0x7FFF;
+                }
+                _ => { }
+            }
+            return (wait: 0);
+        }
+    }
+}

@@ -1,0 +1,72 @@
+// The NES's buses (`nes.machine`): the processor's, the interrupt lines,
+// and the video chip's own.
+
+/// The one address space (for the system's address ranges).
+enum Space : u1 { Mem, None }
+
+bus NesBus {
+    clock clk;
+    wires {
+        addr: u16  driven_by Master;
+        data: u8   shared;
+        rw:   bool driven_by Master;
+        ready: bool wired_and;
+    }
+    roles { Master; Slave; }
+
+    /// A transfer is a processor cycle.
+    transaction read(space: Space, addr: u16) -> (data: u8) {
+        Master {
+            cycle { addr = addr; rw = true; let v = data; return v; }
+            wait until ready;
+        }
+    }
+    transaction write(space: Space, addr: u16, data: u8) {
+        Master {
+            cycle { addr = addr; rw = false; data = data; }
+            wait until ready;
+        }
+    }
+}
+
+/// The interrupt lines: NMI (line 0, the video chip's: an edge, kept
+/// until the processor takes it) and IRQ (line 1 the sound chip's frame
+/// counter, line 2 the cartridge: levels). The processor asks before
+/// each instruction, which brings the device up to that cycle.
+bus NesIrq {
+    clock clk;
+    wires { lines: [bool; 3] driven_by Device; ready: bool wired_and; }
+    roles { Controller; Device; }
+    transaction take(line: u3) -> (raised: bool) {
+        Controller {
+            wait until ready;
+        }
+    }
+}
+
+/// The video chip's bus: 14 address lines to the cartridge, which
+/// answers with its patterns below 2000h and, from there to 3EFFh, with
+/// whichever of the console's name tables its wiring puts there. A
+/// mapper may watch what is fetched (the MMC3 counts lines by A12). The
+/// chip makes these transfers within its own dots: they take no time
+/// beside.
+bus NesPpuBus {
+    clock clk;
+    wires {
+        addr: u14  driven_by Master;
+        data: u8   shared;
+        rd:   bool driven_by Master;
+        ready: bool wired_and;
+    }
+    roles { Master; Slave; }
+    transaction read(addr: u16) -> (data: u8) {
+        Master {
+            wait until ready;
+        }
+    }
+    transaction write(addr: u16, data: u8) {
+        Master {
+            wait until ready;
+        }
+    }
+}

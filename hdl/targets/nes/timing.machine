@@ -14,6 +14,8 @@ use n6502::{N6502};
 timing on N6502 {
     /// No prefetch: an instruction's cycles follow its fetches.
     fetch => serial;
+    /// An interrupt's seven cycles are its accesses too.
+    interrupt => 0;
     G1_izx => 0;
     G1_zp => 0;
     G1_imm => 0;

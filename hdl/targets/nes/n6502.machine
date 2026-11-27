@@ -27,7 +27,19 @@ isa N6502 {
     /// keeps, only what it pushes.
     register P: u8 { CF: u1 @ 0; ZF: u1 @ 1; IF: u1 @ 2; DF: u1 @ 3; BF: u1 @ 4; VF: u1 @ 6; NF: u1 @ 7; }
 
+    /// The I flag an interrupt is tested against: CLI, SEI and PLP change
+    /// the flag in their last cycle, after the processor has looked, so
+    /// the instruction after them still goes by the old one (`IHELD` set,
+    /// `IWAS` the old flag).
+    register IHELD: u1;
+    register IWAS: u1;
+
     fault UD { vector: 0, class: Fault }
+
+    /// The interrupt lines, from the processor component: NMI's falling
+    /// edge since last asked, and IRQ's level.
+    extern fn nmi() -> bool;
+    extern fn irq() -> bool;
 
     // -- the instruction stream ------------------------------------------------------
 
@@ -39,7 +51,31 @@ isa N6502 {
         return b;
     }
 
-    istream { space mem; address code_address; next next_byte; window code_window; undefined UD; }
+    /// An interrupt: two reads of the next opcode's place that go
+    /// nowhere, the return address and the flags pushed (B clear), I
+    /// set, and the vector taken. Seven cycles, each an access.
+    fn interrupt(vector: u16) {
+        let _ = mem.read_u8(PC);
+        let _ = mem.read_u8(PC);
+        push((PC >> 8) as u8);
+        push(PC as u8);
+        push((P & 0xEF) | 0x20);
+        IF = 1;
+        let lo = mem.read_u8(vector);
+        let hi = mem.read_u8(vector + 1);
+        PC = ((hi as u16) << 8) | (lo as u16);
+    }
+    /// Before each instruction: NMI, else IRQ while I (as the processor
+    /// last saw it) is clear.
+    fn boundary() -> bool {
+        let masked: u1 = if IHELD == 1 { IWAS } else { IF };
+        IHELD = 0;
+        if nmi() { interrupt(0xFFFA); return true; }
+        if masked == 0 && irq() { interrupt(0xFFFE); return true; }
+        return false;
+    }
+
+    istream { space mem; address code_address; next next_byte; boundary boundary; window code_window; undefined UD; }
 
     // -- flags and arithmetic -----------------------------------------------------------
 
@@ -325,8 +361,8 @@ isa N6502 {
     instruction Dey { mnemonic "dey"; encoding { opcode 0x88; } semantics { let _ = mem.read_u8(PC); Y = nz(Y - 1); } }
     instruction Clc { mnemonic "clc"; encoding { opcode 0x18; } semantics { let _ = mem.read_u8(PC); CF = 0; } }
     instruction Sec { mnemonic "sec"; encoding { opcode 0x38; } semantics { let _ = mem.read_u8(PC); CF = 1; } }
-    instruction Cli { mnemonic "cli"; encoding { opcode 0x58; } semantics { let _ = mem.read_u8(PC); IF = 0; } }
-    instruction Sei { mnemonic "sei"; encoding { opcode 0x78; } semantics { let _ = mem.read_u8(PC); IF = 1; } }
+    instruction Cli { mnemonic "cli"; encoding { opcode 0x58; } semantics { let _ = mem.read_u8(PC); IWAS = IF; IHELD = 1; IF = 0; } }
+    instruction Sei { mnemonic "sei"; encoding { opcode 0x78; } semantics { let _ = mem.read_u8(PC); IWAS = IF; IHELD = 1; IF = 1; } }
     instruction Clv { mnemonic "clv"; encoding { opcode 0xB8; } semantics { let _ = mem.read_u8(PC); VF = 0; } }
     instruction Cld { mnemonic "cld"; encoding { opcode 0xD8; } semantics { let _ = mem.read_u8(PC); DF = 0; } }
     instruction Sed { mnemonic "sed"; encoding { opcode 0xF8; } semantics { let _ = mem.read_u8(PC); DF = 1; } }
@@ -348,7 +384,7 @@ isa N6502 {
     /// (Pushed with B and bit 5 set.)
     instruction Php { mnemonic "php"; encoding { opcode 0x08; } semantics { let _ = mem.read_u8(PC); push(P | 0x30); } }
     instruction Pla { mnemonic "pla"; encoding { opcode 0x68; } semantics { let _ = mem.read_u8(PC); let _ = mem.read_u8(0x0100 | (S as u16)); A = nz(pull()); } }
-    instruction Plp { mnemonic "plp"; encoding { opcode 0x28; } semantics { let _ = mem.read_u8(PC); let _ = mem.read_u8(0x0100 | (S as u16)); flags_from(pull()); } }
+    instruction Plp { mnemonic "plp"; encoding { opcode 0x28; } semantics { let _ = mem.read_u8(PC); let _ = mem.read_u8(0x0100 | (S as u16)); IWAS = IF; IHELD = 1; flags_from(pull()); } }
 
     // -- jumps, calls, returns, branches ---------------------------------------------------
 

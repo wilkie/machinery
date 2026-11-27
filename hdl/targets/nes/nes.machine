@@ -1,0 +1,307 @@
+// A Nintendo Entertainment System (NTSC): the 2A03's processor on its bus
+// with the console's RAM, the video chip, the controller ports and the
+// cartridge (`research/nes`).
+//
+// One crystal, 21.477272 MHz: the processor's clock is a twelfth, the
+// video chip's dot a quarter, so three dots pass in a processor cycle.
+// Every processor cycle is a bus access (`n6502.machine`), and a device
+// sees each of them.
+//
+// The cartridge is on two buses: the processor's (its program, from
+// 4020h up) and the video chip's own (its patterns, and which of the
+// console's two name tables answers where: the console's 2 KB of video
+// RAM is kept in the cartridge component here, since the cartridge
+// alone says how it is addressed).
+//
+// As yet: no sound (the sound chip's registers take their writes; its
+// frame counter and that counter's interrupt are here, which programs
+// time themselves by), and of the cartridge's mappers NROM, MMC1, UxROM,
+// CNROM and AxROM. A host starts the machine at the reset vector
+// (`nes_test.rs`).
+
+use n6502::{N6502};
+use nesbus::{Space, NesBus, NesIrq, NesPpuBus};
+use ppu::{NesPpu};
+
+/// The processor. A write to 4014h starts a copy of 256 bytes from a
+/// page of memory to the video chip's sprite memory, during which the
+/// processor does nothing else: a cycle to stop, then a read and a write
+/// for each byte.
+component CpuN6502 {
+    isa N6502;
+    ports {
+        bus bus: NesBus::Master;
+        bus ir: NesIrq::Controller;
+    }
+    model {
+        on nmi() -> bool { return ir.take(line: 0).raised; }
+        on irq() -> bool { return ir.take(line: 1).raised || ir.take(line: 2).raised; }
+
+        on mem.read_u8(addr: u16) -> u8 { return bus.read(space: Space::Mem, addr: addr).data; }
+        on mem.write_u8(addr: u16, data: u8) {
+            bus.write(space: Space::Mem, addr: addr, data: data);
+            if addr == 0x4014 {
+                let _ = bus.read(space: Space::Mem, addr: addr).data;
+                let page: u16 = (data as u16) << 8;
+                let mut i: u16 = 0;
+                while i < 256 {
+                    let v = bus.read(space: Space::Mem, addr: page + i).data;
+                    bus.write(space: Space::Mem, addr: 0x2004, data: v);
+                    i = i + 1;
+                }
+            }
+        }
+    }
+}
+
+/// 2 KB of RAM, seen four times below 2000h.
+component NesRam {
+    ports { bus port: NesBus::Slave; }
+    model {
+        mem cells: [u8; 0x800] { direct: port(addr & 0x7FF), wait: 0 };
+        on port.read(space: Space, addr: u16) -> (data: u8, wait: u8) { return (data: cells[addr & 0x7FF], wait: 0); }
+        on port.write(space: Space, addr: u16, data: u8) -> (wait: u8) { cells[addr & 0x7FF] = data; return (wait: 0); }
+    }
+}
+
+/// The controller ports and what of the sound chip a program times
+/// itself by (4000h to 401Fh).
+///
+/// A controller is a shift register of eight buttons (A, B, Select,
+/// Start, up, down, left, right): while 4016h's low bit is high it keeps
+/// loading them; a read then gives one a time. The host sets `pad1` and
+/// `pad2`.
+///
+/// The sound chip's frame counter steps four or five times in about a
+/// sixtieth of a second, and in its four-step mode raises an interrupt
+/// at the end unless 4017h forbids it; 4015h reads the flag and clears
+/// it. The sound channels are not here yet.
+component NesIo {
+    ports {
+        bus port: NesBus::Slave;
+        bus irq: NesIrq::Device;
+    }
+    model {
+        state pad1: u8 = 0;
+        state pad2: u8 = 0;
+        state strobe: bool = false;
+        state shift1: u8 = 0;
+        state shift2: u8 = 0;
+        /// The frame counter: processor cycles into its sequence, its
+        /// mode (five steps), whether it may interrupt, and the flag.
+        state frame_at: u32 = 0;
+        state five: bool = false;
+        state inhibit: bool = false;
+        state frame_irq: bool = false;
+
+        on irq.take(line: u3) -> (raised: bool, wait: u8) {
+            if line != 1 { decline; }
+            return (raised: frame_irq, wait: 0);
+        }
+
+        on tick (n: u32) -> u32 {
+            let mut left = n;
+            while left > 0 {
+                frame_at = frame_at + 1;
+                if !five {
+                    // (The flag is set over three cycles at the end; then
+                    // the sequence starts again.)
+                    if frame_at >= 29828 && !inhibit { frame_irq = true; }
+                    if frame_at == 29830 { frame_at = 0; }
+                } else if frame_at == 37282 {
+                    frame_at = 0;
+                }
+                left = left - 1;
+            }
+            return if five || inhibit { 0xFFFFFFFF } else if frame_at < 29828 { 29828 - frame_at } else { 1 };
+        }
+
+        on port.read(space: Space, addr: u16) -> (data: u8, wait: u8) {
+            if addr == 0x4015 {
+                let v: u8 = if frame_irq { 0x40 } else { 0 };
+                frame_irq = false;
+                return (data: v, wait: 0);
+            }
+            if addr == 0x4016 || addr == 0x4017 {
+                if strobe { shift1 = pad1; shift2 = pad2; }
+                let first = addr == 0x4016;
+                let bit: u8 = if first { shift1 & 1 } else { shift2 & 1 };
+                if first { shift1 = (shift1 >> 1) | 0x80; } else { shift2 = (shift2 >> 1) | 0x80; }
+                // (The upper bits are what the bus last carried: 40h.)
+                return (data: 0x40 | bit, wait: 0);
+            }
+            return (data: 0x40, wait: 0);
+        }
+        on port.write(space: Space, addr: u16, data: u8) -> (wait: u8) {
+            if addr == 0x4016 {
+                strobe = (data & 1) != 0;
+                if strobe { shift1 = pad1; shift2 = pad2; }
+            } else if addr == 0x4017 {
+                five = (data & 0x80) != 0;
+                inhibit = (data & 0x40) != 0;
+                if inhibit { frame_irq = false; }
+                frame_at = 0;
+            }
+            return (wait: 0);
+        }
+    }
+}
+
+/// A cartridge: its program ROM and RAM on the processor's bus, its
+/// pattern ROM or RAM and the console's name tables on the video chip's,
+/// and a mapper between them. The host fills `prg` and `chr` and sets
+/// the sizes, the mapper's number and the mirroring from the file's
+/// header.
+///
+/// - 0 (NROM): 16 or 32 KB of program, 8 KB of patterns, nothing moves.
+/// - 1 (MMC1): a five-bit register written a bit a time chooses a 16 or
+///   32 KB program bank, 4 or 8 KB pattern banks and the mirroring.
+/// - 2 (UxROM): a 16 KB program bank at 8000h, the last one at C000h.
+/// - 3 (CNROM): an 8 KB pattern bank.
+/// - 7 (AxROM): a 32 KB program bank, and one name table everywhere.
+component NesCart {
+    ports {
+        bus cpu: NesBus::Slave;
+        bus ppu: NesPpuBus::Slave;
+        bus irq: NesIrq::Device;
+    }
+    model {
+        mem prg: [u8; 0x100000] { media };
+        mem chr: [u8; 0x100000] { media };
+        mem ram: [u8; 0x2000];
+        /// The console's video RAM: two name tables.
+        mem nametables: [u8; 0x800];
+
+        state mapper: u8 = 0;
+        /// The sizes in bytes (powers of two); `chr_ram`: the patterns
+        /// are RAM.
+        state prg_size: u32 = 0x4000;
+        state chr_size: u32 = 0x2000;
+        state chr_ram: bool = false;
+        /// 0 horizontal (the tables one above the other), 1 vertical,
+        /// 2 and 3 a single table.
+        state mirror: u8 = 0;
+
+        // The mappers' registers.
+        state bank: u8 = 0;
+        state chr_bank: u8 = 0;
+        state mmc1_shift: u8 = 0x10;
+        state mmc1_ctrl: u8 = 0x0C;
+        state mmc1_chr0: u8 = 0;
+        state mmc1_chr1: u8 = 0;
+        state mmc1_prg: u8 = 0;
+
+        on irq.take(line: u3) -> (raised: bool, wait: u8) {
+            if line != 2 { decline; }
+            return (raised: false, wait: 0);
+        }
+
+        fn prg_at(addr: u16) -> u32 {
+            let a = (addr & 0x7FFF) as u32;
+            let last: u32 = prg_size - 0x4000;
+            if mapper == 2 { return if a < 0x4000 { (((bank as u32) << 14) | a) & (prg_size - 1) } else { last | (a & 0x3FFF) }; }
+            if mapper == 7 { return (((bank & 7) as u32) << 15 | a) & (prg_size - 1); }
+            if mapper == 1 {
+                let mode = (mmc1_ctrl >> 2) & 3;
+                let b = (mmc1_prg & 0x0F) as u32;
+                if mode < 2 { return (((b & 0x0E) << 14) | a) & (prg_size - 1); }
+                if mode == 2 { return if a < 0x4000 { a } else { ((b << 14) | (a & 0x3FFF)) & (prg_size - 1) }; }
+                return if a < 0x4000 { ((b << 14) | a) & (prg_size - 1) } else { last | (a & 0x3FFF) };
+            }
+            return a & (prg_size - 1);
+        }
+        fn chr_at(addr: u16) -> u32 {
+            let a = (addr & 0x1FFF) as u32;
+            if mapper == 3 { return (((chr_bank as u32) << 13) | a) & (chr_size - 1); }
+            if mapper == 1 {
+                if (mmc1_ctrl & 0x10) == 0 { return ((((mmc1_chr0 & 0x1E) as u32) << 12) | a) & (chr_size - 1); }
+                let b: u32 = if a < 0x1000 { mmc1_chr0 as u32 } else { mmc1_chr1 as u32 };
+                return ((b << 12) | (a & 0x0FFF)) & (chr_size - 1);
+            }
+            return a & (chr_size - 1);
+        }
+        /// A name table address in the console's 2 KB, by the mirroring.
+        fn table_at(addr: u16) -> u32 {
+            let t = ((addr >> 10) & 3) as u32;
+            let m: u8 = if mapper == 1 { (match mmc1_ctrl & 3 { 0 => 2, 1 => 3, 2 => 1, _ => 0 }) } else { mirror };
+            let which: u32 = if m == 0 { t >> 1 } else if m == 1 { t & 1 } else if m == 2 { 0 } else { 1 };
+            return (which << 10) | ((addr & 0x3FF) as u32);
+        }
+
+        on cpu.read(space: Space, addr: u16) -> (data: u8, wait: u8) {
+            if addr >= 0x8000 { return (data: prg[prg_at(addr)], wait: 0); }
+            if addr >= 0x6000 { return (data: ram[addr & 0x1FFF], wait: 0); }
+            return (data: (addr >> 8) as u8, wait: 0);
+        }
+        on cpu.write(space: Space, addr: u16, data: u8) -> (wait: u8) {
+            if addr < 0x6000 { return (wait: 0); }
+            if addr < 0x8000 { ram[addr & 0x1FFF] = data; return (wait: 0); }
+            if mapper == 2 || mapper == 7 { bank = data; if mapper == 7 { mirror = 2 + ((data >> 4) & 1); } }
+            else if mapper == 3 { chr_bank = data & 3; }
+            else if mapper == 1 {
+                if (data & 0x80) != 0 { mmc1_shift = 0x10; mmc1_ctrl = mmc1_ctrl | 0x0C; return (wait: 0); }
+                let full = (mmc1_shift & 1) == 1;
+                let v = (mmc1_shift >> 1) | ((data & 1) << 4);
+                if full {
+                    match (addr >> 13) & 3 { 0 => { mmc1_ctrl = v; } 1 => { mmc1_chr0 = v; } 2 => { mmc1_chr1 = v; } _ => { mmc1_prg = v; } }
+                    mmc1_shift = 0x10;
+                } else {
+                    mmc1_shift = v;
+                }
+            }
+            return (wait: 0);
+        }
+
+        on ppu.read(addr: u16) -> (data: u8, wait: u8) {
+            if addr < 0x2000 { return (data: chr[chr_at(addr)], wait: 0); }
+            return (data: nametables[table_at(addr)], wait: 0);
+        }
+        on ppu.write(addr: u16, data: u8) -> (wait: u8) {
+            if addr < 0x2000 { if chr_ram { chr[chr_at(addr)] = data; } return (wait: 0); }
+            nametables[table_at(addr)] = data;
+            return (wait: 0);
+        }
+    }
+}
+
+/// An NES and its cartridge.
+system Nes {
+    clock master: 21.477272 MHz;
+    clock cpu_clk = master / 12;
+    clock dot_clk = master / 4;
+
+    component cpu: CpuN6502 @ cpu_clk;
+    component ram: NesRam;
+    component ppu: NesPpu @ dot_clk;
+    component io: NesIo @ cpu_clk;
+    component cart: NesCart;
+
+    bus bus: NesBus @ cpu_clk {
+        master cpu.bus;
+        slave ram.port @ mem 0x0000..=0x1FFF;
+        slave ppu.port @ mem 0x2000..=0x3FFF;
+        slave io.port @ mem 0x4000..=0x401F;
+        slave cart.cpu @ mem 0x4020..=0xFFFF;
+    }
+    bus video: NesPpuBus @ dot_clk {
+        master ppu.chr;
+        slave cart.ppu;
+    }
+    bus irq: NesIrq @ cpu_clk {
+        master cpu.ir;
+        slave ppu.irq;
+        slave io.irq;
+        slave cart.irq;
+    }
+
+    /// The reference: the model as described.
+    profile reference { default: model; }
+
+    /// What an observer sees of the machine: each finished frame, by its
+    /// lines; the RAM and the time at the end.
+    observe {
+        picture = ppu.frame by 256 in 8 at ppu.frames;
+        ram = ram.cells;
+        time = now;
+    }
+}

@@ -1,0 +1,125 @@
+//! Drives the crate generated from `nes.machine`'s `Nes`: the public test
+//! ROMs for the NES (`media/cache/nes-test-roms`, a clone of
+//! christopherpow/nes-test-roms, or `NES_TEST_ROMS`); the tests skip
+//! without them.
+//!
+//! Most of Blargg's report in the cartridge's RAM: a status at 6000h (80h
+//! while running, then the result, 0 for passed) after the signature DE
+//! B0 61 at 6001h, and text from 6004h.
+
+use machine_nes::system::System;
+
+fn roms() -> Option<std::path::PathBuf> {
+    let dir = match std::env::var_os("NES_TEST_ROMS") {
+        Some(d) => std::path::PathBuf::from(d),
+        None => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().find_map(|a| {
+            let d = a.join("media").join("cache").join("nes-test-roms");
+            d.is_dir().then_some(d)
+        })?,
+    };
+    dir.is_dir().then_some(dir)
+}
+
+/// A machine with an iNES file's cartridge in it, started at its reset
+/// vector (or at `pc`).
+pub fn boot(file: &[u8], pc: Option<u16>) -> System {
+    assert_eq!(&file[..4], b"NES\x1a", "an iNES file");
+    let (prg_n, chr_n) = (file[4] as usize * 0x4000, file[5] as usize * 0x2000);
+    let mapper = (file[6] >> 4) | (file[7] & 0xF0);
+    let start = 16 + if file[6] & 4 != 0 { 512 } else { 0 };
+    let mut sys = System::new();
+    {
+        let c = &mut sys.board().cart;
+        c.prg[..prg_n].copy_from_slice(&file[start..start + prg_n]);
+        c.chr[..chr_n].copy_from_slice(&file[start + prg_n..start + prg_n + chr_n]);
+        c.mapper = mapper;
+        c.prg_size = prg_n.next_power_of_two() as u32;
+        c.chr_size = if chr_n == 0 { 0x2000 } else { chr_n.next_power_of_two() as u32 };
+        c.chr_ram = chr_n == 0;
+        c.mirror = file[6] & 1;
+    }
+    sys.reset();
+    let c = &sys.board().cart;
+    let at = |a: usize| c.prg[(a & 0x7FFF) & (c.prg_size as usize - 1)] as u16;
+    let vector = at(0xFFFC) | (at(0xFFFD) << 8);
+    let r = &mut sys.cpu.r;
+    r.PC = pc.unwrap_or(vector);
+    r.S = 0xFD;
+    r.P = 0x24;
+    sys
+}
+
+/// Runs a ROM that reports at 6000h: its result and its text.
+fn report(name: &str, seconds: f64) -> Option<(u8, String)> {
+    let file = std::fs::read(roms()?.join(name)).ok()?;
+    let mut sys = boot(&file, None);
+    let mut started = false;
+    while sys.seconds() < seconds {
+        sys.run_until(200_000, |_| false).unwrap();
+        let ram = &sys.board().cart.ram;
+        let signed = ram[1] == 0xDE && ram[2] == 0xB0 && ram[3] == 0x61;
+        started |= signed && ram[0] == 0x80;
+        if signed && started && ram[0] < 0x80 { break; }
+    }
+    let ram = &sys.board().cart.ram;
+    let text: String = ram[4..].iter().take_while(|b| **b != 0).map(|b| *b as char).collect();
+    Some((ram[0], text.replace('\n', " ")))
+}
+
+fn passes(names: &[&str], seconds: f64) {
+    let mut failed = Vec::new();
+    for name in names {
+        match report(name, seconds) {
+            None => return eprintln!("{name}: no ROM; skipping"),
+            Some((0, _)) => {}
+            Some((code, text)) => failed.push(format!("{name}: {code:#04x} {text}")),
+        }
+    }
+    assert!(failed.is_empty(), "failed: {failed:#?}");
+}
+
+/// nestest (Kevin Horton's): every instruction, documented and not,
+/// run from C000h with no video chip needed; it leaves what failed in
+/// two bytes of memory, both zero when nothing did.
+#[test]
+fn nestest() {
+    let Some(dir) = roms() else { return eprintln!("nestest: no ROM; skipping") };
+    let Ok(file) = std::fs::read(dir.join("other").join("nestest.nes")) else { return eprintln!("nestest: no ROM; skipping") };
+    let mut sys = boot(&file, Some(0xC000));
+    // (It ends by returning to the address its stack starts with.)
+    sys.run_until(30_000, |s| s.cpu.r.PC == 0xC66E).unwrap();
+    assert_eq!(sys.cpu.r.PC, 0xC66E, "ran to the end");
+    let ram = &sys.board().ram.cells;
+    assert_eq!((ram[2], ram[3]), (0, 0), "the failure codes");
+}
+
+/// Blargg's instruction tests (v5): every opcode's results.
+#[test]
+fn instr_test() {
+    passes(&[
+        "instr_test-v5/rom_singles/01-basics.nes", "instr_test-v5/rom_singles/02-implied.nes", "instr_test-v5/rom_singles/03-immediate.nes",
+        "instr_test-v5/rom_singles/04-zero_page.nes", "instr_test-v5/rom_singles/05-zp_xy.nes", "instr_test-v5/rom_singles/06-absolute.nes",
+        "instr_test-v5/rom_singles/07-abs_xy.nes", "instr_test-v5/rom_singles/08-ind_x.nes", "instr_test-v5/rom_singles/09-ind_y.nes",
+        "instr_test-v5/rom_singles/10-branches.nes", "instr_test-v5/rom_singles/11-stack.nes", "instr_test-v5/rom_singles/12-jmp_jsr.nes",
+        "instr_test-v5/rom_singles/13-rts.nes", "instr_test-v5/rom_singles/14-rti.nes", "instr_test-v5/rom_singles/15-brk.nes",
+        "instr_test-v5/rom_singles/16-special.nes",
+    ], 60.0);
+}
+
+/// A ROM run for so many frames, and its picture as a PGM of colour
+/// numbers (for looking at: `NES_SHOTS`).
+#[test]
+fn pictures() {
+    let (Some(dir), Some(out)) = (roms(), std::env::var_os("NES_SHOTS")) else { return };
+    for (name, frames) in [("other/nestest.nes", 30u32), ("instr_test-v5/official_only.nes", 120), ("full_palette/full_palette.nes", 30), ("scrolltest/scroll.nes", 60)] {
+        let Ok(file) = std::fs::read(dir.join(name)) else { continue };
+        let mut sys = boot(&file, None);
+        while sys.board().ppu.frames < frames && sys.seconds() < 20.0 {
+            sys.run_until(100_000, |_| false).unwrap();
+        }
+        let mut pgm = b"P5 256 240 63\n".to_vec();
+        pgm.extend_from_slice(&sys.board().ppu.frame[..]);
+        let stem = std::path::Path::new(name).file_stem().unwrap().to_string_lossy().to_string();
+        std::fs::write(std::path::Path::new(&out).join(format!("{stem}.pgm")), pgm).unwrap();
+    }
+}

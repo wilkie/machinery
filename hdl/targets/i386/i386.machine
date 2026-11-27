@@ -286,6 +286,15 @@ isa I386 {
     // Which way a fill replaces is not documented: here each set fills its
     // ways in turn.
 
+    /// What of EFLAGS a 32-bit IRET to another privilege and a task
+    /// switch load, and what they leave.
+    const EFLAGS_KEPT: u32 = 0xFFFC8000;
+    const EFLAGS_LOADED: u32 = 0x00037FD5;
+
+    /// Whether a read-only page refuses the supervisor's writes too: not
+    /// on a 386.
+    fn supervisor_protected() -> bool { return false; }
+
     fn page(lin: u32, write: bool, user: bool) -> u32 {
         if CR0.PG == 0 { return lin; }
         let set = (lin >> 12) & 7;
@@ -293,9 +302,9 @@ isa I386 {
         for w in 0..4 {
             let e = TLB[set * 4 + (w as u32)];
             if e.valid && e.tag == tag {
-                if user && (e.user == 0 || (write && e.write == 0)) {
+                if (user && e.user == 0) || (write && e.write == 0 && (user || supervisor_protected())) {
                     CR2 = lin;
-                    raise PageFault((if write { 2_u16 } else { 0_u16 }) | 4 | 1);
+                    raise PageFault((if write { 2_u16 } else { 0_u16 }) | (if user { 4_u16 } else { 0_u16 }) | 1);
                 }
                 if !write || e.dirty == 1 { return (e.frame << 12) | (lin & 0xFFF); }
             }
@@ -313,7 +322,7 @@ isa I386 {
         let pte = mem.read_u32(ta);
         if pte[0] == 0 { CR2 = lin; raise PageFault(code); }
         let both = pde & pte;
-        if user && (both[2] == 0 || (write && both[1] == 0)) { CR2 = lin; raise PageFault(code | 1); }
+        if (user && both[2] == 0) || (write && both[1] == 0 && (user || supervisor_protected())) { CR2 = lin; raise PageFault(code | 1); }
         if pde[5] == 0 { mem.write_u32(da, pde | 0x20); }
         let want = pte | 0x20 | (if write { 0x40_u32 } else { 0_u32 });
         if want != pte { mem.write_u32(ta, want); }
@@ -806,7 +815,7 @@ isa I386 {
         let ds = peek<32>(24) as u16;
         let fs = peek<32>(28) as u16;
         let gs = peek<32>(32) as u16;
-        EFLAGS = (EFLAGS & 0xFFFC8000) | (fl & 0x00037FD5) | 0x0002;
+        EFLAGS = (EFLAGS & EFLAGS_KEPT) | (fl & EFLAGS_LOADED) | 0x0002;
         CS = plain_segment(CS, cs); CS_REAL = (!protected()) as u1;
         SS = plain_segment(SS, ss);
         ES = plain_segment(ES, es);
@@ -1014,7 +1023,7 @@ isa I386 {
             fs = sys_read<16>(nb + 0x58);
             gs = sys_read<16>(nb + 0x5C);
             ldt = sys_read<16>(nb + 0x60);
-            EFLAGS = (EFLAGS & 0xFFFC8000) | (nfl & 0x00037FD5) | 0x0002;
+            EFLAGS = (EFLAGS & EFLAGS_KEPT) | (nfl & EFLAGS_LOADED) | 0x0002;
             if CR0.PG == 1 { load_cr3(cr3); }
         } else {
             EIP = sys_read<16>(nb + 14) as u32;

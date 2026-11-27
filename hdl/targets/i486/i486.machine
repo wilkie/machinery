@@ -1,10 +1,259 @@
 // The Intel 80486, as the 80386 and what it has more
-// (`research/i486`). As yet nothing more: the 386's own vectors, to show
-// that extending leaves the 386 as it was.
+// (`research/i486`, SPEC 11.0b).
+//
+// More than the 386: BSWAP, XADD, CMPXCHG, INVLPG, INVD, WBINVD and
+// CPUID; CR0's NE, WP, AM, NW and CD; EFLAGS' AC and ID; the alignment
+// check (#AC); write protection that holds for the supervisor (WP); the
+// cache's test registers. The cache itself and the bus are the
+// processor component's (the board); the FPU is not here yet, so this is
+// a 486SX: an ESC finds no coprocessor, as on the 386 alone.
+//
+// Checked against the 386's own vectors (everything the 386 has is as
+// it was: the 29 that fail are the 386's 29) and, for what is new, the
+// tests below, whose values are a host processor's.
 
 use i386::{I386};
+use alu::{AluOp};
 
 isa I486: I386 {
+    register CR0 { NE: u1 @ 5; WP: u1 @ 16; AM: u1 @ 18; NW: u1 @ 29; CD: u1 @ 30; }
+    register EFLAGS { AC: u1 @ 18; ID: u1 @ 21; }
+    /// The cache's test registers.
+    register TR3: u32;
+    register TR4: u32;
+    register TR5: u32;
+
+    fault AlignCheck(error: u16) { vector: 17, class: Fault, pushes_error_code: true }
+
+    /// What CPUID and reset say this is: family 4, model 5 (an SX2),
+    /// stepping B.
+    const SIGNATURE: u32 = 0x0000045B;
+
+    /// IRET and a task switch load AC and ID with the rest.
+    override const EFLAGS_KEPT: u32 = 0xFFD88000;
+    override const EFLAGS_LOADED: u32 = 0x00277FD5;
+
+    /// Reset: the cache off (CD and NW set), ET as it always reads, and
+    /// the signature in EDX.
+    override fn reset() {
+        base_reset();
+        CR0 = 0x60000010;
+        EDX = SIGNATURE;
+    }
+
+    /// POPFD loads AC and ID as well (that AC holds what was written is
+    /// how a 486 is told from a 386, and ID how CPUID is found).
+    override fn load_flags(v: u32, wide: bool) {
+        base_load_flags(v, wide);
+        if wide { EFLAGS = (EFLAGS & 0xFFDBFFFF) | (v & 0x00240000); }
+    }
+
+    /// With CR0.WP the supervisor too is refused a write to a read-only
+    /// page.
+    override fn supervisor_protected() -> bool { return CR0.WP == 1; }
+
+    // -- the alignment check --------------------------------------------------------------
+    //
+    // With CR0.AM and EFLAGS.AC both set, a program's access at CPL 3 to
+    // an address not a multiple of its size is #AC(0). The processor's
+    // own accesses (the tables, a task's state) are never checked.
+
+    fn aligned(lin: u32, n: u32) {
+        if CR0.AM == 1 && EFLAGS.AC == 1 && (lin & (n - 1)) != 0 && CR0.PE == 1 && cpl() == 3 { raise AlignCheck(0); }
+    }
+    override fn seg_read<const W: width> in [8, 16, 32](s: Segment, off: u32) -> u<W> {
+        let lin = translate(s, off, (W / 8) as u8, Access::Read);
+        if W != 8 { aligned(lin, W / 8); }
+        return lin_read<W>(lin, user_access());
+    }
+    override fn seg_write<const W: width> in [8, 16, 32](s: Segment, off: u32, v: u<W>) {
+        let lin = translate(s, off, (W / 8) as u8, Access::Write);
+        if W != 8 { aligned(lin, W / 8); }
+        lin_write<W>(lin, user_access(), v);
+    }
+    override fn stack_read<const W: width> in [16, 32](off: u32) -> u<W> {
+        let lin = translate_stack(off, (W / 8) as u8, Access::Read);
+        aligned(lin, W / 8);
+        return lin_read<W>(lin, user_access());
+    }
+    override fn stack_write<const W: width> in [16, 32](off: u32, v: u<W>) {
+        let lin = translate_stack(off, (W / 8) as u8, Access::Write);
+        aligned(lin, W / 8);
+        lin_write<W>(lin, user_access(), v);
+    }
+
+    // -- the registers of control ---------------------------------------------------------
+
+    /// PUSHFD pushes AC and ID (VM and RF read as clear).
+    override instruction Pushf<const W: width> in [16, 32] {
+        mnemonic "pushf";
+        encoding { when operand_size() == W; opcode 0x9C; }
+        semantics { v86_iopl(); if W == 32 { push<32>(EFLAGS & 0x00FCFFFF); } else { push<16>(FLAGS); } }
+    }
+
+    /// CR0 has NE, WP, AM, NW and CD; ET reads as set whatever is
+    /// written. NW without CD is #GP(0).
+    override instruction Mov_cr_r {
+        mnemonic "mov";
+        encoding { opcode [0x0F, 0x22]; RegModRM { reg: special_n, rm: r<32> } }
+        operands (n: special_n, src: r<32>);
+        semantics {
+            if n == 1 || n > 3 { raise UD; }
+            privileged();
+            let v = src;
+            match n {
+                0 => {
+                    if v[31] == 1 && v[0] == 0 { raise GP(0); }
+                    if v[29] == 1 && v[30] == 0 { raise GP(0); }
+                    CR0 = (v & 0xE005002F) | 0x10;
+                }
+                2 => { CR2 = v; }
+                _ => { load_cr3(v & 0xFFFFF018); }
+            }
+        }
+    }
+    /// LMSW cannot clear PE, and does not reach NE.
+    override instruction Lmsw {
+        mnemonic "lmsw";
+        encoding { opcode [0x0F, 0x01]; ModRM { reg: 6 } }
+        operands (src: rm<16>);
+        semantics {
+            privileged();
+            let v = src as u32;
+            CR0 = (CR0 & 0xFFFFFFF0) | (v & 0x0000000F) | (CR0 & 0x00000001);
+        }
+    }
+    /// TR3, TR4 and TR5 with the 386's TR6 and TR7.
+    override instruction Mov_r_tr {
+        mnemonic "mov";
+        encoding { opcode [0x0F, 0x24]; RegModRM { reg: special_n, rm: r<32> } }
+        operands (n: special_n, dst: r<32>);
+        semantics {
+            if n < 3 { raise UD; }
+            privileged();
+            dst = match n { 3 => TR3, 4 => TR4, 5 => TR5, 6 => TR6, _ => TR7 };
+        }
+    }
+    override instruction Mov_tr_r {
+        mnemonic "mov";
+        encoding { opcode [0x0F, 0x26]; RegModRM { reg: special_n, rm: r<32> } }
+        operands (n: special_n, src: r<32>);
+        semantics {
+            if n < 3 { raise UD; }
+            privileged();
+            let v = src;
+            match n { 3 => { TR3 = v; } 4 => { TR4 = v; } 5 => { TR5 = v; } 6 => { TR6 = v; } _ => { TR7 = v; } }
+        }
+    }
+
+    // -- the instructions the 486 adds ----------------------------------------------------
+
+    /// The bytes of a register end for end. With a 16-bit operand the
+    /// result is not defined; a 486 leaves the low half zero.
+    instruction Bswap {
+        mnemonic "bswap";
+        encoding { opcode [0x0F, "11001rrr"] { r: r<32> } }
+        operands (dst: r<32>);
+        semantics {
+            let v = dst;
+            if operand_size() == 16 {
+                dst = v & 0xFFFF0000;
+            } else {
+                dst = (v << 24) | ((v << 8) & 0x00FF0000) | ((v >> 8) & 0x0000FF00) | (v >> 24);
+            }
+        }
+    }
+
+    /// The sum to the destination, what the destination held to the
+    /// source; the flags an ADD's.
+    instruction Xadd_rm8_r8 {
+        mnemonic "xadd";
+        encoding { opcode [0x0F, 0xC0]; ModRM { reg: r<8> } }
+        operands (dst: rm<8>, src: r<8>);
+        flags { modifies: [OF, SF, ZF, AF, PF, CF]; }
+        lock if dst.is_mem;
+        semantics { let a = dst; let r = alu<8>(AluOp::Add, a, src); src = a; dst = r; }
+    }
+    instruction Xadd_rm_r<const W: width> in [16, 32] {
+        mnemonic "xadd";
+        encoding { when operand_size() == W; opcode [0x0F, 0xC1]; ModRM { reg: r<W> } }
+        operands (dst: rm<W>, src: r<W>);
+        flags { modifies: [OF, SF, ZF, AF, PF, CF]; }
+        lock if dst.is_mem;
+        semantics { let a = dst; let r = alu<W>(AluOp::Add, a, src); src = a; dst = r; }
+    }
+
+    /// The accumulator compared with the destination (the flags a
+    /// CMP's): equal, the source is stored; not, the accumulator takes
+    /// the destination. A 486 writes the destination either way (what it
+    /// held, when they differ).
+    instruction Cmpxchg_rm8_r8 {
+        mnemonic "cmpxchg";
+        encoding { opcode [0x0F, 0xB0]; ModRM { reg: r<8> } }
+        operands (dst: rm<8>, src: r<8>);
+        flags { modifies: [OF, SF, ZF, AF, PF, CF]; }
+        lock if dst.is_mem;
+        semantics {
+            let d = dst;
+            let acc = AL;
+            let r = alu<8>(AluOp::Cmp, acc, d);
+            if acc == d { dst = src; } else { dst = d; AL = d; }
+        }
+    }
+    instruction Cmpxchg_rm_r<const W: width> in [16, 32] {
+        mnemonic "cmpxchg";
+        encoding { when operand_size() == W; opcode [0x0F, 0xB1]; ModRM { reg: r<W> } }
+        operands (dst: rm<W>, src: r<W>);
+        flags { modifies: [OF, SF, ZF, AF, PF, CF]; }
+        lock if dst.is_mem;
+        semantics {
+            let d = dst;
+            let acc = r<W>.select(0);
+            let r = alu<W>(AluOp::Cmp, acc, d);
+            if acc == d { dst = src; } else { dst = d; r<W>.select(0) = d; }
+        }
+    }
+
+    /// One page's translation forgotten. The operand is memory (a
+    /// register form is #UD); nothing is read.
+    operand_kind mem_linear : u32 from m: ModRM {
+        is_mem => m.mod != 3;
+        read => effective_address(m).seg.base + effective_address(m).off;
+    }
+    instruction Invlpg {
+        mnemonic "invlpg";
+        encoding { opcode [0x0F, 0x01]; ModRM { reg: 7 } }
+        operands (m: mem_linear);
+        semantics {
+            if !m.is_mem { raise UD; }
+            privileged();
+            let lin = m;
+            let set = (lin >> 12) & 7;
+            for w in 0..4 {
+                if TLB[set * 4 + (w as u32)].tag == lin >> 15 { TLB[set * 4 + (w as u32)].valid = false; }
+            }
+        }
+    }
+
+    /// The cache emptied, without and with its lines written back. The
+    /// cache holds nothing memory does not, so neither changes anything
+    /// but time (the processor component's).
+    instruction Invd { mnemonic "invd"; encoding { opcode [0x0F, 0x08]; } semantics { privileged(); } }
+    instruction Wbinvd { mnemonic "wbinvd"; encoding { opcode [0x0F, 0x09]; } semantics { privileged(); } }
+
+    /// What the processor is: the maker's name, then the signature and
+    /// the features (none: no FPU on the chip).
+    instruction Cpuid {
+        mnemonic "cpuid";
+        encoding { opcode [0x0F, 0xA2]; }
+        semantics {
+            if EAX == 0 {
+                EAX = 1; EBX = 0x756E6547; EDX = 0x49656E69; ECX = 0x6C65746E;
+            } else {
+                EAX = SIGNATURE; EBX = 0; ECX = 0; EDX = 0;
+            }
+        }
+    }
 }
 
 vectors "../../../simulators/test/i386/SingleStepTests/v1_ex_real_mode/*.MOO.gz" on I486 {
@@ -35,4 +284,691 @@ vectors "../../../simulators/test/i386/SingleStepTests/v1_ex_real_mode/*.MOO.gz"
     reg fs { load => FS = real_mode_segment(value, false); read => FS.selector; }
     reg gs { load => GS = real_mode_segment(value, false); read => GS.selector; }
     reg ss { load => SS = real_mode_segment(value, true); read => SS.selector; }
+}
+
+// What a host processor does (`host_cases.c`, run on an x86-64: the
+// instruction on EBX with ECX, the six arithmetic flags cleared first).
+// BSWAP, then XADD and CMPXCHG at each width.
+test "bswap 32: 00000000 7fffffff 00000001" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x00000000; EBX = 0x7fffffff; ECX = 0x00000001; }
+    run bytes [0x66, 0x0F, 0xCB];
+    expect { EAX == 0x00000000; EBX == 0xffffff7f; ECX == 0x00000001; }
+}
+test "bswap 32: 00007fff 00000080 000000ff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x00007fff; EBX = 0x00000080; ECX = 0x000000ff; }
+    run bytes [0x66, 0x0F, 0xCB];
+    expect { EAX == 0x00007fff; EBX == 0x80000000; ECX == 0x000000ff; }
+}
+test "bswap 32: ffffffff ffffffff 0000ffff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xffffffff; EBX = 0xffffffff; ECX = 0x0000ffff; }
+    run bytes [0x66, 0x0F, 0xCB];
+    expect { EAX == 0xffffffff; EBX == 0xffffffff; ECX == 0x0000ffff; }
+}
+test "bswap 32: 00000080 00007fff ffffffff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x00000080; EBX = 0x00007fff; ECX = 0xffffffff; }
+    run bytes [0x66, 0x0F, 0xCB];
+    expect { EAX == 0x00000080; EBX == 0xff7f0000; ECX == 0xffffffff; }
+}
+test "bswap 32: 7fffffff 00000000 00000001" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x7fffffff; EBX = 0x00000000; ECX = 0x00000001; }
+    run bytes [0x66, 0x0F, 0xCB];
+    expect { EAX == 0x7fffffff; EBX == 0x00000000; ECX == 0x00000001; }
+}
+test "bswap 32: 00000001 0000ffff 000000ff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x00000001; EBX = 0x0000ffff; ECX = 0x000000ff; }
+    run bytes [0x66, 0x0F, 0xCB];
+    expect { EAX == 0x00000001; EBX == 0xffff0000; ECX == 0x000000ff; }
+}
+test "bswap 32: b9f540cd cfe2fab3 5b69e187" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xb9f540cd; EBX = 0xcfe2fab3; ECX = 0x5b69e187; }
+    run bytes [0x66, 0x0F, 0xCB];
+    expect { EAX == 0xb9f540cd; EBX == 0xb3fae2cf; ECX == 0x5b69e187; }
+}
+test "bswap 32: 66260a89 a3f06913 dfbc097d" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x66260a89; EBX = 0xa3f06913; ECX = 0xdfbc097d; }
+    run bytes [0x66, 0x0F, 0xCB];
+    expect { EAX == 0x66260a89; EBX == 0x1369f0a3; ECX == 0xdfbc097d; }
+}
+test "bswap 32: 12244817 35b98202 864585be" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x12244817; EBX = 0x35b98202; ECX = 0x864585be; }
+    run bytes [0x66, 0x0F, 0xCB];
+    expect { EAX == 0x12244817; EBX == 0x0282b935; ECX == 0x864585be; }
+}
+test "bswap 32: fc1e59f5 b0b00f53 25e31f62" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xfc1e59f5; EBX = 0xb0b00f53; ECX = 0x25e31f62; }
+    run bytes [0x66, 0x0F, 0xCB];
+    expect { EAX == 0xfc1e59f5; EBX == 0x530fb0b0; ECX == 0x25e31f62; }
+}
+test "bswap 32: c7269cd1 0faf374a 31402124" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xc7269cd1; EBX = 0x0faf374a; ECX = 0x31402124; }
+    run bytes [0x66, 0x0F, 0xCB];
+    expect { EAX == 0xc7269cd1; EBX == 0x4a37af0f; ECX == 0x31402124; }
+}
+test "bswap 32: c339ebd4 17f04ed0 a169a060" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xc339ebd4; EBX = 0x17f04ed0; ECX = 0xa169a060; }
+    run bytes [0x66, 0x0F, 0xCB];
+    expect { EAX == 0xc339ebd4; EBX == 0xd04ef017; ECX == 0xa169a060; }
+}
+test "bswap 32: 741530e7 f8631dc7 a5ce786c" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x741530e7; EBX = 0xf8631dc7; ECX = 0xa5ce786c; }
+    run bytes [0x66, 0x0F, 0xCB];
+    expect { EAX == 0x741530e7; EBX == 0xc71d63f8; ECX == 0xa5ce786c; }
+}
+test "bswap 32: 3508b71b 945345ef 1f8d7741" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x3508b71b; EBX = 0x945345ef; ECX = 0x1f8d7741; }
+    run bytes [0x66, 0x0F, 0xCB];
+    expect { EAX == 0x3508b71b; EBX == 0xef455394; ECX == 0x1f8d7741; }
+}
+test "bswap 32: a745ea9d 82a4a5d1 8f55d1ac" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xa745ea9d; EBX = 0x82a4a5d1; ECX = 0x8f55d1ac; }
+    run bytes [0x66, 0x0F, 0xCB];
+    expect { EAX == 0xa745ea9d; EBX == 0xd1a5a482; ECX == 0x8f55d1ac; }
+}
+test "bswap 32: dac2af06 092335fe bbdcb5c8" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xdac2af06; EBX = 0x092335fe; ECX = 0xbbdcb5c8; }
+    run bytes [0x66, 0x0F, 0xCB];
+    expect { EAX == 0xdac2af06; EBX == 0xfe352309; ECX == 0xbbdcb5c8; }
+}
+test "xadd 8: 00000001 7fffffff 00000001" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x00000001; EBX = 0x7fffffff; ECX = 0x00000001; }
+    run bytes [0x0F, 0xC0, 0xCB];
+    expect { EAX == 0x00000001; EBX == 0x7fffff00; ECX == 0x000000ff; (EFLAGS & 0x8D5) == 0x055; }
+}
+test "xadd 8: 00008000 00000080 000000ff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x00008000; EBX = 0x00000080; ECX = 0x000000ff; }
+    run bytes [0x0F, 0xC0, 0xCB];
+    expect { EAX == 0x00008000; EBX == 0x0000007f; ECX == 0x00000080; (EFLAGS & 0x8D5) == 0x801; }
+}
+test "xadd 8: 12345678 ffffffff 0000ffff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x12345678; EBX = 0xffffffff; ECX = 0x0000ffff; }
+    run bytes [0x0F, 0xC0, 0xCB];
+    expect { EAX == 0x12345678; EBX == 0xfffffffe; ECX == 0x0000ffff; (EFLAGS & 0x8D5) == 0x091; }
+}
+test "xadd 8: 000000ff 00007fff ffffffff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x000000ff; EBX = 0x00007fff; ECX = 0xffffffff; }
+    run bytes [0x0F, 0xC0, 0xCB];
+    expect { EAX == 0x000000ff; EBX == 0x00007ffe; ECX == 0xffffffff; (EFLAGS & 0x8D5) == 0x091; }
+}
+test "xadd 8: 80000000 00000000 00000001" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x80000000; EBX = 0x00000000; ECX = 0x00000001; }
+    run bytes [0x0F, 0xC0, 0xCB];
+    expect { EAX == 0x80000000; EBX == 0x00000001; ECX == 0x00000000; (EFLAGS & 0x8D5) == 0x000; }
+}
+test "xadd 8: 0000007f 0000ffff 000000ff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x0000007f; EBX = 0x0000ffff; ECX = 0x000000ff; }
+    run bytes [0x0F, 0xC0, 0xCB];
+    expect { EAX == 0x0000007f; EBX == 0x0000fffe; ECX == 0x000000ff; (EFLAGS & 0x8D5) == 0x091; }
+}
+test "xadd 8: 1ab46b14 d16db915 ca928825" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x1ab46b14; EBX = 0xd16db915; ECX = 0xca928825; }
+    run bytes [0x0F, 0xC0, 0xCB];
+    expect { EAX == 0x1ab46b14; EBX == 0xd16db93a; ECX == 0xca928815; (EFLAGS & 0x8D5) == 0x004; }
+}
+test "xadd 8: 47d6ea3d 9421045f 42b55307" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x47d6ea3d; EBX = 0x9421045f; ECX = 0x42b55307; }
+    run bytes [0x0F, 0xC0, 0xCB];
+    expect { EAX == 0x47d6ea3d; EBX == 0x94210466; ECX == 0x42b5535f; (EFLAGS & 0x8D5) == 0x014; }
+}
+test "xadd 8: 293c2f49 3ebe3d4f 6f58433f" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x293c2f49; EBX = 0x3ebe3d4f; ECX = 0x6f58433f; }
+    run bytes [0x0F, 0xC0, 0xCB];
+    expect { EAX == 0x293c2f49; EBX == 0x3ebe3d8e; ECX == 0x6f58434f; (EFLAGS & 0x8D5) == 0x894; }
+}
+test "xadd 8: 840040e5 628685c6 b87127cd" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x840040e5; EBX = 0x628685c6; ECX = 0xb87127cd; }
+    run bytes [0x0F, 0xC0, 0xCB];
+    expect { EAX == 0x840040e5; EBX == 0x62868593; ECX == 0xb87127c6; (EFLAGS & 0x8D5) == 0x095; }
+}
+test "xadd 8: 2a38abea f803c5f0 ffe4bd24" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x2a38abea; EBX = 0xf803c5f0; ECX = 0xffe4bd24; }
+    run bytes [0x0F, 0xC0, 0xCB];
+    expect { EAX == 0x2a38abea; EBX == 0xf803c514; ECX == 0xffe4bdf0; (EFLAGS & 0x8D5) == 0x005; }
+}
+test "xadd 8: 39aa390c 19d61d55 dd1fe21e" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x39aa390c; EBX = 0x19d61d55; ECX = 0xdd1fe21e; }
+    run bytes [0x0F, 0xC0, 0xCB];
+    expect { EAX == 0x39aa390c; EBX == 0x19d61d73; ECX == 0xdd1fe255; (EFLAGS & 0x8D5) == 0x010; }
+}
+test "xadd 8: ceaf4b96 91705e87 70e5d45f" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xceaf4b96; EBX = 0x91705e87; ECX = 0x70e5d45f; }
+    run bytes [0x0F, 0xC0, 0xCB];
+    expect { EAX == 0xceaf4b96; EBX == 0x91705ee6; ECX == 0x70e5d487; (EFLAGS & 0x8D5) == 0x090; }
+}
+test "xadd 8: b3eaccc1 0772bbb1 35df78e1" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xb3eaccc1; EBX = 0x0772bbb1; ECX = 0x35df78e1; }
+    run bytes [0x0F, 0xC0, 0xCB];
+    expect { EAX == 0xb3eaccc1; EBX == 0x0772bb92; ECX == 0x35df78b1; (EFLAGS & 0x8D5) == 0x081; }
+}
+test "xadd 8: ecddbea0 9f422ccd 30e4a07e" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xecddbea0; EBX = 0x9f422ccd; ECX = 0x30e4a07e; }
+    run bytes [0x0F, 0xC0, 0xCB];
+    expect { EAX == 0xecddbea0; EBX == 0x9f422c4b; ECX == 0x30e4a0cd; (EFLAGS & 0x8D5) == 0x015; }
+}
+test "xadd 8: 73119bd8 486b2b6f 37be2e51" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x73119bd8; EBX = 0x486b2b6f; ECX = 0x37be2e51; }
+    run bytes [0x0F, 0xC0, 0xCB];
+    expect { EAX == 0x73119bd8; EBX == 0x486b2bc0; ECX == 0x37be2e6f; (EFLAGS & 0x8D5) == 0x894; }
+}
+test "xadd 16: 00000001 000000ff 00000001" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x00000001; EBX = 0x000000ff; ECX = 0x00000001; }
+    run bytes [0x0F, 0xC1, 0xCB];
+    expect { EAX == 0x00000001; EBX == 0x00000100; ECX == 0x000000ff; (EFLAGS & 0x8D5) == 0x014; }
+}
+test "xadd 16: 00008000 12345678 000000ff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x00008000; EBX = 0x12345678; ECX = 0x000000ff; }
+    run bytes [0x0F, 0xC1, 0xCB];
+    expect { EAX == 0x00008000; EBX == 0x12345777; ECX == 0x00005678; (EFLAGS & 0x8D5) == 0x014; }
+}
+test "xadd 16: 12345678 00008000 0000ffff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x12345678; EBX = 0x00008000; ECX = 0x0000ffff; }
+    run bytes [0x0F, 0xC1, 0xCB];
+    expect { EAX == 0x12345678; EBX == 0x00007fff; ECX == 0x00008000; (EFLAGS & 0x8D5) == 0x805; }
+}
+test "xadd 16: 000000ff 00000001 ffffffff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x000000ff; EBX = 0x00000001; ECX = 0xffffffff; }
+    run bytes [0x0F, 0xC1, 0xCB];
+    expect { EAX == 0x000000ff; EBX == 0x00000000; ECX == 0xffff0001; (EFLAGS & 0x8D5) == 0x055; }
+}
+test "xadd 16: 80000000 7fffffff 00000001" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x80000000; EBX = 0x7fffffff; ECX = 0x00000001; }
+    run bytes [0x0F, 0xC1, 0xCB];
+    expect { EAX == 0x80000000; EBX == 0x7fff0000; ECX == 0x0000ffff; (EFLAGS & 0x8D5) == 0x055; }
+}
+test "xadd 16: 0000007f 00000080 000000ff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x0000007f; EBX = 0x00000080; ECX = 0x000000ff; }
+    run bytes [0x0F, 0xC1, 0xCB];
+    expect { EAX == 0x0000007f; EBX == 0x0000017f; ECX == 0x00000080; (EFLAGS & 0x8D5) == 0x000; }
+}
+test "xadd 16: 8a55dd81 6aeb10cc b15d597e" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x8a55dd81; EBX = 0x6aeb10cc; ECX = 0xb15d597e; }
+    run bytes [0x0F, 0xC1, 0xCB];
+    expect { EAX == 0x8a55dd81; EBX == 0x6aeb6a4a; ECX == 0xb15d10cc; (EFLAGS & 0x8D5) == 0x010; }
+}
+test "xadd 16: c8f6a051 afc2bf45 aebaf50a" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xc8f6a051; EBX = 0xafc2bf45; ECX = 0xaebaf50a; }
+    run bytes [0x0F, 0xC1, 0xCB];
+    expect { EAX == 0xc8f6a051; EBX == 0xafc2b44f; ECX == 0xaebabf45; (EFLAGS & 0x8D5) == 0x081; }
+}
+test "xadd 16: ac81b066 9f3b974e 65dfcbdb" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xac81b066; EBX = 0x9f3b974e; ECX = 0x65dfcbdb; }
+    run bytes [0x0F, 0xC1, 0xCB];
+    expect { EAX == 0xac81b066; EBX == 0x9f3b6329; ECX == 0x65df974e; (EFLAGS & 0x8D5) == 0x811; }
+}
+test "xadd 16: 73136b08 8564c9f6 eaaacee1" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x73136b08; EBX = 0x8564c9f6; ECX = 0xeaaacee1; }
+    run bytes [0x0F, 0xC1, 0xCB];
+    expect { EAX == 0x73136b08; EBX == 0x856498d7; ECX == 0xeaaac9f6; (EFLAGS & 0x8D5) == 0x085; }
+}
+test "xadd 16: 6578ec70 1fd5b6dd 6cb3cc82" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x6578ec70; EBX = 0x1fd5b6dd; ECX = 0x6cb3cc82; }
+    run bytes [0x0F, 0xC1, 0xCB];
+    expect { EAX == 0x6578ec70; EBX == 0x1fd5835f; ECX == 0x6cb3b6dd; (EFLAGS & 0x8D5) == 0x085; }
+}
+test "xadd 16: d00f0073 ce6d4c8c 63d6a4da" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xd00f0073; EBX = 0xce6d4c8c; ECX = 0x63d6a4da; }
+    run bytes [0x0F, 0xC1, 0xCB];
+    expect { EAX == 0xd00f0073; EBX == 0xce6df166; ECX == 0x63d64c8c; (EFLAGS & 0x8D5) == 0x094; }
+}
+test "xadd 16: d9c6042a 22714b1f 87214403" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xd9c6042a; EBX = 0x22714b1f; ECX = 0x87214403; }
+    run bytes [0x0F, 0xC1, 0xCB];
+    expect { EAX == 0xd9c6042a; EBX == 0x22718f22; ECX == 0x87214b1f; (EFLAGS & 0x8D5) == 0x894; }
+}
+test "xadd 16: 14a65714 feec01f5 a9116081" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x14a65714; EBX = 0xfeec01f5; ECX = 0xa9116081; }
+    run bytes [0x0F, 0xC1, 0xCB];
+    expect { EAX == 0x14a65714; EBX == 0xfeec6276; ECX == 0xa91101f5; (EFLAGS & 0x8D5) == 0x000; }
+}
+test "xadd 16: 9fedfe92 fbcd584c fcf9635e" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x9fedfe92; EBX = 0xfbcd584c; ECX = 0xfcf9635e; }
+    run bytes [0x0F, 0xC1, 0xCB];
+    expect { EAX == 0x9fedfe92; EBX == 0xfbcdbbaa; ECX == 0xfcf9584c; (EFLAGS & 0x8D5) == 0x894; }
+}
+test "xadd 16: 43d132fd 1d0191e8 bf5467ae" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x43d132fd; EBX = 0x1d0191e8; ECX = 0xbf5467ae; }
+    run bytes [0x0F, 0xC1, 0xCB];
+    expect { EAX == 0x43d132fd; EBX == 0x1d01f996; ECX == 0xbf5491e8; (EFLAGS & 0x8D5) == 0x094; }
+}
+test "xadd 32: 00000001 7fffffff 00000001" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x00000001; EBX = 0x7fffffff; ECX = 0x00000001; }
+    run bytes [0x66, 0x0F, 0xC1, 0xCB];
+    expect { EAX == 0x00000001; EBX == 0x80000000; ECX == 0x7fffffff; (EFLAGS & 0x8D5) == 0x894; }
+}
+test "xadd 32: 00008000 00000080 000000ff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x00008000; EBX = 0x00000080; ECX = 0x000000ff; }
+    run bytes [0x66, 0x0F, 0xC1, 0xCB];
+    expect { EAX == 0x00008000; EBX == 0x0000017f; ECX == 0x00000080; (EFLAGS & 0x8D5) == 0x000; }
+}
+test "xadd 32: 12345678 ffffffff 0000ffff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x12345678; EBX = 0xffffffff; ECX = 0x0000ffff; }
+    run bytes [0x66, 0x0F, 0xC1, 0xCB];
+    expect { EAX == 0x12345678; EBX == 0x0000fffe; ECX == 0xffffffff; (EFLAGS & 0x8D5) == 0x011; }
+}
+test "xadd 32: 000000ff 00007fff ffffffff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x000000ff; EBX = 0x00007fff; ECX = 0xffffffff; }
+    run bytes [0x66, 0x0F, 0xC1, 0xCB];
+    expect { EAX == 0x000000ff; EBX == 0x00007ffe; ECX == 0x00007fff; (EFLAGS & 0x8D5) == 0x011; }
+}
+test "xadd 32: 80000000 00000000 00000001" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x80000000; EBX = 0x00000000; ECX = 0x00000001; }
+    run bytes [0x66, 0x0F, 0xC1, 0xCB];
+    expect { EAX == 0x80000000; EBX == 0x00000001; ECX == 0x00000000; (EFLAGS & 0x8D5) == 0x000; }
+}
+test "xadd 32: 0000007f 0000ffff 000000ff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x0000007f; EBX = 0x0000ffff; ECX = 0x000000ff; }
+    run bytes [0x66, 0x0F, 0xC1, 0xCB];
+    expect { EAX == 0x0000007f; EBX == 0x000100fe; ECX == 0x0000ffff; (EFLAGS & 0x8D5) == 0x010; }
+}
+test "xadd 32: 783ecf08 444e086e 55127961" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x783ecf08; EBX = 0x444e086e; ECX = 0x55127961; }
+    run bytes [0x66, 0x0F, 0xC1, 0xCB];
+    expect { EAX == 0x783ecf08; EBX == 0x996081cf; ECX == 0x444e086e; (EFLAGS & 0x8D5) == 0x884; }
+}
+test "xadd 32: 97f4c19f 31d5f273 544840fa" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x97f4c19f; EBX = 0x31d5f273; ECX = 0x544840fa; }
+    run bytes [0x66, 0x0F, 0xC1, 0xCB];
+    expect { EAX == 0x97f4c19f; EBX == 0x861e336d; ECX == 0x31d5f273; (EFLAGS & 0x8D5) == 0x880; }
+}
+test "xadd 32: 6fa24ce8 8c2f2adf 2e218671" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x6fa24ce8; EBX = 0x8c2f2adf; ECX = 0x2e218671; }
+    run bytes [0x66, 0x0F, 0xC1, 0xCB];
+    expect { EAX == 0x6fa24ce8; EBX == 0xba50b150; ECX == 0x8c2f2adf; (EFLAGS & 0x8D5) == 0x094; }
+}
+test "xadd 32: f3c71caf 834056e9 60624d8c" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xf3c71caf; EBX = 0x834056e9; ECX = 0x60624d8c; }
+    run bytes [0x66, 0x0F, 0xC1, 0xCB];
+    expect { EAX == 0xf3c71caf; EBX == 0xe3a2a475; ECX == 0x834056e9; (EFLAGS & 0x8D5) == 0x090; }
+}
+test "xadd 32: ece79c29 feba0a17 7a166a63" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xece79c29; EBX = 0xfeba0a17; ECX = 0x7a166a63; }
+    run bytes [0x66, 0x0F, 0xC1, 0xCB];
+    expect { EAX == 0xece79c29; EBX == 0x78d0747a; ECX == 0xfeba0a17; (EFLAGS & 0x8D5) == 0x001; }
+}
+test "xadd 32: 067c8c7c 591bd9e7 91f55500" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x067c8c7c; EBX = 0x591bd9e7; ECX = 0x91f55500; }
+    run bytes [0x66, 0x0F, 0xC1, 0xCB];
+    expect { EAX == 0x067c8c7c; EBX == 0xeb112ee7; ECX == 0x591bd9e7; (EFLAGS & 0x8D5) == 0x084; }
+}
+test "xadd 32: 10c94232 6bd6d0d3 5556235d" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x10c94232; EBX = 0x6bd6d0d3; ECX = 0x5556235d; }
+    run bytes [0x66, 0x0F, 0xC1, 0xCB];
+    expect { EAX == 0x10c94232; EBX == 0xc12cf430; ECX == 0x6bd6d0d3; (EFLAGS & 0x8D5) == 0x894; }
+}
+test "xadd 32: 31406b1b 7384a9dc b5dabf24" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x31406b1b; EBX = 0x7384a9dc; ECX = 0xb5dabf24; }
+    run bytes [0x66, 0x0F, 0xC1, 0xCB];
+    expect { EAX == 0x31406b1b; EBX == 0x295f6900; ECX == 0x7384a9dc; (EFLAGS & 0x8D5) == 0x015; }
+}
+test "xadd 32: 200f215b cc2db551 39f750ce" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x200f215b; EBX = 0xcc2db551; ECX = 0x39f750ce; }
+    run bytes [0x66, 0x0F, 0xC1, 0xCB];
+    expect { EAX == 0x200f215b; EBX == 0x0625061f; ECX == 0xcc2db551; (EFLAGS & 0x8D5) == 0x001; }
+}
+test "xadd 32: 53e4328c cac88366 7d421b09" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x53e4328c; EBX = 0xcac88366; ECX = 0x7d421b09; }
+    run bytes [0x66, 0x0F, 0xC1, 0xCB];
+    expect { EAX == 0x53e4328c; EBX == 0x480a9e6f; ECX == 0xcac88366; (EFLAGS & 0x8D5) == 0x005; }
+}
+test "cmpxchg 8: 0000007f 7fffff7f 00000001" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x0000007f; EBX = 0x7fffff7f; ECX = 0x00000001; }
+    run bytes [0x0F, 0xB0, 0xCB];
+    expect { EAX == 0x0000007f; EBX == 0x7fffff01; ECX == 0x00000001; (EFLAGS & 0x8D5) == 0x044; }
+}
+test "cmpxchg 8: 0000ffff 00000080 000000ff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x0000ffff; EBX = 0x00000080; ECX = 0x000000ff; }
+    run bytes [0x0F, 0xB0, 0xCB];
+    expect { EAX == 0x0000ff80; EBX == 0x00000080; ECX == 0x000000ff; (EFLAGS & 0x8D5) == 0x000; }
+}
+test "cmpxchg 8: 00000000 ffffff00 0000ffff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x00000000; EBX = 0xffffff00; ECX = 0x0000ffff; }
+    run bytes [0x0F, 0xB0, 0xCB];
+    expect { EAX == 0x00000000; EBX == 0xffffffff; ECX == 0x0000ffff; (EFLAGS & 0x8D5) == 0x044; }
+}
+test "cmpxchg 8: 00007fff 00007fff ffffffff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x00007fff; EBX = 0x00007fff; ECX = 0xffffffff; }
+    run bytes [0x0F, 0xB0, 0xCB];
+    expect { EAX == 0x00007fff; EBX == 0x00007fff; ECX == 0xffffffff; (EFLAGS & 0x8D5) == 0x044; }
+}
+test "cmpxchg 8: ffffffff 000000ff 00000001" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xffffffff; EBX = 0x000000ff; ECX = 0x00000001; }
+    run bytes [0x0F, 0xB0, 0xCB];
+    expect { EAX == 0xffffffff; EBX == 0x00000001; ECX == 0x00000001; (EFLAGS & 0x8D5) == 0x044; }
+}
+test "cmpxchg 8: 00000080 0000ffff 000000ff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x00000080; EBX = 0x0000ffff; ECX = 0x000000ff; }
+    run bytes [0x0F, 0xB0, 0xCB];
+    expect { EAX == 0x000000ff; EBX == 0x0000ffff; ECX == 0x000000ff; (EFLAGS & 0x8D5) == 0x095; }
+}
+test "cmpxchg 8: c9e4ae69 d3112769 d5933c6f" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xc9e4ae69; EBX = 0xd3112769; ECX = 0xd5933c6f; }
+    run bytes [0x0F, 0xB0, 0xCB];
+    expect { EAX == 0xc9e4ae69; EBX == 0xd311276f; ECX == 0xd5933c6f; (EFLAGS & 0x8D5) == 0x044; }
+}
+test "cmpxchg 8: 4fa0db98 472e92d4 9d4fb346" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x4fa0db98; EBX = 0x472e92d4; ECX = 0x9d4fb346; }
+    run bytes [0x0F, 0xB0, 0xCB];
+    expect { EAX == 0x4fa0dbd4; EBX == 0x472e92d4; ECX == 0x9d4fb346; (EFLAGS & 0x8D5) == 0x081; }
+}
+test "cmpxchg 8: b12ebe38 492b2638 6e4ab45c" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xb12ebe38; EBX = 0x492b2638; ECX = 0x6e4ab45c; }
+    run bytes [0x0F, 0xB0, 0xCB];
+    expect { EAX == 0xb12ebe38; EBX == 0x492b265c; ECX == 0x6e4ab45c; (EFLAGS & 0x8D5) == 0x044; }
+}
+test "cmpxchg 8: 8a3f9863 c585c16e 60914dfb" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x8a3f9863; EBX = 0xc585c16e; ECX = 0x60914dfb; }
+    run bytes [0x0F, 0xB0, 0xCB];
+    expect { EAX == 0x8a3f986e; EBX == 0xc585c16e; ECX == 0x60914dfb; (EFLAGS & 0x8D5) == 0x095; }
+}
+test "cmpxchg 8: 26065092 eac0ff92 9e32bd2b" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x26065092; EBX = 0xeac0ff92; ECX = 0x9e32bd2b; }
+    run bytes [0x0F, 0xB0, 0xCB];
+    expect { EAX == 0x26065092; EBX == 0xeac0ff2b; ECX == 0x9e32bd2b; (EFLAGS & 0x8D5) == 0x044; }
+}
+test "cmpxchg 8: 4e9dc1c2 0e50c1c4 9e61f3e4" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x4e9dc1c2; EBX = 0x0e50c1c4; ECX = 0x9e61f3e4; }
+    run bytes [0x0F, 0xB0, 0xCB];
+    expect { EAX == 0x4e9dc1c4; EBX == 0x0e50c1c4; ECX == 0x9e61f3e4; (EFLAGS & 0x8D5) == 0x091; }
+}
+test "cmpxchg 8: bcd8652c abb07c2c a30c7be7" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xbcd8652c; EBX = 0xabb07c2c; ECX = 0xa30c7be7; }
+    run bytes [0x0F, 0xB0, 0xCB];
+    expect { EAX == 0xbcd8652c; EBX == 0xabb07ce7; ECX == 0xa30c7be7; (EFLAGS & 0x8D5) == 0x044; }
+}
+test "cmpxchg 8: 27e6ae31 5d834e7d b9a7a235" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x27e6ae31; EBX = 0x5d834e7d; ECX = 0xb9a7a235; }
+    run bytes [0x0F, 0xB0, 0xCB];
+    expect { EAX == 0x27e6ae7d; EBX == 0x5d834e7d; ECX == 0xb9a7a235; (EFLAGS & 0x8D5) == 0x095; }
+}
+test "cmpxchg 8: 646bba44 3e3bd844 1fe5884c" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x646bba44; EBX = 0x3e3bd844; ECX = 0x1fe5884c; }
+    run bytes [0x0F, 0xB0, 0xCB];
+    expect { EAX == 0x646bba44; EBX == 0x3e3bd84c; ECX == 0x1fe5884c; (EFLAGS & 0x8D5) == 0x044; }
+}
+test "cmpxchg 8: 6e408df0 e8f9a713 ffd8acd7" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x6e408df0; EBX = 0xe8f9a713; ECX = 0xffd8acd7; }
+    run bytes [0x0F, 0xB0, 0xCB];
+    expect { EAX == 0x6e408d13; EBX == 0xe8f9a713; ECX == 0xffd8acd7; (EFLAGS & 0x8D5) == 0x094; }
+}
+test "cmpxchg 16: 0000007f 0000007f 00000001" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x0000007f; EBX = 0x0000007f; ECX = 0x00000001; }
+    run bytes [0x0F, 0xB1, 0xCB];
+    expect { EAX == 0x0000007f; EBX == 0x00000001; ECX == 0x00000001; (EFLAGS & 0x8D5) == 0x044; }
+}
+test "cmpxchg 16: 0000ffff 12345678 000000ff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x0000ffff; EBX = 0x12345678; ECX = 0x000000ff; }
+    run bytes [0x0F, 0xB1, 0xCB];
+    expect { EAX == 0x00005678; EBX == 0x12345678; ECX == 0x000000ff; (EFLAGS & 0x8D5) == 0x084; }
+}
+test "cmpxchg 16: 00000000 00000000 0000ffff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x00000000; EBX = 0x00000000; ECX = 0x0000ffff; }
+    run bytes [0x0F, 0xB1, 0xCB];
+    expect { EAX == 0x00000000; EBX == 0x0000ffff; ECX == 0x0000ffff; (EFLAGS & 0x8D5) == 0x044; }
+}
+test "cmpxchg 16: 00007fff 00000001 ffffffff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x00007fff; EBX = 0x00000001; ECX = 0xffffffff; }
+    run bytes [0x0F, 0xB1, 0xCB];
+    expect { EAX == 0x00000001; EBX == 0x00000001; ECX == 0xffffffff; (EFLAGS & 0x8D5) == 0x000; }
+}
+test "cmpxchg 16: ffffffff 7fffffff 00000001" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xffffffff; EBX = 0x7fffffff; ECX = 0x00000001; }
+    run bytes [0x0F, 0xB1, 0xCB];
+    expect { EAX == 0xffffffff; EBX == 0x7fff0001; ECX == 0x00000001; (EFLAGS & 0x8D5) == 0x044; }
+}
+test "cmpxchg 16: 00000080 00000080 000000ff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x00000080; EBX = 0x00000080; ECX = 0x000000ff; }
+    run bytes [0x0F, 0xB1, 0xCB];
+    expect { EAX == 0x00000080; EBX == 0x000000ff; ECX == 0x000000ff; (EFLAGS & 0x8D5) == 0x044; }
+}
+test "cmpxchg 16: 3b01a763 0173a763 79fe5790" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x3b01a763; EBX = 0x0173a763; ECX = 0x79fe5790; }
+    run bytes [0x0F, 0xB1, 0xCB];
+    expect { EAX == 0x3b01a763; EBX == 0x01735790; ECX == 0x79fe5790; (EFLAGS & 0x8D5) == 0x044; }
+}
+test "cmpxchg 16: cb33675b ac129334 b40fb4bc" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xcb33675b; EBX = 0xac129334; ECX = 0xb40fb4bc; }
+    run bytes [0x0F, 0xB1, 0xCB];
+    expect { EAX == 0xcb339334; EBX == 0xac129334; ECX == 0xb40fb4bc; (EFLAGS & 0x8D5) == 0x885; }
+}
+test "cmpxchg 16: 0c55144b 2f0a144b 354d3796" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x0c55144b; EBX = 0x2f0a144b; ECX = 0x354d3796; }
+    run bytes [0x0F, 0xB1, 0xCB];
+    expect { EAX == 0x0c55144b; EBX == 0x2f0a3796; ECX == 0x354d3796; (EFLAGS & 0x8D5) == 0x044; }
+}
+test "cmpxchg 16: b39e65a1 e6722609 0b2c6d8e" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xb39e65a1; EBX = 0xe6722609; ECX = 0x0b2c6d8e; }
+    run bytes [0x0F, 0xB1, 0xCB];
+    expect { EAX == 0xb39e2609; EBX == 0xe6722609; ECX == 0x0b2c6d8e; (EFLAGS & 0x8D5) == 0x010; }
+}
+test "cmpxchg 16: a10964bd efef64bd 3b2d88a3" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xa10964bd; EBX = 0xefef64bd; ECX = 0x3b2d88a3; }
+    run bytes [0x0F, 0xB1, 0xCB];
+    expect { EAX == 0xa10964bd; EBX == 0xefef88a3; ECX == 0x3b2d88a3; (EFLAGS & 0x8D5) == 0x044; }
+}
+test "cmpxchg 16: 097d700f 7f36a2a4 6adc992e" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x097d700f; EBX = 0x7f36a2a4; ECX = 0x6adc992e; }
+    run bytes [0x0F, 0xB1, 0xCB];
+    expect { EAX == 0x097da2a4; EBX == 0x7f36a2a4; ECX == 0x6adc992e; (EFLAGS & 0x8D5) == 0x881; }
+}
+test "cmpxchg 16: e9d7039b 3347039b ddede4b9" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xe9d7039b; EBX = 0x3347039b; ECX = 0xddede4b9; }
+    run bytes [0x0F, 0xB1, 0xCB];
+    expect { EAX == 0xe9d7039b; EBX == 0x3347e4b9; ECX == 0xddede4b9; (EFLAGS & 0x8D5) == 0x044; }
+}
+test "cmpxchg 16: 7be0a5eb 954fce99 d67f5bcd" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x7be0a5eb; EBX = 0x954fce99; ECX = 0xd67f5bcd; }
+    run bytes [0x0F, 0xB1, 0xCB];
+    expect { EAX == 0x7be0ce99; EBX == 0x954fce99; ECX == 0xd67f5bcd; (EFLAGS & 0x8D5) == 0x081; }
+}
+test "cmpxchg 16: 1f19da98 c366da98 6f7bffa0" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x1f19da98; EBX = 0xc366da98; ECX = 0x6f7bffa0; }
+    run bytes [0x0F, 0xB1, 0xCB];
+    expect { EAX == 0x1f19da98; EBX == 0xc366ffa0; ECX == 0x6f7bffa0; (EFLAGS & 0x8D5) == 0x044; }
+}
+test "cmpxchg 16: 494baef7 51526117 0890702d" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x494baef7; EBX = 0x51526117; ECX = 0x0890702d; }
+    run bytes [0x0F, 0xB1, 0xCB];
+    expect { EAX == 0x494b6117; EBX == 0x51526117; ECX == 0x0890702d; (EFLAGS & 0x8D5) == 0x800; }
+}
+test "cmpxchg 32: 0000007f 0000007f 00000001" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x0000007f; EBX = 0x0000007f; ECX = 0x00000001; }
+    run bytes [0x66, 0x0F, 0xB1, 0xCB];
+    expect { EAX == 0x0000007f; EBX == 0x00000001; ECX == 0x00000001; (EFLAGS & 0x8D5) == 0x044; }
+}
+test "cmpxchg 32: 0000ffff 00000080 000000ff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x0000ffff; EBX = 0x00000080; ECX = 0x000000ff; }
+    run bytes [0x66, 0x0F, 0xB1, 0xCB];
+    expect { EAX == 0x00000080; EBX == 0x00000080; ECX == 0x000000ff; (EFLAGS & 0x8D5) == 0x000; }
+}
+test "cmpxchg 32: 00000000 00000000 0000ffff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x00000000; EBX = 0x00000000; ECX = 0x0000ffff; }
+    run bytes [0x66, 0x0F, 0xB1, 0xCB];
+    expect { EAX == 0x00000000; EBX == 0x0000ffff; ECX == 0x0000ffff; (EFLAGS & 0x8D5) == 0x044; }
+}
+test "cmpxchg 32: 00007fff 00007fff ffffffff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x00007fff; EBX = 0x00007fff; ECX = 0xffffffff; }
+    run bytes [0x66, 0x0F, 0xB1, 0xCB];
+    expect { EAX == 0x00007fff; EBX == 0xffffffff; ECX == 0xffffffff; (EFLAGS & 0x8D5) == 0x044; }
+}
+test "cmpxchg 32: ffffffff ffffffff 00000001" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xffffffff; EBX = 0xffffffff; ECX = 0x00000001; }
+    run bytes [0x66, 0x0F, 0xB1, 0xCB];
+    expect { EAX == 0xffffffff; EBX == 0x00000001; ECX == 0x00000001; (EFLAGS & 0x8D5) == 0x044; }
+}
+test "cmpxchg 32: 00000080 0000ffff 000000ff" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x00000080; EBX = 0x0000ffff; ECX = 0x000000ff; }
+    run bytes [0x66, 0x0F, 0xB1, 0xCB];
+    expect { EAX == 0x0000ffff; EBX == 0x0000ffff; ECX == 0x000000ff; (EFLAGS & 0x8D5) == 0x095; }
+}
+test "cmpxchg 32: a1496a36 a1496a36 25492020" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xa1496a36; EBX = 0xa1496a36; ECX = 0x25492020; }
+    run bytes [0x66, 0x0F, 0xB1, 0xCB];
+    expect { EAX == 0xa1496a36; EBX == 0x25492020; ECX == 0x25492020; (EFLAGS & 0x8D5) == 0x044; }
+}
+test "cmpxchg 32: cac0070e 0ae8b377 dff9ba8a" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xcac0070e; EBX = 0x0ae8b377; ECX = 0xdff9ba8a; }
+    run bytes [0x66, 0x0F, 0xB1, 0xCB];
+    expect { EAX == 0x0ae8b377; EBX == 0x0ae8b377; ECX == 0xdff9ba8a; (EFLAGS & 0x8D5) == 0x080; }
+}
+test "cmpxchg 32: a83b29aa a83b29aa a8cb4f9d" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xa83b29aa; EBX = 0xa83b29aa; ECX = 0xa8cb4f9d; }
+    run bytes [0x66, 0x0F, 0xB1, 0xCB];
+    expect { EAX == 0xa83b29aa; EBX == 0xa8cb4f9d; ECX == 0xa8cb4f9d; (EFLAGS & 0x8D5) == 0x044; }
+}
+test "cmpxchg 32: 8d25fe73 24b4ae70 ecfb2ad7" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x8d25fe73; EBX = 0x24b4ae70; ECX = 0xecfb2ad7; }
+    run bytes [0x66, 0x0F, 0xB1, 0xCB];
+    expect { EAX == 0x24b4ae70; EBX == 0x24b4ae70; ECX == 0xecfb2ad7; (EFLAGS & 0x8D5) == 0x804; }
+}
+test "cmpxchg 32: b7475c17 b7475c17 b5920ff9" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xb7475c17; EBX = 0xb7475c17; ECX = 0xb5920ff9; }
+    run bytes [0x66, 0x0F, 0xB1, 0xCB];
+    expect { EAX == 0xb7475c17; EBX == 0xb5920ff9; ECX == 0xb5920ff9; (EFLAGS & 0x8D5) == 0x044; }
+}
+test "cmpxchg 32: b6e8a6e8 42ad62d8 a97a8709" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xb6e8a6e8; EBX = 0x42ad62d8; ECX = 0xa97a8709; }
+    run bytes [0x66, 0x0F, 0xB1, 0xCB];
+    expect { EAX == 0x42ad62d8; EBX == 0x42ad62d8; ECX == 0xa97a8709; (EFLAGS & 0x8D5) == 0x800; }
+}
+test "cmpxchg 32: f4bd7397 f4bd7397 2af14c15" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0xf4bd7397; EBX = 0xf4bd7397; ECX = 0x2af14c15; }
+    run bytes [0x66, 0x0F, 0xB1, 0xCB];
+    expect { EAX == 0xf4bd7397; EBX == 0x2af14c15; ECX == 0x2af14c15; (EFLAGS & 0x8D5) == 0x044; }
+}
+test "cmpxchg 32: 7532bf3f 0658c1b3 0a146e03" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x7532bf3f; EBX = 0x0658c1b3; ECX = 0x0a146e03; }
+    run bytes [0x66, 0x0F, 0xB1, 0xCB];
+    expect { EAX == 0x0658c1b3; EBX == 0x0658c1b3; ECX == 0x0a146e03; (EFLAGS & 0x8D5) == 0x000; }
+}
+test "cmpxchg 32: 427c3d76 427c3d76 f75e62f5" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x427c3d76; EBX = 0x427c3d76; ECX = 0xf75e62f5; }
+    run bytes [0x66, 0x0F, 0xB1, 0xCB];
+    expect { EAX == 0x427c3d76; EBX == 0xf75e62f5; ECX == 0xf75e62f5; (EFLAGS & 0x8D5) == 0x044; }
+}
+test "cmpxchg 32: 065399f7 b0f3402d a8127c3b" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EFLAGS = 0x0002; EAX = 0x065399f7; EBX = 0xb0f3402d; ECX = 0xa8127c3b; }
+    run bytes [0x66, 0x0F, 0xB1, 0xCB];
+    expect { EAX == 0xb0f3402d; EBX == 0xb0f3402d; ECX == 0xa8127c3b; (EFLAGS & 0x8D5) == 0x015; }
+}
+
+// What tells a 486 from a 386, and the rest of what is new.
+
+test "popfd loads AC and ID, and pushfd pushes them" on I486 {
+    given {
+        CS = real_mode_segment(0, false); EIP = 0x100; SS = real_mode_segment(0, true); ESP = 0x2000; EFLAGS = 0x0002;
+        mem[0x2000] = 0x02; mem[0x2001] = 0x00; mem[0x2002] = 0x24; mem[0x2003] = 0x00;
+    }
+    run bytes [0x66, 0x9D];
+    expect { EFLAGS.AC == 1; EFLAGS.ID == 1; EFLAGS == 0x00240002; ESP == 0x2004; }
+}
+test "pushfd pushes AC and ID" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; SS = real_mode_segment(0, true); ESP = 0x2004; EFLAGS = 0x00240002; }
+    run bytes [0x66, 0x9C];
+    expect { ESP == 0x2000; mem[0x2002] == 0x24; mem[0x2000] == 0x02; }
+}
+test "a 386 keeps neither" on I386 {
+    given {
+        CS = real_mode_segment(0, false); EIP = 0x100; SS = real_mode_segment(0, true); ESP = 0x2000; EFLAGS = 0x0002;
+        mem[0x2000] = 0x02; mem[0x2001] = 0x00; mem[0x2002] = 0x24; mem[0x2003] = 0x00;
+    }
+    run bytes [0x66, 0x9D];
+    expect { EFLAGS == 0x0002; }
+}
+test "CR0 takes NE, WP, AM, NW and CD, and ET stays set" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; CR0 = 0x60000010; EAX = 0x60050020; }
+    run bytes [0x0F, 0x22, 0xC0];
+    expect { CR0 == 0x60050030; CR0.WP == 1; CR0.AM == 1; CR0.NE == 1; }
+}
+test "a 386's CR0 has none of them" on I386 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; CR0 = 0; EAX = 0x60050020; }
+    run bytes [0x0F, 0x22, 0xC0];
+    expect { CR0 == 0; }
+}
+test "cpuid names the maker" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EAX = 0; }
+    run bytes [0x0F, 0xA2];
+    expect { EAX == 1; EBX == 0x756E6547; EDX == 0x49656E69; ECX == 0x6C65746E; }
+}
+test "cpuid gives the signature" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EAX = 1; }
+    run bytes [0x0F, 0xA2];
+    expect { EAX == 0x0000045B; EDX == 0; }
+}
+test "bswap with a 16-bit operand leaves the low half zero" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EBX = 0x12345678; }
+    run bytes [0x0F, 0xCB];
+    expect { EBX == 0x12340000; }
+}
+test "xadd to memory" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; DS = real_mode_segment(0, false); EBX = 0x3000; ECX = 0x0005; mem[0x3000] = 0xFE; mem[0x3001] = 0xFF; EFLAGS = 0x0002; }
+    run bytes [0x0F, 0xC1, 0x0F];
+    expect { mem[0x3000] == 0x03; mem[0x3001] == 0x00; CX == 0xFFFE; EFLAGS.CF == 1; }
+}
+test "cmpxchg to memory, unequal: the accumulator takes it" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; DS = real_mode_segment(0, false); EBX = 0x3000; ECX = 0x0005; EAX = 0x0001; mem[0x3000] = 0x34; mem[0x3001] = 0x12; }
+    run bytes [0x0F, 0xB1, 0x0F];
+    expect { mem[0x3000] == 0x34; mem[0x3001] == 0x12; AX == 0x1234; EFLAGS.ZF == 0; }
+}
+test "tr3 is a register" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EAX = 0xCAFE1234; }
+    run bytes [0x0F, 0x26, 0xD8];
+    expect { TR3 == 0xCAFE1234; }
+}
+test "invd and wbinvd do nothing to the state" on I486 {
+    given { CS = real_mode_segment(0, false); EIP = 0x100; EAX = 7; }
+    run bytes [0x0F, 0x09];
+    expect { EAX == 7; EIP == 0x102; }
+}
+
+// Write protection: page 3 is read-only, and the supervisor writes it.
+// (Flat 32-bit segments at CPL 0, paging on, a gate for the page fault
+// at 0x200.)
+
+test "with WP the supervisor's write to a read-only page faults" on I486 {
+    given {
+        CS = Segment { selector: 8, base: 0, limit: 0xFFFFFFFF, rights: 0x9B, big: true, stack: false }; CS_REAL = 0;
+        DS = Segment { selector: 0x10, base: 0, limit: 0xFFFFFFFF, rights: 0x93, big: true, stack: false }; SS = Segment { selector: 0x10, base: 0, limit: 0xFFFFFFFF, rights: 0x93, big: true, stack: true };
+        ESP = 0x7800; EIP = 0x100; EAX = 0x55; EFLAGS = 0x0002; CR3 = 0x1000; CR2 = 0;
+        GDTR = TableReg { base: 0x6000, limit: 0x17 }; IDTR = TableReg { base: 0x5000, limit: 0x7F };
+        mem[0x1000] = 0x07; mem[0x1001] = 0x20; mem[0x2000] = 0x07; mem[0x200C] = 0x05; mem[0x200D] = 0x30; mem[0x2014] = 0x07; mem[0x2015] = 0x50; mem[0x2018] = 0x07; mem[0x2019] = 0x60; mem[0x201C] = 0x07; mem[0x201D] = 0x70; mem[0x5071] = 0x02; mem[0x5072] = 0x08; mem[0x5075] = 0x8E; mem[0x6008] = 0xFF; mem[0x6009] = 0xFF; mem[0x600D] = 0x9B; mem[0x600E] = 0xCF;
+        CR0 = 0x80010011;
+    }
+    run bytes [0xA2, 0x00, 0x30, 0x00, 0x00];
+    expect { EIP == 0x200; CR2 == 0x3000; mem[0x3000] == 0x00; }
+}
+test "without WP it is written" on I486 {
+    given {
+        CS = Segment { selector: 8, base: 0, limit: 0xFFFFFFFF, rights: 0x9B, big: true, stack: false }; CS_REAL = 0;
+        DS = Segment { selector: 0x10, base: 0, limit: 0xFFFFFFFF, rights: 0x93, big: true, stack: false }; SS = Segment { selector: 0x10, base: 0, limit: 0xFFFFFFFF, rights: 0x93, big: true, stack: true };
+        ESP = 0x7800; EIP = 0x100; EAX = 0x55; EFLAGS = 0x0002; CR3 = 0x1000; CR2 = 0;
+        GDTR = TableReg { base: 0x6000, limit: 0x17 }; IDTR = TableReg { base: 0x5000, limit: 0x7F };
+        mem[0x1000] = 0x07; mem[0x1001] = 0x20; mem[0x2000] = 0x07; mem[0x200C] = 0x05; mem[0x200D] = 0x30; mem[0x2014] = 0x07; mem[0x2015] = 0x50; mem[0x2018] = 0x07; mem[0x2019] = 0x60; mem[0x201C] = 0x07; mem[0x201D] = 0x70; mem[0x5071] = 0x02; mem[0x5072] = 0x08; mem[0x5075] = 0x8E; mem[0x6008] = 0xFF; mem[0x6009] = 0xFF; mem[0x600D] = 0x9B; mem[0x600E] = 0xCF;
+        CR0 = 0x80000011;
+    }
+    run bytes [0xA2, 0x00, 0x30, 0x00, 0x00];
+    expect { EIP == 0x105; mem[0x3000] == 0x55; }
+}
+test "a 386 writes it" on I386 {
+    given {
+        CS = Segment { selector: 8, base: 0, limit: 0xFFFFFFFF, rights: 0x9B, big: true, stack: false }; CS_REAL = 0;
+        DS = Segment { selector: 0x10, base: 0, limit: 0xFFFFFFFF, rights: 0x93, big: true, stack: false }; SS = Segment { selector: 0x10, base: 0, limit: 0xFFFFFFFF, rights: 0x93, big: true, stack: true };
+        ESP = 0x7800; EIP = 0x100; EAX = 0x55; EFLAGS = 0x0002; CR3 = 0x1000; CR2 = 0;
+        GDTR = TableReg { base: 0x6000, limit: 0x17 }; IDTR = TableReg { base: 0x5000, limit: 0x7F };
+        mem[0x1000] = 0x07; mem[0x1001] = 0x20; mem[0x2000] = 0x07; mem[0x200C] = 0x05; mem[0x200D] = 0x30; mem[0x2014] = 0x07; mem[0x2015] = 0x50; mem[0x2018] = 0x07; mem[0x2019] = 0x60; mem[0x201C] = 0x07; mem[0x201D] = 0x70; mem[0x5071] = 0x02; mem[0x5072] = 0x08; mem[0x5075] = 0x8E; mem[0x6008] = 0xFF; mem[0x6009] = 0xFF; mem[0x600D] = 0x9B; mem[0x600E] = 0xCF;
+        CR0 = 0x80000011;
+    }
+    run bytes [0xA2, 0x00, 0x30, 0x00, 0x00];
+    expect { EIP == 0x105; mem[0x3000] == 0x55; }
+}
+test "invlpg forgets one page's translation" on I486 {
+    given {
+        CS = Segment { selector: 8, base: 0, limit: 0xFFFFFFFF, rights: 0x9B, big: true, stack: false }; CS_REAL = 0;
+        DS = Segment { selector: 0x10, base: 0, limit: 0xFFFFFFFF, rights: 0x93, big: true, stack: false }; SS = Segment { selector: 0x10, base: 0, limit: 0xFFFFFFFF, rights: 0x93, big: true, stack: true };
+        ESP = 0x7800; EIP = 0x100; EAX = 0x55; EFLAGS = 0x0002; CR3 = 0x1000; CR2 = 0;
+        GDTR = TableReg { base: 0x6000, limit: 0x17 }; IDTR = TableReg { base: 0x5000, limit: 0x7F };
+        mem[0x1000] = 0x07; mem[0x1001] = 0x20; mem[0x2000] = 0x07; mem[0x200C] = 0x05; mem[0x200D] = 0x30; mem[0x2014] = 0x07; mem[0x2015] = 0x50; mem[0x2018] = 0x07; mem[0x2019] = 0x60; mem[0x201C] = 0x07; mem[0x201D] = 0x70; mem[0x5071] = 0x02; mem[0x5072] = 0x08; mem[0x5075] = 0x8E; mem[0x6008] = 0xFF; mem[0x6009] = 0xFF; mem[0x600D] = 0x9B; mem[0x600E] = 0xCF;
+        CR0 = 0x80000011;
+        TLB[12] = TlbEntry { valid: true, tag: 0, frame: 3, user: 1, write: 1, dirty: 1 };
+    }
+    run bytes [0x0F, 0x01, 0x3D, 0x00, 0x30, 0x00, 0x00];
+    expect { TLB[12].valid == false; EIP == 0x107; }
 }

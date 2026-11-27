@@ -997,6 +997,11 @@ items then:
   page walk calls, overridden, is called by that walk in the 486. An
   `override` of nothing is an error. An `istream` needs no `override`:
   there is one, the extending isa's if it says one.
+- The fn an `override` stands in place of is still there, as
+  `base_NAME`, for the new one to call (`override fn reset() {
+  base_reset(); CR0 = 0x60000010; }`). It is the base's and one step
+  back only: an isa that extends this one and overrides again has this
+  one's as its `base_NAME`, and the first is gone.
 - Any other item is added. One of a name the base has, with no
   `override`, is defined twice, an error: nothing of the base's is
   replaced without saying so.

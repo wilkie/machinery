@@ -253,7 +253,7 @@ fn extend_isas(modules: &mut [Module], diagnostics: &mut [Diagnostics]) {
         let own = std::mem::replace(&mut isa.items, inherited);
         // (An overriding family: its first instance takes the place, the
         // others follow it.)
-        let mut placed: HashMap<(String, ItemKind), usize> = HashMap::new();
+        let mut placed: Vec<(String, ItemKind)> = Vec::new();
         for (j, item) in own.into_iter().enumerate() {
             let key = match &item {
                 IsaItem::Istream(_) => None,
@@ -284,27 +284,31 @@ fn extend_isas(modules: &mut [Module], diagnostics: &mut [Diagnostics]) {
                 isa.items.push(item);
                 continue;
             };
-            if let Some(&at) = placed.get(&key) {
+            let same = |x: &IsaItem| isa_item_meta(x).is_some_and(|(n, k, _)| (n, k) == key);
+            if placed.contains(&key) {
+                let at = isa.items.iter().rposition(same).expect("the item put there");
                 isa.items.insert(at + 1, item);
-                placed.insert(key, at + 1);
-                for v in placed.values_mut() {
-                    if *v > at + 1 {
-                        *v += 1;
-                    }
-                }
                 continue;
             }
-            let same = |x: &IsaItem| isa_item_meta(x).is_some_and(|(n, k, _)| (n, k) == key);
             match isa.items.iter().position(same) {
                 Some(at) => {
-                    isa.items[at] = item;
+                    let old = std::mem::replace(&mut isa.items[at], item);
                     let mut n = 0;
                     isa.items.retain(|x| {
                         n += 1;
                         n - 1 == at || !same(x)
                     });
-                    let at = isa.items.iter().position(same).expect("the item put there");
-                    placed.insert(key, at);
+                    // (An overridden fn stays, as `base_NAME`: what
+                    // stands in its place may call it. One only: the fn
+                    // it itself stood in place of is gone.)
+                    if let IsaItem::Fn(mut f) = old {
+                        let name = format!("base_{}", f.name.name);
+                        isa.items.retain(|x| !matches!(x, IsaItem::Fn(g) if g.name.name == name));
+                        f.name.name = name;
+                        let at = isa.items.iter().position(same).expect("the item put there");
+                        isa.items.insert(at + 1, IsaItem::Fn(f));
+                    }
+                    placed.push(key);
                 }
                 None => {
                     diagnostics[m].push(Diagnostic::error("E1002", span, format!("`override`, and the isa this one extends has no such `{}`", key.0)));

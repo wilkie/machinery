@@ -202,6 +202,34 @@ fn moon(part: &str, pass: &[&str]) {
     assert!(failed.is_empty(), "failed: {failed:?}");
 }
 
+/// Blargg's sound tests, which leave their verdict in the cartridge's
+/// RAM (a result at A000h, 0 for passed, after the signature DE B0 61).
+/// The ones that pass: the registers, the length counters, triggers,
+/// the sweep and its corners, and the chip's state across its power
+/// bit. (Not the three of the wave RAM while its channel plays, 09, 10
+/// and 12: the DMG lets a read or write through only in certain clocks.)
+#[test]
+fn dmg_sound() {
+    let Some(dir) = roms() else { return eprintln!("dmg_sound: no ROMs; skipping") };
+    let mut failed = Vec::new();
+    for name in ["01-registers", "02-len ctr", "03-trigger", "04-sweep", "05-sweep details", "06-overflow on trigger", "07-len sweep period sync", "08-len ctr during power", "11-regs after power"] {
+        let Ok(rom) = std::fs::read(dir.join("dmg_sound").join("rom_singles").join(format!("{name}.gb"))) else { return eprintln!("dmg_sound: no {name}; skipping") };
+        let mut sys = boot(&rom);
+        let mut code = 0x80u8;
+        while sys.seconds() < 60.0 {
+            sys.run_until(1_000_000, |_| false).unwrap();
+            let ram = &sys.board().cart.ram;
+            if ram[1] == 0xDE && ram[2] == 0xB0 && ram[3] == 0x61 && ram[0] != 0x80 { code = ram[0]; break; }
+        }
+        if code != 0 {
+            let ram = &sys.board().cart.ram;
+            let text: String = ram[4..].iter().take_while(|b| **b != 0).map(|b| *b as char).collect();
+            failed.push(format!("{name}: {code:#04x} {}", text.replace('\n', " ")));
+        }
+    }
+    assert!(failed.is_empty(), "failed: {failed:#?}");
+}
+
 #[test]
 fn halt_bug() {
     // (This one reports on the screen alone: it is run for what it does

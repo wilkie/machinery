@@ -8,7 +8,7 @@
 // As yet: the processor with its interrupts, work and high RAM, a
 // cartridge (ROM alone, MBC1, MBC3 or MBC5), the timer, the serial port (to nowhere: what
 // it sends is kept for the host to read, which is how the test ROMs
-// report), the joypad, and the video chip, a dot at a time. No sound yet, and
+// report), the joypad, the video chip, a dot at a time, and the sound chip. And
 // no boot ROM: a host starts the machine in the state the boot ROM
 // leaves (PC 0100h; `gb_test.rs`).
 
@@ -385,6 +385,274 @@ component GbJoypad {
             return (data: 0xC0 | select | (~(pad | buttons) & 0x0F), wait: 0);
         }
         on port.write(space: Space, addr: u16, data: u8) -> (wait: u8) { select = data & 0x30; return (wait: 0); }
+    }
+}
+
+/// The sound chip (APU): two pulse channels (the first with a frequency
+/// sweep), a wave channel that plays 32 four-bit samples from its own
+/// RAM, and a noise channel (a shift register), each through a length
+/// counter and, but the wave's, a volume envelope; then panned to two
+/// sides by NR51 and scaled by NR50.
+///
+/// A frame sequencer steps 512 times a second: lengths count on its even
+/// steps, the sweep on steps 2 and 6, envelopes on step 7. What a
+/// program can observe of the chip (NR52's channel bits, the length
+/// counters' and the sweep's corners) is to Blargg's tests.
+///
+/// The output is kept for the host: `pcm`, a ring of the last 32 K
+/// stereo pairs, signed, one every 64 clocks (65,536 a second);
+/// `played` counts pairs.
+///
+/// Not as the DMG, yet: the sequencer is the chip's own counter, where
+/// the DMG's hangs on the timer's divider (a write to DIV shifts it);
+/// reading or writing the wave RAM while the channel plays reaches the
+/// sample being played at any time, where the DMG lets it through only
+/// in the clocks it reads it itself.
+component GbApu {
+    ports { bus port: GbBus::Slave; }
+    model {
+        mem pcm: [u16; 65536];
+        state played: u32 = 0;
+        state phase: u8 = 0;
+
+        /// The registers as written (FF10h to FF26h), and the wave RAM.
+        state nr: [u8; 23];
+        state wave: [u8; 16];
+        state power: bool = false;
+        /// The frame sequencer: clocks to its next step, and the step.
+        state seq_t: u32 = 8192;
+        state seq: u8 = 0;
+
+        // The four channels, by number: on, the length counter and
+        // whether it counts, the volume and its envelope's timer, the
+        // frequency timer, and the place in the duty or the wave.
+        state en: [bool; 4];
+        state len: [u16; 4];
+        state len_on: [bool; 4];
+        state vol: [u8; 4];
+        state env_t: [u8; 4];
+        state timer: [u32; 4];
+        state pos: [u8; 4];
+        /// The first channel's sweep: its timer, the frequency it works
+        /// on, whether it runs, and whether it has subtracted since the
+        /// trigger.
+        state sweep_t: u8 = 0;
+        state shadow: u16 = 0;
+        state sweep_on: bool = false;
+        state swept_down: bool = false;
+        /// The noise channel's shift register.
+        state lfsr: u16 = 0x7FFF;
+
+        fn freq(c: u8) -> u16 { return (((nr[c * 5 + 4] & 7) as u16) << 8) | (nr[c * 5 + 3] as u16); }
+        /// A channel's DAC: on while its envelope register's upper five
+        /// bits are not all clear (the wave's: NR30's top bit).
+        fn dac(c: u8) -> bool { return if c == 2 { (nr[10] & 0x80) != 0 } else { (nr[c * 5 + 2] & 0xF8) != 0 }; }
+        fn period(c: u8) -> u32 {
+            if c == 2 { return (2048 - (freq(2) as u32)) * 2; }
+            if c == 3 {
+                let n = nr[17] & 7;
+                let d: u32 = if n == 0 { 8 } else { (n as u32) * 16 };
+                return d << ((nr[17] >> 4) as u32);
+            }
+            return (2048 - (freq(c) as u32)) * 4;
+        }
+        /// Whether the sequencer's next step is one that does not count
+        /// lengths: then enabling a length counter, or a trigger that
+        /// reloads one, counts it once on the spot.
+        fn off_step() -> bool { return (seq & 1) == 1; }
+
+        /// The sweep's sum: the frequency and itself shifted, added or
+        /// subtracted. Past 2047 the channel goes off.
+        fn sweep_calc() -> u16 {
+            let d = shadow >> ((nr[0] & 7) as u16);
+            let down = (nr[0] & 8) != 0;
+            let f: u16 = if down { shadow - d } else { shadow + d };
+            if down { swept_down = true; }
+            if f > 2047 { en[0] = false; }
+            return f;
+        }
+
+        fn trigger(c: u8) {
+            en[c] = dac(c);
+            if len[c] == 0 {
+                len[c] = if c == 2 { 256 } else { 64 };
+                if len_on[c] && off_step() { len[c] = len[c] - 1; }
+            }
+            timer[c] = period(c);
+            let r = nr[c * 5 + 2];
+            vol[c] = r >> 4;
+            env_t[c] = r & 7;
+            if c == 2 { pos[2] = 0; }
+            if c == 3 { lfsr = 0x7FFF; }
+            if c == 0 {
+                shadow = freq(0);
+                let p = (nr[0] >> 4) & 7;
+                sweep_t = if p == 0 { 8 } else { p };
+                sweep_on = p != 0 || (nr[0] & 7) != 0;
+                swept_down = false;
+                if (nr[0] & 7) != 0 { let _ = sweep_calc(); }
+            }
+        }
+
+        fn length_clock() {
+            for c in 0..4 {
+                if len_on[c as u8] && len[c as u8] > 0 {
+                    len[c as u8] = len[c as u8] - 1;
+                    if len[c as u8] == 0 { en[c as u8] = false; }
+                }
+            }
+        }
+        fn envelope_clock() {
+            for k in 0..3 {
+                let c: u8 = if k == 2 { 3 } else { k as u8 };
+                let r = nr[c * 5 + 2];
+                if (r & 7) != 0 {
+                    if env_t[c] > 0 { env_t[c] = env_t[c] - 1; }
+                    if env_t[c] == 0 {
+                        env_t[c] = r & 7;
+                        if (r & 8) != 0 { if vol[c] < 15 { vol[c] = vol[c] + 1; } } else if vol[c] > 0 { vol[c] = vol[c] - 1; }
+                    }
+                }
+            }
+        }
+        fn sweep_clock() {
+            if sweep_t > 0 { sweep_t = sweep_t - 1; }
+            if sweep_t != 0 { return; }
+            let p = (nr[0] >> 4) & 7;
+            sweep_t = if p == 0 { 8 } else { p };
+            if sweep_on && p != 0 {
+                let f = sweep_calc();
+                if f <= 2047 && (nr[0] & 7) != 0 {
+                    shadow = f;
+                    nr[3] = f as u8;
+                    nr[4] = (nr[4] & 0xF8) | ((f >> 8) as u8);
+                    let _ = sweep_calc();
+                }
+            }
+        }
+
+        /// A channel's output, 0 to 15.
+        fn level(c: u8) -> u8 {
+            if !en[c] { return 0; }
+            if c == 2 {
+                let b = wave[pos[2] >> 1];
+                let v: u8 = if (pos[2] & 1) == 0 { b >> 4 } else { b & 0x0F };
+                let sh = (nr[12] >> 5) & 3;
+                return if sh == 0 { 0 } else { v >> (sh - 1) };
+            }
+            if c == 3 { return if (lfsr & 1) == 0 { vol[3] } else { 0 }; }
+            let pattern: u8 = match nr[c * 5 + 1] >> 6 { 0 => 0x01, 1 => 0x81, 2 => 0x87, _ => 0x7E };
+            return if ((pattern >> (7 - pos[c])) & 1) == 1 { vol[c] } else { 0 };
+        }
+
+        /// One clock.
+        fn step() {
+            if power {
+                seq_t = seq_t - 1;
+                if seq_t == 0 {
+                    seq_t = 8192;
+                    if (seq & 1) == 0 { length_clock(); }
+                    if seq == 2 || seq == 6 { sweep_clock(); }
+                    if seq == 7 { envelope_clock(); }
+                    seq = (seq + 1) & 7;
+                }
+                for c in 0..4 {
+                    let k = c as u8;
+                    timer[k] = timer[k] - 1;
+                    if timer[k] == 0 {
+                        timer[k] = period(k);
+                        if k == 2 { pos[2] = (pos[2] + 1) & 31; }
+                        else if k == 3 {
+                            let x = (lfsr ^ (lfsr >> 1)) & 1;
+                            lfsr = (lfsr >> 1) | (x << 14);
+                            if (nr[17] & 8) != 0 { lfsr = (lfsr & 0xFFBF) | (x << 6); }
+                        }
+                        else { pos[k] = (pos[k] + 1) & 7; }
+                    }
+                }
+            }
+            phase = (phase + 1) & 63;
+            if phase == 0 {
+                // Each side: the channels NR51 sends there, each about
+                // its middle, times NR50's volume.
+                let mut left: i32 = 0;
+                let mut right: i32 = 0;
+                for c in 0..4 {
+                    let k = c as u8;
+                    let v: i32 = if dac(k) { ((level(k) as i32) << 1) - 15 } else { 0 };
+                    if ((nr[21] >> (4 + k)) & 1) == 1 { left = left + v; }
+                    if ((nr[21] >> k) & 1) == 1 { right = right + v; }
+                }
+                let lv: i32 = (((nr[20] >> 4) & 7) as i32) + 1;
+                let rv: i32 = ((nr[20] & 7) as i32) + 1;
+                pcm[(played << 1) & 0xFFFF] = ((left * lv * 64) as i16) as u16;
+                pcm[((played << 1) + 1) & 0xFFFF] = ((right * rv * 64) as i16) as u16;
+                played = played + 1;
+            }
+        }
+
+        on tick (n: u32) -> u32 {
+            let mut left = n;
+            while left > 0 { step(); left = left - 1; }
+            return 0xFFFFFFFF;
+        }
+
+        on port.read(space: Space, addr: u16) -> (data: u8, wait: u8) {
+            if addr >= 0xFF30 { return (data: if en[2] { wave[pos[2] >> 1] } else { wave[addr & 0x0F] }, wait: 0); }
+            let i = (addr - 0xFF10) as u8;
+            if i == 22 {
+                let on: u8 = (en[0] as u1 as u8) | ((en[1] as u1 as u8) << 1) | ((en[2] as u1 as u8) << 2) | ((en[3] as u1 as u8) << 3);
+                return (data: (if power { 0x80 } else { 0 }) | 0x70 | on, wait: 0);
+            }
+            if i > 22 { return (data: 0xFF, wait: 0); }
+            // (What does not read back reads as ones.)
+            let ones: [u8; 22] = [0x80, 0x3F, 0x00, 0xFF, 0xBF, 0xFF, 0x3F, 0x00, 0xFF, 0xBF, 0x7F, 0xFF, 0x9F, 0xFF, 0xBF, 0xFF, 0xFF, 0x00, 0x00, 0xBF, 0x00, 0x00];
+            return (data: nr[i] | ones[i], wait: 0);
+        }
+        on port.write(space: Space, addr: u16, data: u8) -> (wait: u8) {
+            if addr >= 0xFF30 { if en[2] { wave[pos[2] >> 1] = data; } else { wave[addr & 0x0F] = data; } return (wait: 0); }
+            let i = (addr - 0xFF10) as u8;
+            if i > 22 { return (wait: 0); }
+            if i == 22 {
+                let on = (data & 0x80) != 0;
+                if power && !on {
+                    // Off: every register cleared (the DMG keeps the
+                    // length counters), every channel off.
+                    for k in 0..22 { nr[k as u8] = 0; }
+                    for c in 0..4 { en[c as u8] = false; len_on[c as u8] = false; }
+                }
+                if !power && on { seq = 0; seq_t = 8192; pos[0] = 0; pos[1] = 0; pos[2] = 0; }
+                power = on;
+                return (wait: 0);
+            }
+            let c = i / 5;
+            let r = i % 5;
+            // (Off, only the length counters take a write, on the DMG.)
+            if !power {
+                if c < 4 && r == 1 { len[c] = (if c == 2 { 256 } else { 64 }) - (if c == 2 { data as u16 } else { (data & 0x3F) as u16 }); }
+                return (wait: 0);
+            }
+            if c >= 4 { nr[i] = data; return (wait: 0); }
+            let old = nr[i];
+            nr[i] = data;
+            if r == 0 {
+                if c == 0 && (old & 8) != 0 && (data & 8) == 0 && swept_down { en[0] = false; }
+                if c == 2 && !dac(2) { en[2] = false; }
+            } else if r == 1 {
+                len[c] = (if c == 2 { 256 } else { 64 }) - (if c == 2 { data as u16 } else { (data & 0x3F) as u16 });
+            } else if r == 2 {
+                if c != 2 && !dac(c) { en[c] = false; }
+            } else if r == 4 {
+                let was = len_on[c];
+                len_on[c] = (data & 0x40) != 0;
+                if !was && len_on[c] && off_step() && len[c] > 0 {
+                    len[c] = len[c] - 1;
+                    if len[c] == 0 && (data & 0x80) == 0 { en[c] = false; }
+                }
+                if (data & 0x80) != 0 { trigger(c); }
+            }
+            return (wait: 0);
+        }
     }
 }
 
@@ -798,6 +1066,7 @@ system GameBoy {
     component serial: GbSerial @ mclk;
     component joypad: GbJoypad;
     component lcd: GbPpu @ osc;
+    component apu: GbApu @ osc;
 
     bus bus: GbBus @ mclk {
         master cpu.bus;
@@ -808,6 +1077,7 @@ system GameBoy {
         slave joypad.port @ mem 0xFF00..=0xFF00;
         slave serial.port @ mem 0xFF01..=0xFF02;
         slave timer.port @ mem 0xFF04..=0xFF07;
+        slave apu.port @ mem 0xFF10..=0xFF3F;
         slave hram.port @ mem 0xFF80..=0xFFFE;
     }
     bus irq: GbIrq @ mclk {

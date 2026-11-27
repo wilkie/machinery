@@ -8,9 +8,16 @@
 // processor component's (the board); the FPU is not here yet, so this is
 // a 486SX: an ESC finds no coprocessor, as on the 386 alone.
 //
-// Checked against the 386's own vectors (everything the 386 has is as
-// it was: the 29 that fail are the 386's 29) and, for what is new, the
-// tests below, whose values are a host processor's.
+// Checked against the 386's own vectors and, for what is new, the tests
+// below, whose values are a host processor's. Of the 1,758,700 vectors
+// the 386's 29 fail as they do there, and 4,207 more in three files, all
+// of them AC and ID (the rig loads EFLAGS with every upper bit set, which
+// a 386 keeps and never shows):
+//
+// - PUSHFD (669C; 979): the pushed dword has AC and ID where the 386
+//   pushes zeroes.
+// - POPFD (669D; 937) and IRETD (66CF; 2,291): AC and ID are loaded from
+//   the stack, where the 386 leaves them as they were.
 
 use i386::{I386};
 use alu::{AluOp};
@@ -84,11 +91,12 @@ isa I486: I386 {
 
     // -- the registers of control ---------------------------------------------------------
 
-    /// PUSHFD pushes AC and ID (VM and RF read as clear).
+    /// PUSHFD pushes AC and ID (VM and RF read as clear, and the bits
+    /// that are nothing as zero).
     override instruction Pushf<const W: width> in [16, 32] {
         mnemonic "pushf";
         encoding { when operand_size() == W; opcode 0x9C; }
-        semantics { v86_iopl(); if W == 32 { push<32>(EFLAGS & 0x00FCFFFF); } else { push<16>(FLAGS); } }
+        semantics { v86_iopl(); if W == 32 { push<32>(EFLAGS & 0x0024FFFF); } else { push<16>(FLAGS); } }
     }
 
     /// CR0 has NE, WP, AM, NW and CD; ET reads as set whatever is

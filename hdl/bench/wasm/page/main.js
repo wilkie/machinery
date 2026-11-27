@@ -17,15 +17,15 @@ $('start').onclick = async () => {
   if (worker) worker.terminate();
   status.textContent = 'Loading…';
   try {
-    const gb = $('clock').value === 'gb';
+    const console_ = CONSOLES[$('clock').value];
     let module, bios, vga, image, hd;
-    if (gb) {
-      // (The Game Boy: one module, and a cartridge where the PC's disk goes.)
+    if (console_) {
+      // (A console: one module, and a cartridge where the PC's disk goes.)
       const file = $('romfile').files[0];
       const named = $('rom').value;
       if (!named && !file) throw new Error('Choose a cartridge file.');
       [module, image] = await Promise.all([
-        bytes('gb-emulate.wasm'),
+        bytes(console_.module),
         named ? bytes(`media/${named}`) : file.arrayBuffer().then((b) => new Uint8Array(b)),
       ]);
       bios = vga = hd = new Uint8Array(0);
@@ -68,15 +68,23 @@ for (const [name, down] of [['keydown', true], ['keyup', false]]) {
   });
 }
 
-// The Game Boy has a cartridge, not a module and a disk.
-function choose() {
-  const gb = $('clock').value === 'gb';
-  $('romlabel').hidden = !gb;
-  $('keys').hidden = !gb;
-  $('profile').parentElement.hidden = gb;
-  $('disk').parentElement.hidden = gb;
-  $('romfile').hidden = !gb || $('rom').value !== '';
+// A console has a cartridge, not a module and a disk: its module, and
+// the free test cartridges serve.sh puts beside the page.
+const CONSOLES = {
+  gb: { module: 'gb-emulate.wasm', roms: [['dmg-acid2.gb', 'dmg-acid2 (test picture)'], ['cpu_instrs.gb', "Blargg's CPU tests"]] },
+  nes: { module: 'nes-reference.wasm', roms: [['full_palette.nes', 'full palette (a timed demo)'], ['nestest.nes', 'nestest'], ['scroll.nes', 'scrolling test']] },
+};
+function choose(machineChanged) {
+  const c = CONSOLES[$('clock').value];
+  if (c && machineChanged) {
+    $('rom').replaceChildren(...c.roms.map(([v, t]) => new Option(t, v)), new Option('a file of your own…', ''));
+  }
+  $('romlabel').hidden = !c;
+  $('keys').hidden = !c;
+  $('profile').parentElement.hidden = !!c;
+  $('disk').parentElement.hidden = !!c;
+  $('romfile').hidden = !c || $('rom').value !== '';
 }
-$('clock').onchange = choose;
-$('rom').onchange = choose;
-choose();
+$('clock').onchange = () => choose(true);
+$('rom').onchange = () => choose(false);
+choose(true);

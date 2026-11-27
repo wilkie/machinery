@@ -59,12 +59,15 @@ bus NesPpuBus {
         ready: bool wired_and;
     }
     roles { Master; Slave; }
-    transaction read(addr: u16) -> (data: u8) {
+    /// (`behind`: how many dots before the present the chip makes this
+    /// transfer. It is brought up to date many dots at once; a mapper
+    /// that times what it sees needs the dot.)
+    transaction read(addr: u16, behind: u16) -> (data: u8) {
         Master {
             wait until ready;
         }
     }
-    transaction write(addr: u16, data: u8) {
+    transaction write(addr: u16, data: u8, behind: u16) {
         Master {
             wait until ready;
         }

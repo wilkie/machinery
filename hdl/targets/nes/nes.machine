@@ -208,10 +208,13 @@ component NesIo {
         state dmc_shift: u8 = 0;
         state dmc_silent: bool = true;
         state dmc_irq: bool = false;
+        state irq_before: bool = false;
 
         on irq.take(line: u3) -> (raised: bool, wait: u8) {
             if line != 1 { decline; }
-            return (raised: frame_irq || dmc_irq, wait: 0);
+            // (As the line was a cycle ago: the processor acts on what it
+            // saw before its instruction's last cycle.)
+            return (raised: irq_before, wait: 0);
         }
 
         /// A pulse's sweep target, and whether the channel is silenced by
@@ -281,6 +284,7 @@ component NesIo {
         /// One processor cycle.
         fn step() {
             cycle = cycle + 1;
+            irq_before = frame_irq || dmc_irq;
             // The frame counter.
             if reset_in > 0 {
                 reset_in = reset_in - 1;
@@ -455,7 +459,7 @@ component NesIo {
 ///   of lines that interrupts. It counts by watching the video chip's
 ///   address line A12, which rises once a line when the background's
 ///   patterns are in the lower table and the sprites' in the upper: a
-///   rise after the line has been low for three processor cycles clocks
+///   rise after the line has been low for three processor cycles (nine dots) clocks
 ///   the counter, which reloads from its latch at zero (or when told
 ///   to) and, reaching zero while enabled, holds the interrupt until it
 ///   is disabled.
@@ -497,29 +501,38 @@ component NesCart {
         state mmc3_reload: bool = false;
         state mmc3_on: bool = false;
         state mmc3_irq: bool = false;
-        /// A12 as last seen, and the processor cycles since it fell.
+        /// A12 as last seen, and the dots since it fell.
         state a12: bool = false;
         state a12_low: u32 = 0;
+        /// Dots since the interrupt was raised.
+        state irq_age: u32 = 0;
+        /// How far behind the present the video chip was when the line
+        /// fell, and when the interrupt was raised.
+        state fell_behind: u32 = 0;
+        state irq_behind: u32 = 0;
 
         on tick (n: u32) -> u32 {
             if a12_low < 1000 { a12_low = a12_low + n; }
+            if irq_age < 1000 { irq_age = irq_age + n; }
             return 0xFFFFFFFF;
         }
         /// An address on the video chip's bus, as the MMC3 watches it.
-        fn watch(addr: u16) {
+        fn watch(addr: u16, behind: u16) {
             let high = (addr & 0x1000) != 0;
-            if mapper == 4 && high && !a12 && a12_low >= 3 {
+            if mapper == 4 && high && !a12 && a12_low + fell_behind >= 9 + (behind as u32) {
                 if mmc3_count == 0 || mmc3_reload { mmc3_count = mmc3_latch; mmc3_reload = false; }
                 else { mmc3_count = mmc3_count - 1; }
-                if mmc3_count == 0 && mmc3_on { mmc3_irq = true; }
+                if mmc3_count == 0 && mmc3_on && !mmc3_irq { mmc3_irq = true; irq_age = 0; irq_behind = behind as u32; }
             }
-            if !high && a12 { a12_low = 0; }
+            if !high && a12 { a12_low = 0; fell_behind = behind as u32; }
             a12 = high;
         }
 
         on irq.take(line: u3) -> (raised: bool, wait: u8) {
             if line != 2 { decline; }
-            return (raised: mmc3_irq, wait: 0);
+            // (Five dots old at the least: the processor acts on what it
+            // saw before its instruction's last cycle.)
+            return (raised: mmc3_irq && irq_age + irq_behind >= 5, wait: 0);
         }
 
         fn prg_at(addr: u16) -> u32 {
@@ -604,13 +617,13 @@ component NesCart {
             return (wait: 0);
         }
 
-        on ppu.read(addr: u16) -> (data: u8, wait: u8) {
-            watch(addr);
+        on ppu.read(addr: u16, behind: u16) -> (data: u8, wait: u8) {
+            watch(addr, behind);
             if addr < 0x2000 { return (data: chr[chr_at(addr)], wait: 0); }
             return (data: nametables[table_at(addr)], wait: 0);
         }
-        on ppu.write(addr: u16, data: u8) -> (wait: u8) {
-            watch(addr);
+        on ppu.write(addr: u16, data: u8, behind: u16) -> (wait: u8) {
+            watch(addr, behind);
             if addr < 0x2000 { if chr_ram { chr[chr_at(addr)] = data; } return (wait: 0); }
             nametables[table_at(addr)] = data;
             return (wait: 0);
@@ -628,7 +641,7 @@ system Nes {
     component ram: NesRam;
     component ppu: NesPpu @ dot_clk;
     component io: NesIo @ cpu_clk;
-    component cart: NesCart @ cpu_clk;
+    component cart: NesCart @ dot_clk;
 
     bus bus: NesBus @ cpu_clk {
         master cpu.bus;

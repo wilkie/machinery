@@ -19,8 +19,7 @@
 // Not as the chip, yet: the sprites of a line are chosen in one step at
 // dot 257 (so the overflow flag is the plain one, without the chip's
 // famous mistake); reads of sprite memory while drawing; the bus's last
-// value fading; the status read that lands on the very dot the flag is
-// set.
+// value fading.
 
 use nesbus::{Space, NesBus, NesIrq, NesPpuBus};
 
@@ -62,9 +61,19 @@ component NesPpu {
         state dot: u16 = 0;
         state line: u16 = 0;
         state odd: bool = false;
+        /// This frame's last line is a dot short (settled a dot before).
+        state short: bool = false;
         /// NMI's line as it was, and an edge the processor has not taken.
+        /// Dots still to make of the catching up in hand.
+        state behind: u16 = 0;
         state nmi_was: bool = false;
         state nmi_raised: bool = false;
+        /// Dots since that edge: the processor acts on one it saw before
+        /// its instruction's last cycle, three dots.
+        state nmi_age: u8 = 0;
+        /// A read of the status just before the flag is set keeps it
+        /// from being set at all.
+        state skip_vblank: bool = false;
 
         // The background's shift registers and what the fetches hold.
         state bg_lo: u16 = 0;
@@ -95,17 +104,19 @@ component NesPpu {
 
         on irq.take(line: u3) -> (raised: bool, wait: u8) {
             if line != 0 { decline; }
-            let r = nmi_raised;
-            nmi_raised = false;
+            let r = nmi_raised && nmi_age >= 5;
+            if r { nmi_raised = false; }
             return (raised: r, wait: 0);
         }
         fn nmi_check() {
             let now = vblank && (ctrl & 0x80) != 0;
-            if now && !nmi_was { nmi_raised = true; }
+            if now && !nmi_was { nmi_raised = true; nmi_age = 0; }
+            // (Withdrawn within two dots, the edge is not taken.)
+            if !now && nmi_raised && nmi_age < 2 { nmi_raised = false; }
             nmi_was = now;
         }
 
-        fn get(addr: u16) -> u8 { return chr.read(addr: addr & 0x3FFF).data; }
+        fn get(addr: u16) -> u8 { return chr.read(addr: addr & 0x3FFF, behind: behind).data; }
 
         /// `v` a tile across: the coarse X, wrapping into the next table.
         fn step_x() {
@@ -227,19 +238,19 @@ component NesPpu {
             }
             let mut sp: u8 = 0;
             let mut sp_pal: u8 = 0;
-            let mut behind = false;
+            let mut back = false;
             let mut zero = false;
             if (mask & 0x10) != 0 && (x >= 8 || (mask & 0x04) != 0) {
                 for i in 0..8 {
                     let k = i as u8;
                     if sp == 0 && k < sp_n && sp_x[k] == 0 {
                         let p: u8 = ((sp_hi[k] >> 7) << 1) | (sp_lo[k] >> 7);
-                        if p != 0 { sp = p; sp_pal = (sp_at[k] & 3) + 4; behind = (sp_at[k] & 0x20) != 0; zero = k == 0 && sp_zero; }
+                        if p != 0 { sp = p; sp_pal = (sp_at[k] & 3) + 4; back = (sp_at[k] & 0x20) != 0; zero = k == 0 && sp_zero; }
                     }
                 }
             }
             if zero && bg != 0 && sp != 0 && x != 255 { hit = true; }
-            let index: u16 = if sp != 0 && (bg == 0 || !behind) { ((sp_pal as u16) << 2) | (sp as u16) }
+            let index: u16 = if sp != 0 && (bg == 0 || !back) { ((sp_pal as u16) << 2) | (sp as u16) }
                 else if bg != 0 { ((bg_pal as u16) << 2) | (bg as u16) }
                 else { 0 };
             let colour = pal[PalAt(index)] & (if (mask & 1) != 0 { 0x30 } else { 0x3F });
@@ -268,11 +279,13 @@ component NesPpu {
                 }
                 if pre && dot == 1 { vblank = false; hit = false; overflow = false; }
             }
-            if line == 241 && dot == 1 { vblank = true; frames = frames + 1; }
+            if line == 241 && dot == 1 { if !skip_vblank { vblank = true; } skip_vblank = false; frames = frames + 1; }
+            if nmi_raised && nmi_age < 200 { nmi_age = nmi_age + 1; }
             nmi_check();
             dot = dot + 1;
             // (An odd frame in which it draws is a dot short.)
-            if pre && dot == 340 && odd && drawing() { dot = 341; }
+            if pre && dot == 339 { short = odd && drawing(); }
+            if pre && dot == 340 && short { dot = 341; }
             if dot == 341 {
                 dot = 0;
                 line = line + 1;
@@ -282,7 +295,12 @@ component NesPpu {
 
         on tick (n: u32) -> u32 {
             let mut left = n;
-            while left > 0 { step(); left = left - 1; }
+            while left > 0 {
+                behind = if left > 0xFFFF { 0xFFFF } else { (left - 1) as u16 };
+                step();
+                left = left - 1;
+            }
+            behind = 0;
             return 341 - (dot as u32);
         }
 
@@ -292,6 +310,9 @@ component NesPpu {
                 last = (if vblank { 0x80 } else { 0 }) | (if hit { 0x40 } else { 0 }) | (if overflow { 0x20 } else { 0 }) | (last & 0x1F);
                 vblank = false;
                 w = false;
+                // (Read as it is set, or just before: no NMI, and before,
+                // no flag.)
+                if line == 241 && dot == 1 { skip_vblank = true; }
                 nmi_check();
             } else if r == 4 {
                 last = oam[oam_addr];
@@ -335,7 +356,7 @@ component NesPpu {
                 }
                 7 => {
                     let a = v & 0x3FFF;
-                    if a >= 0x3F00 { pal[PalAt(a)] = data & 0x3F; } else { chr.write(addr: a, data: data); }
+                    if a >= 0x3F00 { pal[PalAt(a)] = data & 0x3F; } else { chr.write(addr: a, data: data, behind: 0); }
                     v = (v + (if (ctrl & 4) != 0 { 32 } else { 1 })) & 0x7FFF;
                 // (And the address after the step is on the bus.)
                 if !(drawing() && (line < 240 || line == 261)) { let _ = get(v); }

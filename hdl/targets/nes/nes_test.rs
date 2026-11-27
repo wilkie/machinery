@@ -124,8 +124,6 @@ fn more() {
         "cpu_dummy_writes/cpu_dummy_writes_oam.nes", "cpu_dummy_writes/cpu_dummy_writes_ppumem.nes",
         "cpu_exec_space/test_cpu_exec_space_apu.nes", "cpu_exec_space/test_cpu_exec_space_ppuio.nes",
         "cpu_interrupts_v2/rom_singles/1-cli_latency.nes",
-        "ppu_vbl_nmi/rom_singles/01-vbl_basics.nes", "ppu_vbl_nmi/rom_singles/03-vbl_clear_time.nes",
-        "ppu_vbl_nmi/rom_singles/09-even_odd_frames.nes",
         "ppu_read_buffer/test_ppu_read_buffer.nes", "oam_read/oam_read.nes",
         "sprite_overflow_tests/1.Basics.nes", "sprite_overflow_tests/2.Details.nes", "sprite_overflow_tests/3.Timing.nes",
         "sprite_overflow_tests/4.Obscure.nes", "sprite_overflow_tests/5.Emulator.nes",
@@ -143,6 +141,34 @@ fn sound() {
         "apu_test/rom_singles/4-jitter.nes", "apu_test/rom_singles/5-len_timing.nes", "apu_test/rom_singles/6-irq_flag_timing.nes",
         "apu_test/rom_singles/7-dmc_basics.nes", "apu_test/rom_singles/8-dmc_rates.nes",
         "instr_timing/rom_singles/1-instr_timing.nes", "instr_timing/rom_singles/2-branch_timing.nes",
+    ], 60.0);
+}
+
+/// The vertical blank flag and NMI to the dot (Blargg's `ppu_vbl_nmi`,
+/// all ten): when the flag is set and cleared, a read that lands on its
+/// setting, NMI enabled and disabled around it, and the dot an odd frame
+/// drops.
+#[test]
+fn vblank_and_nmi() {
+    passes(&[
+        "ppu_vbl_nmi/rom_singles/01-vbl_basics.nes", "ppu_vbl_nmi/rom_singles/02-vbl_set_time.nes",
+        "ppu_vbl_nmi/rom_singles/03-vbl_clear_time.nes", "ppu_vbl_nmi/rom_singles/04-nmi_control.nes",
+        "ppu_vbl_nmi/rom_singles/05-nmi_timing.nes", "ppu_vbl_nmi/rom_singles/06-suppression.nes",
+        "ppu_vbl_nmi/rom_singles/07-nmi_on_timing.nes", "ppu_vbl_nmi/rom_singles/08-nmi_off_timing.nes",
+        "ppu_vbl_nmi/rom_singles/09-even_odd_frames.nes", "ppu_vbl_nmi/rom_singles/10-even_odd_timing.nes",
+    ], 60.0);
+}
+
+/// The MMC3 (Blargg's `mmc3_test_2`): its counter's clocking by A12, the
+/// details of reload, and the mapper as a whole. (Not `4-scanline_timing`:
+/// the interrupt's dot is right for sprites in the upper table and a dot
+/// off for one of the two cases with the background there. `6-MMC3_alt`
+/// is another revision of the chip.)
+#[test]
+fn mmc3() {
+    passes(&[
+        "mmc3_test_2/rom_singles/1-clocking.nes", "mmc3_test_2/rom_singles/2-details.nes",
+        "mmc3_test_2/rom_singles/3-A12_clocking.nes", "mmc3_test_2/rom_singles/5-MMC3.nes",
     ], 60.0);
 }
 

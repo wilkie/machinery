@@ -245,3 +245,140 @@ unit Fp80Sqrt(a: Fp80, pc: u2, rc: u2) -> (r: Fp80, flags: u8, up: bool) {
     let r = FpRound(0, e, m, rem != 0, FpPrecision(pc), -16382, 16383, rc);
     return (r: Fp80Make(0, r.e, r.sig), flags: de | r.flags, up: r.up);
 }
+
+// -- to and from the other formats ----------------------------------------------------------
+
+/// A single (`w` 32) or double (`w` 64) as an extended number: exact. A
+/// signalling NaN is quieted with IE; a denormal is DE.
+unit Fp80Widen(bits: u64, w: u8) -> (r: Fp80, flags: u8) {
+    let sign: u1 = if w == 32 { bits[31] } else { bits[63] };
+    let exp: u32 = if w == 32 { ((bits >> 23) & 0xFF) as u32 } else { ((bits >> 52) & 0x7FF) as u32 };
+    // (The fraction at the top of 64 bits, below the integer bit.)
+    let frac: u64 = if w == 32 { (bits & 0x7FFFFF) << 40 } else { (bits & 0xFFFFFFFFFFFFF) << 11 };
+    let top: u32 = if w == 32 { 0xFF } else { 0x7FF };
+    let bias: i32 = if w == 32 { 127 } else { 1023 };
+    if exp == top {
+        if frac == 0 { return (r: Fp80 { sign: sign, exp: 0x7FFF, sig: 0x8000000000000000 }, flags: 0); }
+        return (r: Fp80 { sign: sign, exp: 0x7FFF, sig: 0xC000000000000000 | frac }, flags: if frac[62] == 0 { 1 } else { 0 });
+    }
+    if exp == 0 {
+        if frac == 0 { return (r: Fp80 { sign: sign, exp: 0, sig: 0 }, flags: 0); }
+        let c = clz(frac) as u32;
+        return (r: Fp80 { sign: sign, exp: (16383 + 1 - bias - (c as i32)) as u15, sig: frac << c }, flags: 2);
+    }
+    return (r: Fp80 { sign: sign, exp: ((exp as i32) - bias + 16383) as u15, sig: 0x8000000000000000 | frac }, flags: 0);
+}
+
+/// An extended number as a single or double, rounded by `rc`.
+unit Fp80Narrow(x: Fp80, w: u8, rc: u2) -> (bits: u64, flags: u8, up: bool) {
+    let u = Fp80Unpack(x);
+    let s: u64 = if w == 32 { (x.sign as u64) << 31 } else { (x.sign as u64) << 63 };
+    let ones: u64 = if w == 32 { 0x7F800000 } else { 0x7FF0000000000000 };
+    let shift: u32 = if w == 32 { 40 } else { 11 };
+    let fmask: u64 = if w == 32 { 0x7FFFFF } else { 0xFFFFFFFFFFFFF };
+    if u.class == FpClass::Unsupported { return (bits: if w == 32 { 0xFFC00000 } else { 0xFFF8000000000000 }, flags: 1, up: false); }
+    if u.class == FpClass::Zero { return (bits: s, flags: 0, up: false); }
+    if u.class == FpClass::Inf { return (bits: s | ones, flags: 0, up: false); }
+    if u.class == FpClass::QNaN || u.class == FpClass::SNaN {
+        let quiet: u64 = if w == 32 { 0x400000 } else { 0x8000000000000 };
+        return (bits: s | ones | quiet | ((x.sig >> shift) & fmask), flags: if u.class == FpClass::SNaN { 1 } else { 0 }, up: false);
+    }
+    let p: u8 = if w == 32 { 24 } else { 53 };
+    let emin: i32 = if w == 32 { -126 } else { -1022 };
+    let emax: i32 = if w == 32 { 127 } else { 1023 };
+    let r = FpRound(x.sign, u.e, (u.sig as u128) << 64, false, p, emin, emax, rc);
+    if r.e > emax { return (bits: s | ones, flags: r.flags, up: r.up); }
+    let frac: u64 = (r.sig >> shift) & fmask;
+    let field: u64 = if r.sig[63] == 0 { 0 } else { (r.e - emin + 1) as u64 };
+    let at: u32 = if w == 32 { 23 } else { 52 };
+    return (bits: s | (field << at) | frac, flags: r.flags, up: r.up);
+}
+
+/// A signed integer as an extended number: exact.
+unit Fp80FromInt(v: i64) -> Fp80 {
+    if v == 0 { return Fp80 { sign: 0, exp: 0, sig: 0 }; }
+    let neg = v < 0;
+    let mag: u64 = if neg { (0 - v) as u64 } else { v as u64 };
+    let c = clz(mag) as u32;
+    return Fp80 { sign: if neg { 1 } else { 0 }, exp: (16383 + 63 - (c as i32)) as u15, sig: mag << c };
+}
+
+/// A finite number's magnitude rounded to an integer by `rc`: the integer
+/// (meaningless when `big`: the number is 2^64 or more), and whether it
+/// was inexact and rounded up in magnitude.
+unit FpToInteger(sign: u1, e: i32, sig: u64, rc: u2) -> (mag: u64, big: bool, inexact: bool, up: bool) {
+    if e >= 64 { return (mag: 0, big: true, inexact: false, up: false); }
+    if e == 63 { return (mag: sig, big: false, inexact: false, up: false); }
+    let shift: u32 = (63 - e) as u32;
+    let w: u128 = (sig as u128) << 64;
+    let r: u128 = if shift >= 128 { 0 } else { w >> shift };
+    let lost: bool = if shift >= 128 { true } else if shift <= 64 { false } else { (w << (128 - shift)) != 0 };
+    let keep: u64 = (r >> 64) as u64;
+    let rest: u64 = r as u64;
+    let half: u64 = 0x8000000000000000;
+    let inexact = rest != 0 || lost;
+    let up = if rc == 0 { rest > half || (rest == half && (lost || keep[0] == 1)) }
+        else if rc == 1 { sign == 1 && inexact }
+        else if rc == 2 { sign == 0 && inexact }
+        else { false };
+    // (keep is below 2^63 here, so the carry fits.)
+    return (mag: if up { keep + 1 } else { keep }, big: false, inexact: inexact, up: up);
+}
+
+/// An extended number as a signed integer of `w` bits (16, 32 or 64),
+/// rounded by `rc`. What does not fit (and a NaN, an infinity) is IE and
+/// the integer indefinite, the most negative.
+unit Fp80ToInt(x: Fp80, w: u8, rc: u2) -> (v: i64, flags: u8, up: bool) {
+    let u = Fp80Unpack(x);
+    let indef: i64 = if w == 16 { -32768 } else if w == 32 { -2147483648 } else { (0x8000000000000000_u64) as i64 };
+    if u.class == FpClass::Zero { return (v: 0, flags: 0, up: false); }
+    if u.class != FpClass::Finite { return (v: indef, flags: 1, up: false); }
+    let t = FpToInteger(x.sign, u.e, u.sig, rc);
+    let limit: u64 = (1 as u64) << ((w as u32) - 1);
+    if t.big || t.mag > limit || (t.mag == limit && x.sign == 0) { return (v: indef, flags: 1, up: false); }
+    let pe: u8 = if t.inexact { 0x20 } else { 0 };
+    return (v: if x.sign == 1 { 0 - (t.mag as i64) } else { t.mag as i64 }, flags: pe, up: t.up);
+}
+
+/// An extended number rounded to an integer by `rc` (FRNDINT).
+unit Fp80RoundInt(x: Fp80, rc: u2) -> (r: Fp80, flags: u8, up: bool) {
+    if Fp80Special(x) { let n = Fp80NaNs(x, x); return (r: n.r, flags: n.flags, up: false); }
+    let u = Fp80Unpack(x);
+    if u.class != FpClass::Finite { return (r: x, flags: 0, up: false); }
+    let de: u8 = if u.denormal { 2 } else { 0 };
+    if u.e >= 63 { return (r: x, flags: de, up: false); }
+    let t = FpToInteger(x.sign, u.e, u.sig, rc);
+    let pe: u8 = if t.inexact { 0x20 } else { 0 };
+    if t.mag == 0 { return (r: Fp80 { sign: x.sign, exp: 0, sig: 0 }, flags: de | pe, up: false); }
+    let c = clz(t.mag) as u32;
+    return (r: Fp80 { sign: x.sign, exp: (16383 + 63 - (c as i32)) as u15, sig: t.mag << c }, flags: de | pe, up: t.up);
+}
+
+/// a against b, as the condition codes C3, C2, C0 (bits 2, 1, 0): 0
+/// greater, 1 less, 4 equal, 7 unordered. `flags` has DE for a denormal
+/// and IE for an unsupported operand or a signalling NaN; `nan` says an
+/// operand was a NaN of either kind (which FCOM takes for invalid, and
+/// FUCOM does not).
+unit Fp80Compare(a: Fp80, b: Fp80) -> (c: u3, flags: u8, nan: bool) {
+    let ua = Fp80Unpack(a);
+    let ub = Fp80Unpack(b);
+    if ua.class == FpClass::Unsupported || ub.class == FpClass::Unsupported { return (c: 7, flags: 1, nan: true); }
+    let an = ua.class == FpClass::QNaN || ua.class == FpClass::SNaN;
+    let bn = ub.class == FpClass::QNaN || ub.class == FpClass::SNaN;
+    if an || bn { return (c: 7, flags: if ua.class == FpClass::SNaN || ub.class == FpClass::SNaN { 1 } else { 0 }, nan: true); }
+    let de: u8 = if ua.denormal || ub.denormal { 2 } else { 0 };
+    let az = ua.class == FpClass::Zero;
+    let bz = ub.class == FpClass::Zero;
+    if az && bz { return (c: 4, flags: de, nan: false); }
+    // (Of unlike signs, or one a zero: the sign of the other settles it.)
+    if az { return (c: if b.sign == 1 { 0 } else { 1 }, flags: de, nan: false); }
+    if bz { return (c: if a.sign == 1 { 1 } else { 0 }, flags: de, nan: false); }
+    if a.sign != b.sign { return (c: if a.sign == 1 { 1 } else { 0 }, flags: de, nan: false); }
+    // Like signs: by magnitude, an infinity above everything.
+    let ai = ua.class == FpClass::Inf;
+    let bi = ub.class == FpClass::Inf;
+    let bigger = if ai || bi { ai && !bi } else { ua.e > ub.e || (ua.e == ub.e && ua.sig > ub.sig) };
+    let same = if ai || bi { ai && bi } else { ua.e == ub.e && ua.sig == ub.sig };
+    if same { return (c: 4, flags: de, nan: false); }
+    return (c: if bigger == (a.sign == 0) { 0 } else { 1 }, flags: de, nan: false);
+}

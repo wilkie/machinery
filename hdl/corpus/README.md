@@ -35,6 +35,7 @@ For a manifest, `machine conform --corpus`:
 | `lemmings` | Xmas Lemmings 1992: boot, titles, menu | 12, every 25 M instructions |
 | `jetpack` | Jetpack 1.5: boot, title, attract mode (samples, FM) | 12, every 33 M |
 | `omf` | One Must Fall: 2097 from the fixed disk: boot, intro, Enter, main menu | 12, every 60 M |
+| `omf486` | the same on the 486 AT (`At486Vga`): boot, intro, the menus, a fight | 12, every 180 M |
 
 All boot FreeDOS 1.4 on the Bochs project's LGPL BIOS and the LGPL
 VGABIOS: nothing that is not free.

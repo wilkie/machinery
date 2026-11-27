@@ -132,6 +132,16 @@ at 25 MHz 4.9 M, at 100 MHz 15.8 M), at 4.2 times real time, more
 than the overclocked 386 had, because system memory costs the emulator
 no bus bookkeeping.
 
+A corpus (2026-11-27): `corpus/omf486.corpus`, One Must Fall on the
+486 AT through a fight (2,160 M instructions, twelve states, half of
+them in the fight; stretches of 8 M, a third of a second there). The
+386 AT's claims between profiles hold on it as written, but `loose`'s
+picture: a quarter of its frames differ from `trusting`'s by up to 975
+cells (2.3%), where the 386 AT's worst is 310. Its time concession
+weighs more here (3 clocks for a crossing access, of two or three an
+instruction), and a fight is timed. Which of its two concessions of
+time does it was not separated.
+
 ## Timing
 
 **There are no measured traces.** The 286's and 386's tables are

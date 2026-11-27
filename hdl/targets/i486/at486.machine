@@ -258,18 +258,94 @@ system At486Vga {
     wire cpu.a20_gate = kbc.a20;
     wire cpu.reset_pin = kbc.cpu_reset;
 
-    // The 386 AT's profiles (which see), with no claims between them yet:
-    // those are for a corpus of this machine to bear out.
+    // The 386 AT's profiles (which see for what each concedes), and its
+    // claims between them, here borne out by this machine's corpus
+    // (`corpus/omf486.corpus`).
+    /// The reference: the model as described (the processor's own bus
+    /// behaviour, devices at every access). What "exact" is measured
+    /// against (SPEC 12, "Fidelity").
     profile reference { default: model; }
+    /// Direct memory bypasses the A20 gate: memory never wraps at 1 MB.
     profile emulate { default: model; memory: direct; }
-    profile jit { default: model; memory: direct; core: jit; }
-    profile blocks { default: model; memory: direct; core: jit; sync: block; events: block; repeat: bulk; }
-    profile lazy { default: model; memory: direct; core: jit; sync: block; events: block; repeat: bulk; devices: lazy; }
-    profile coarse { default: model; memory: direct; core: jit; sync: block; events: block; repeat: bulk; devices: lazy(10 us); }
+    /// The emulator with the JIT core: runs entered often compiled to host
+    /// code.
+    profile jit { default: model; memory: direct; core: jit; keeps of emulate { } }
+    /// The JIT as the fast PC emulators keep events: the devices caught up
+    /// where a run goes round or returns, when one is due (DOSBox's slices,
+    /// which end at the next event), interrupts recognised where a run is
+    /// entered or goes round (QEMU's block starts), a repeated string
+    /// instruction run within its step until a device is due or an edge
+    /// waits (then seen at the first element boundary after). Time exact.
+    profile blocks { default: model; memory: direct; core: jit; sync: block; events: block; repeat: bulk;
+        // (Events seen at run boundaries move when the program sees its
+        // interrupts. Lemmings then draws the same pictures up to a frame
+        // apart, no frame more than 13 lines off; One Must Fall and
+        // Jetpack, whose play hangs on the timing, go on to play another
+        // game: nothing of the picture or the samples can be claimed over
+        // a long run. The FM chip's output has been the same in all.)
+        // From a state both start in, over a short stretch, it draws and
+        // plays the same but for a line of a frame now and then.
+        keeps of jit { picture: free; sound: free; fm: equal; ram: free; time: free;
+            local { picture: within 2 rows; sound: equal; } } }
+    /// As `blocks`, with video memory as DOSBox keeps it: a write to it does
+    /// not first bring the VGA's beam up to the present (lines drawn after
+    /// show it, as DOSBox draws lines at its own events), registers still
+    /// caught up.
+    profile lazy { default: model; memory: direct; core: jit; sync: block; events: block; repeat: bulk; devices: lazy;
+        // (The same run as `blocks`: its sound and its memory are equal.
+        // A write to video memory shows on lines the beam had not yet
+        // drawn: a few lines of a frame, in a few frames in a hundred more.)
+        // From a state both start in (the corpus, SPEC 12.3), in cells of 8
+        // dots: a frame is within 64 of its 43,200 (0.15%), but for at most
+        // three frames of a stretch (a screen being redrawn: a band of it
+        // a frame early or late, 10% of the picture at worst).
+        keeps of blocks { picture: within 24 rows shifted 1 but 4%; sound: equal; fm: equal; ram: equal; time: equal;
+            local { picture: within 64 cells shifted 1 but 3; } } }
+
+    /// As `lazy`, and a device is not brought up to the present before an
+    /// access when it was less than 10 microseconds ago: a register is
+    /// written up to that early, a status or a counter read up to that
+    /// stale (DOSBox applies a write as it comes and renders by the line).
+    /// What a device raises by itself (an interrupt, a sample due) comes
+    /// when it is due.
+    profile coarse { default: model; memory: direct; core: jit; sync: block; events: block; repeat: bulk; devices: lazy(10 us);
+        // A counter read a little stale times a program otherwise, so over
+        // a run it goes its own way. From a state both start in (the
+        // corpus): the same samples and FM output; a frame within 96 cells
+        // of 43,200 (0.2%) of one of `lazy`'s at most two frames away.
+        keeps of lazy { picture: free; sound: free; fm: free; ram: free; time: free;
+            local { picture: within 96 cells shifted 2; sound: equal; fm: equal; } } }
+
+    /// As `coarse`, trusting the program to keep within its segments: no
+    /// access is checked against its segment (`segment_limits`), as the
+    /// quick emulators do not. A program that never runs into a limit
+    /// (or a segment's rights) runs as under `coarse`, to the instruction
+    /// and the tick; one that counts on the fault does not get it.
     profile trusting { default: model; memory: direct; core: jit; sync: block; events: block; repeat: bulk; devices: lazy(10 us);
-        concede: segment_limits; }
+        concede: segment_limits;
+        // Over the corpus: every frame, sample and FM entry `coarse`'s, and
+        // in 34 stretches of 36 the memory and the time at the end too. In
+        // two (One Must Fall) a stretch ends some thousands of
+        // instructions further on (a repeated string instruction is cut
+        // elsewhere by the count of steps), with no fault taken in either
+        // build: the memory and the time are not claimed.
+        keeps of coarse { picture: equal; sound: equal; fm: equal; ram: free; time: free; } }
+
+    /// As `trusting`, and an access that crosses a dword costs no more
+    /// clocks (`aligned_time`: time runs a little short where a program's
+    /// data is unaligned).
     profile loose { default: model; memory: direct; core: jit; sync: block; events: block; repeat: bulk; devices: lazy(10 us);
-        concede: segment_limits; concede: aligned_time; concede: waits; }
+        concede: segment_limits; concede: aligned_time; concede: waits;
+        // Time is a little other, so a program that times itself goes its
+        // own way over a run, and sooner than on the 386: an access that
+        // crosses a dword is 3 clocks of this machine's two or three an
+        // instruction. From a state both start in (this machine's corpus,
+        // 8 M instructions on, a third of a second of a fight): the same
+        // samples and FM output; a quarter of the frames differ from
+        // `trusting`'s at most two frames away, by up to 975 cells of
+        // 43,200 (2.3%).
+        keeps of trusting { picture: free; sound: free; fm: free; ram: free; time: free;
+            local { picture: within 1024 cells shifted 2; sound: equal; fm: equal but 4; } } }
 
     observe {
         picture = vga.frame by 720 in 8 at vga.frames;

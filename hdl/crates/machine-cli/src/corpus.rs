@@ -31,6 +31,9 @@ pub struct Manifest {
     pub system: String,
     pub sources: Vec<PathBuf>,
     pub harness: PathBuf,
+    /// `harness FILE as CRATE`: the crate the harness names the system's
+    /// by, when it was written for another system of the same shape.
+    pub harness_as: Option<String>,
     pub test: String,
     pub from: String,
     pub profiles: Vec<String>,
@@ -65,7 +68,13 @@ impl Manifest {
             match *key {
                 "system" => m.system = one("a system's name")?,
                 "source" if !rest.is_empty() => m.sources.extend(rest.iter().map(|p| dir.join(p))),
-                "harness" => m.harness = dir.join(one("a test file")?),
+                "harness" => match rest {
+                    [file, "as", name] => {
+                        m.harness = dir.join(file);
+                        m.harness_as = Some(name.to_string());
+                    }
+                    _ => m.harness = dir.join(one("a test file (and `as` the crate it names)")?),
+                },
                 "test" => m.test = one("a test's name")?,
                 "from" => m.from = one("a profile")?,
                 "profiles" => m.profiles = one("profiles, comma-separated")?.split(',').filter(|p| !p.is_empty()).map(str::to_string).collect(),

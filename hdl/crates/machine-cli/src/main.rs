@@ -411,6 +411,8 @@ fn conform(args: &[String]) -> ExitCode {
     let mut system = None;
     let mut profiles: Vec<String> = Vec::new();
     let mut harness = None;
+    // (A corpus's `harness FILE as CRATE`.)
+    let mut harness_as: Option<String> = None;
     let mut test = None;
     let mut out_dir = None;
     let mut paths = Vec::new();
@@ -491,6 +493,7 @@ fn conform(args: &[String]) -> ExitCode {
         }
         system = Some(m.system.clone());
         harness = Some(m.harness.to_string_lossy().to_string());
+        harness_as = m.harness_as.clone();
         test = Some(m.test.clone());
         paths = m.sources.iter().map(|p| p.to_string_lossy().to_string()).collect();
         if profiles.is_empty() {
@@ -588,6 +591,18 @@ fn conform(args: &[String]) -> ExitCode {
             machine_model::write_crate(&dir, &crate_)
                 .and_then(|_| std::fs::create_dir_all(dir.join("tests")))
                 .and_then(|_| std::fs::read(&harness))
+                // (A harness written for another system's crate finds
+                // this one's under that name.)
+                .map(|h| match &harness_as {
+                    Some(other) if *other != name => {
+                        // (After the file's own leading `//!` and `#![..]`
+                        // lines, which must stay first.)
+                        let text = String::from_utf8_lossy(&h);
+                        let at: usize = text.split_inclusive('\n').take_while(|l| l.starts_with("//!") || l.starts_with("#!") || l.trim().is_empty()).map(str::len).sum();
+                        format!("{}extern crate {name} as {other};\n{}", &text[..at], &text[at..]).into_bytes()
+                    }
+                    _ => h,
+                })
                 .and_then(|h| machine_model::write_changed(&dir.join("tests").join("conform.rs"), &h))
                 .map_err(|e| format!("cannot write `{}`: {e}", dir.display()))?;
             eprintln!("conform: {profile}: building");

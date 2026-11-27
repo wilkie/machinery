@@ -613,7 +613,8 @@ fn json_state(v: &Json, names: &[&'static str]) -> CpuState {
 }
 
 /// A JSON cycle list (one `[address, data, "rwmi"]` entry a clock, the
-/// read or write strobe shown on one clock of each transfer) as a summary.
+/// read or write strobe shown on one clock of each transfer; or the word
+/// "read" or "write" an entry) as a summary.
 /// A read whose data arrives on the next clock with another address on the
 /// pins is an opcode fetch: the refresh address follows it (the Z80's M1).
 fn json_cycles(c: &[Json]) -> CycleSummary {
@@ -625,7 +626,13 @@ fn json_cycles(c: &[Json]) -> CycleSummary {
     let mut s = CycleSummary { total: c.len() as u32, ..CycleSummary::default() };
     for (k, e) in c.iter().enumerate() {
         let p = pins(e);
-        let (rd, wr, m, io) = (p.contains('r'), p.contains('w'), p.contains('m'), p.contains('i'));
+        // (The 6502 sets spell a cycle out, "read" or "write": every one
+        // a memory transfer.)
+        let (rd, wr, m, io) = match p.as_str() {
+            "read" => (true, false, true, false),
+            "write" => (false, true, true, false),
+            _ => (p.contains('r'), p.contains('w'), p.contains('m'), p.contains('i')),
+        };
         if !(rd || wr) || !(m || io) {
             continue;
         }

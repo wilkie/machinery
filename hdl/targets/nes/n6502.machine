@@ -1,0 +1,452 @@
+// The NES's processor: the 6502 as the Ricoh 2A03 has it, without
+// decimal arithmetic (`research/nes`).
+//
+// Every cycle of a 6502 is a bus access. The ones that fetch or store
+// nothing wanted are here as the reads and writes they are, in their
+// order: a device on the bus sees them (the NES's PPU and its
+// controllers are read twice by some instructions). So an instruction's
+// cycles are its accesses, and its timing table is all zeroes.
+//
+// All 256 opcodes: the 151 documented, and the rest as the chip decodes
+// them (the read-modify-write pairs SLO, RLA, SRE, RRA, DCP and ISC; SAX
+// and LAX; the immediates ANC, ALR, ARR and AXS; the many NOPs; the
+// unstable ones, as the vectors have them; and the twelve that jam).
+//
+// Checked against the SingleStepTests 6502 vectors for the NES (see
+// `vectors` at the end): `machine vectors --isa N6502 targets/nes/n6502.machine`.
+
+isa N6502 {
+    space mem: addr u16 -> u8, little_endian;
+
+    register A: u8;
+    register X: u8;
+    register Y: u8;
+    register S: u8;
+    register PC: u16;
+    /// The flags. Bit 5 reads as one; B (bit 4) is not a flag the chip
+    /// keeps, only what it pushes.
+    register P: u8 { CF: u1 @ 0; ZF: u1 @ 1; IF: u1 @ 2; DF: u1 @ 3; BF: u1 @ 4; VF: u1 @ 6; NF: u1 @ 7; }
+
+    fault UD { vector: 0, class: Fault }
+
+    // -- the instruction stream ------------------------------------------------------
+
+    fn code_address() -> u16 { return PC; }
+    fn code_window() -> u32 { return 0x10000 - (PC as u32); }
+    fn next_byte() -> u8 {
+        let b = mem.read_u8(code_address());
+        PC = PC + 1;
+        return b;
+    }
+
+    istream { space mem; address code_address; next next_byte; window code_window; undefined UD; }
+
+    // -- flags and arithmetic -----------------------------------------------------------
+
+    fn nz(v: u8) -> u8 { NF = v[7]; ZF = (v == 0) as u1; return v; }
+
+    /// ADC, in binary whatever the decimal flag says (the 2A03 has no
+    /// decimal mode).
+    fn adc(b: u8) {
+        let z = (A as u16) + (b as u16) + (CF as u16);
+        let r = z as u8;
+        VF = ((~(A ^ b)) & (A ^ r))[7];
+        CF = z[8];
+        A = nz(r);
+    }
+    fn compare(a: u8, b: u8) {
+        let z = (a as u16) - (b as u16);
+        CF = ~z[8];
+        let _ = nz(z as u8);
+    }
+    fn asl(v: u8) -> u8 { CF = v[7]; return nz(v << 1); }
+    fn lsr(v: u8) -> u8 { CF = v[0]; return nz(v >> 1); }
+    fn rol(v: u8) -> u8 { let c = CF as u8; CF = v[7]; return nz((v << 1) | c); }
+    fn ror(v: u8) -> u8 { let c = CF as u8; CF = v[0]; return nz((v >> 1) | (c << 7)); }
+
+    // -- the stack ----------------------------------------------------------------------
+
+    fn push(v: u8) { mem.write_u8(0x0100 | (S as u16), v); S = S - 1; }
+    fn pull() -> u8 { S = S + 1; return mem.read_u8(0x0100 | (S as u16)); }
+    /// What PLP and RTI make of the byte they pull.
+    fn flags_from(v: u8) { P = (v & 0xEF) | 0x20; }
+
+    // -- addresses, with the reads the chip makes on the way ----------------------------
+
+    /// (zp,X): the pointer's address is worked out over a read of zp.
+    fn izx(z: u8) -> u16 {
+        let _ = mem.read_u8(z as u16);
+        let p = z + X;
+        let lo = mem.read_u8(p as u16);
+        let hi = mem.read_u8((p + 1) as u16);
+        return ((hi as u16) << 8) | (lo as u16);
+    }
+    /// zp,X and zp,Y: likewise.
+    fn zpi(z: u8, i: u8) -> u16 {
+        let _ = mem.read_u8(z as u16);
+        return (z + i) as u16;
+    }
+    /// An address and an index. A read gets it right at once unless the
+    /// sum carries into the high byte: then the chip first reads at the
+    /// address without the carry. A store or a read-modify-write
+    /// (`always`) makes that read every time.
+    fn indexed(base: u16, i: u8, always: bool) -> u16 {
+        let a = base + (i as u16);
+        if always || ((a ^ base) & 0xFF00) != 0 { let _ = mem.read_u8((base & 0xFF00) | (a & 0x00FF)); }
+        return a;
+    }
+    /// (zp),Y.
+    fn izy(z: u8, always: bool) -> u16 {
+        let lo = mem.read_u8(z as u16);
+        let hi = mem.read_u8((z + 1) as u16);
+        return indexed(((hi as u16) << 8) | (lo as u16), Y, always);
+    }
+
+    // -- the groups' work ---------------------------------------------------------------
+
+    /// The first group (opcodes ending 01): ORA AND EOR ADC STA LDA CMP
+    /// SBC on the byte at `a`.
+    fn g1(op: u3, a: u16) {
+        if op == 4 { mem.write_u8(a, A); return; }
+        g1v(op, mem.read_u8(a));
+    }
+    fn g1v(op: u3, v: u8) {
+        match op {
+            0 => { A = nz(A | v); }
+            1 => { A = nz(A & v); }
+            2 => { A = nz(A ^ v); }
+            3 => { adc(v); }
+            4 => { }
+            5 => { A = nz(v); }
+            6 => { compare(A, v); }
+            _ => { adc(~v); }
+        }
+    }
+    fn g1_name(op: u3) -> str {
+        return match op { 0 => "ora", 1 => "and", 2 => "eor", 3 => "adc", 4 => "sta", 5 => "lda", 6 => "cmp", _ => "sbc" };
+    }
+
+    /// The second group's read-modify-writes (ASL ROL LSR ROR, DEC INC)
+    /// and, with `also`, the undocumented pairs that then use the result
+    /// with A (SLO RLA SRE RRA, DCP ISC): read, write back what was
+    /// read, write the result.
+    fn rmw(op: u3, a: u16, also: bool) {
+        let v = mem.read_u8(a);
+        mem.write_u8(a, v);
+        let r: u8 = match op {
+            0 => asl(v),
+            1 => rol(v),
+            2 => lsr(v),
+            3 => ror(v),
+            6 => (if also { v - 1 } else { nz(v - 1) }),
+            _ => (if also { v + 1 } else { nz(v + 1) }),
+        };
+        mem.write_u8(a, r);
+        if also {
+            match op {
+                0 => { A = nz(A | r); }
+                1 => { A = nz(A & r); }
+                2 => { A = nz(A ^ r); }
+                3 => { adc(r); }
+                6 => { compare(A, r); }
+                _ => { adc(~r); }
+            }
+        }
+    }
+    fn g2_name(op: u3) -> str {
+        return match op { 0 => "asl", 1 => "rol", 2 => "lsr", 3 => "ror", 6 => "dec", _ => "inc" };
+    }
+    fn g3_name(op: u3) -> str {
+        return match op { 0 => "slo", 1 => "rla", 2 => "sre", 3 => "rra", 6 => "dcp", _ => "isc" };
+    }
+
+    /// A branch: taken, a read of the next opcode's place; to another
+    /// page, one more at the address before its high byte is put right.
+    fn branch(taken: bool, d: i8) {
+        if !taken { return; }
+        let _ = mem.read_u8(PC);
+        let t = PC + ((d as i16) as u16);
+        if ((t ^ PC) & 0xFF00) != 0 { let _ = mem.read_u8((PC & 0xFF00) | (t & 0x00FF)); }
+        PC = t;
+    }
+
+    /// The unstable stores (SHA, SHX, SHY, TAS): `v` and the address's
+    /// high byte plus one; when the index carries, the high byte written
+    /// to is that product too.
+    fn sh(base: u16, i: u8, v: u8) {
+        let a = base + (i as u16);
+        let _ = mem.read_u8((base & 0xFF00) | (a & 0x00FF));
+        let h = ((base >> 8) as u8) + 1;
+        let w = v & h;
+        let crossed = ((a ^ base) & 0xFF00) != 0;
+        mem.write_u8(if crossed { ((w as u16) << 8) | (a & 0x00FF) } else { a }, w);
+    }
+
+    // -- operands -----------------------------------------------------------------------
+
+    operand Imm8  { size 1; fields { value: u8 @ 0; } }
+    operand Imm16 { size 2; fields { value: u16 @ 0; } }
+    operand Rel8  { size 1; fields { value: i8 @ 0; } }
+    operand_kind bits3 : u3 { value(n: u3) => n; }
+    operand_kind bits2 : u2 { value(n: u2) => n; }
+    operand_kind bit1 : u1 { value(n: u1) => n; }
+    operand_kind imm8  : u8  from i: Imm8  { read => i.value; }
+    operand_kind imm16 : u16 from i: Imm16 { read => i.value; }
+    operand_kind rel   : i8  from d: Rel8  { read => d.value; }
+
+    // -- the first group: ORA AND EOR ADC STA LDA CMP SBC -------------------------------
+
+    instruction G1_izx { mnemonic g1_name(op); encoding { opcode "ooo00001" { o: bits3 }; Imm8 } operands (op: bits3, z: imm8); semantics { g1(op, izx(z)); } }
+    instruction G1_zp  { mnemonic g1_name(op); encoding { opcode "ooo00101" { o: bits3 }; Imm8 } operands (op: bits3, z: imm8); semantics { g1(op, z as u16); } }
+    /// (89, a store to an immediate, is a NOP that reads its operand.)
+    instruction G1_imm { mnemonic g1_name(op); encoding { opcode "ooo01001" { o: bits3 }; Imm8 } operands (op: bits3, n: imm8); semantics { g1v(op, n); } }
+    instruction G1_abs { mnemonic g1_name(op); encoding { opcode "ooo01101" { o: bits3 }; Imm16 } operands (op: bits3, nn: imm16); semantics { g1(op, nn); } }
+    instruction G1_izy { mnemonic g1_name(op); encoding { opcode "ooo10001" { o: bits3 }; Imm8 } operands (op: bits3, z: imm8); semantics { g1(op, izy(z, op == 4)); } }
+    instruction G1_zpx { mnemonic g1_name(op); encoding { opcode "ooo10101" { o: bits3 }; Imm8 } operands (op: bits3, z: imm8); semantics { g1(op, zpi(z, X)); } }
+    instruction G1_aby { mnemonic g1_name(op); encoding { opcode "ooo11001" { o: bits3 }; Imm16 } operands (op: bits3, nn: imm16); semantics { g1(op, indexed(nn, Y, op == 4)); } }
+    instruction G1_abx { mnemonic g1_name(op); encoding { opcode "ooo11101" { o: bits3 }; Imm16 } operands (op: bits3, nn: imm16); semantics { g1(op, indexed(nn, X, op == 4)); } }
+
+    // -- the second group: ASL ROL LSR ROR, DEC INC ---------------------------------------
+    // (Its 100 and 101 rows are STX and LDX, below, more specifically.)
+
+    instruction G2_zp  { mnemonic g2_name(op); encoding { opcode "ooo00110" { o: bits3 }; Imm8 } operands (op: bits3, z: imm8); semantics { rmw(op, z as u16, false); } }
+    instruction G2_abs { mnemonic g2_name(op); encoding { opcode "ooo01110" { o: bits3 }; Imm16 } operands (op: bits3, nn: imm16); semantics { rmw(op, nn, false); } }
+    instruction G2_zpx { mnemonic g2_name(op); encoding { opcode "ooo10110" { o: bits3 }; Imm8 } operands (op: bits3, z: imm8); semantics { rmw(op, zpi(z, X), false); } }
+    instruction G2_abx { mnemonic g2_name(op); encoding { opcode "ooo11110" { o: bits3 }; Imm16 } operands (op: bits3, nn: imm16); semantics { rmw(op, indexed(nn, X, true), false); } }
+    /// On the accumulator: a read of the next byte, which is not taken.
+    instruction G2_acc {
+        mnemonic g2_name(op as u3);
+        encoding { opcode "0oo01010" { o: bits2 } }
+        operands (op: bits2);
+        semantics { let _ = mem.read_u8(PC); A = match op { 0 => asl(A), 1 => rol(A), 2 => lsr(A), _ => ror(A) }; }
+    }
+
+    instruction Stx_zp  { mnemonic "stx"; encoding { opcode 0x86; Imm8 } operands (z: imm8); semantics { mem.write_u8(z as u16, X); } }
+    instruction Stx_abs { mnemonic "stx"; encoding { opcode 0x8E; Imm16 } operands (nn: imm16); semantics { mem.write_u8(nn, X); } }
+    instruction Stx_zpy { mnemonic "stx"; encoding { opcode 0x96; Imm8 } operands (z: imm8); semantics { mem.write_u8(zpi(z, Y), X); } }
+    instruction Ldx_imm { mnemonic "ldx"; encoding { opcode 0xA2; Imm8 } operands (n: imm8); semantics { X = nz(n); } }
+    instruction Ldx_zp  { mnemonic "ldx"; encoding { opcode 0xA6; Imm8 } operands (z: imm8); semantics { X = nz(mem.read_u8(z as u16)); } }
+    instruction Ldx_abs { mnemonic "ldx"; encoding { opcode 0xAE; Imm16 } operands (nn: imm16); semantics { X = nz(mem.read_u8(nn)); } }
+    instruction Ldx_zpy { mnemonic "ldx"; encoding { opcode 0xB6; Imm8 } operands (z: imm8); semantics { X = nz(mem.read_u8(zpi(z, Y))); } }
+    instruction Ldx_aby { mnemonic "ldx"; encoding { opcode 0xBE; Imm16 } operands (nn: imm16); semantics { X = nz(mem.read_u8(indexed(nn, Y, false))); } }
+
+    // -- the third group, undocumented: SLO RLA SRE RRA, DCP ISC; SAX and LAX --------------
+
+    instruction G3_izx { mnemonic g3_name(op); encoding { opcode "ooo00011" { o: bits3 }; Imm8 } operands (op: bits3, z: imm8); semantics { rmw(op, izx(z), true); } }
+    instruction G3_zp  { mnemonic g3_name(op); encoding { opcode "ooo00111" { o: bits3 }; Imm8 } operands (op: bits3, z: imm8); semantics { rmw(op, z as u16, true); } }
+    instruction G3_abs { mnemonic g3_name(op); encoding { opcode "ooo01111" { o: bits3 }; Imm16 } operands (op: bits3, nn: imm16); semantics { rmw(op, nn, true); } }
+    instruction G3_izy { mnemonic g3_name(op); encoding { opcode "ooo10011" { o: bits3 }; Imm8 } operands (op: bits3, z: imm8); semantics { rmw(op, izy(z, true), true); } }
+    instruction G3_zpx { mnemonic g3_name(op); encoding { opcode "ooo10111" { o: bits3 }; Imm8 } operands (op: bits3, z: imm8); semantics { rmw(op, zpi(z, X), true); } }
+    instruction G3_aby { mnemonic g3_name(op); encoding { opcode "ooo11011" { o: bits3 }; Imm16 } operands (op: bits3, nn: imm16); semantics { rmw(op, indexed(nn, Y, true), true); } }
+    instruction G3_abx { mnemonic g3_name(op); encoding { opcode "ooo11111" { o: bits3 }; Imm16 } operands (op: bits3, nn: imm16); semantics { rmw(op, indexed(nn, X, true), true); } }
+
+    instruction Sax_izx { mnemonic "sax"; encoding { opcode 0x83; Imm8 } operands (z: imm8); semantics { mem.write_u8(izx(z), A & X); } }
+    instruction Sax_zp  { mnemonic "sax"; encoding { opcode 0x87; Imm8 } operands (z: imm8); semantics { mem.write_u8(z as u16, A & X); } }
+    instruction Sax_abs { mnemonic "sax"; encoding { opcode 0x8F; Imm16 } operands (nn: imm16); semantics { mem.write_u8(nn, A & X); } }
+    instruction Sax_zpy { mnemonic "sax"; encoding { opcode 0x97; Imm8 } operands (z: imm8); semantics { mem.write_u8(zpi(z, Y), A & X); } }
+    instruction Lax_izx { mnemonic "lax"; encoding { opcode 0xA3; Imm8 } operands (z: imm8); semantics { A = nz(mem.read_u8(izx(z))); X = A; } }
+    instruction Lax_zp  { mnemonic "lax"; encoding { opcode 0xA7; Imm8 } operands (z: imm8); semantics { A = nz(mem.read_u8(z as u16)); X = A; } }
+    instruction Lax_abs { mnemonic "lax"; encoding { opcode 0xAF; Imm16 } operands (nn: imm16); semantics { A = nz(mem.read_u8(nn)); X = A; } }
+    instruction Lax_izy { mnemonic "lax"; encoding { opcode 0xB3; Imm8 } operands (z: imm8); semantics { A = nz(mem.read_u8(izy(z, false))); X = A; } }
+    instruction Lax_zpy { mnemonic "lax"; encoding { opcode 0xB7; Imm8 } operands (z: imm8); semantics { A = nz(mem.read_u8(zpi(z, Y))); X = A; } }
+    instruction Lax_aby { mnemonic "lax"; encoding { opcode 0xBF; Imm16 } operands (nn: imm16); semantics { A = nz(mem.read_u8(indexed(nn, Y, false))); X = A; } }
+
+    /// The immediates of that column.
+    instruction Anc { mnemonic "anc"; encoding { opcode "00a01011" { a: bit1 }; Imm8 } operands (a: bit1, n: imm8); semantics { A = nz(A & n); CF = NF; } }
+    instruction Alr { mnemonic "alr"; encoding { opcode 0x4B; Imm8 } operands (n: imm8); semantics { A = lsr(A & n); } }
+    /// AND, then a rotate right whose carry and overflow come from bits 6
+    /// and 5 of the result.
+    instruction Arr {
+        mnemonic "arr";
+        encoding { opcode 0x6B; Imm8 }
+        operands (n: imm8);
+        semantics { let v = ((A & n) >> 1) | ((CF as u8) << 7); A = nz(v); CF = v[6]; VF = v[6] ^ v[5]; }
+    }
+    /// Unstable: A takes X and the operand through a constant of the
+    /// chip's making (EEh here, as the vectors').
+    instruction Xaa { mnemonic "xaa"; encoding { opcode 0x8B; Imm8 } operands (n: imm8); semantics { A = nz((A | 0xEE) & X & n); } }
+    instruction Lxa { mnemonic "lxa"; encoding { opcode 0xAB; Imm8 } operands (n: imm8); semantics { A = nz((A | 0xEE) & n); X = A; } }
+    instruction Axs {
+        mnemonic "axs";
+        encoding { opcode 0xCB; Imm8 }
+        operands (n: imm8);
+        semantics { let z = ((A & X) as u16) - (n as u16); CF = ~z[8]; X = nz(z as u8); }
+    }
+    instruction Sbc_eb { mnemonic "sbc"; encoding { opcode 0xEB; Imm8 } operands (n: imm8); semantics { adc(~n); } }
+    /// The unstable stores, and LAS.
+    instruction Sha_izy {
+        mnemonic "sha";
+        encoding { opcode 0x93; Imm8 }
+        operands (z: imm8);
+        semantics { let lo = mem.read_u8(z as u16); let hi = mem.read_u8((z + 1) as u16); sh(((hi as u16) << 8) | (lo as u16), Y, A & X); }
+    }
+    instruction Sha_aby { mnemonic "sha"; encoding { opcode 0x9F; Imm16 } operands (nn: imm16); semantics { sh(nn, Y, A & X); } }
+    instruction Tas { mnemonic "tas"; encoding { opcode 0x9B; Imm16 } operands (nn: imm16); semantics { S = A & X; sh(nn, Y, S); } }
+    instruction Shx { mnemonic "shx"; encoding { opcode 0x9E; Imm16 } operands (nn: imm16); semantics { sh(nn, Y, X); } }
+    instruction Shy { mnemonic "shy"; encoding { opcode 0x9C; Imm16 } operands (nn: imm16); semantics { sh(nn, X, Y); } }
+    instruction Las {
+        mnemonic "las";
+        encoding { opcode 0xBB; Imm16 }
+        operands (nn: imm16);
+        semantics { let v = mem.read_u8(indexed(nn, Y, false)) & S; A = nz(v); X = v; S = v; }
+    }
+
+    // -- Y, the compares, BIT ------------------------------------------------------------
+
+    instruction Sty_zp  { mnemonic "sty"; encoding { opcode 0x84; Imm8 } operands (z: imm8); semantics { mem.write_u8(z as u16, Y); } }
+    instruction Sty_abs { mnemonic "sty"; encoding { opcode 0x8C; Imm16 } operands (nn: imm16); semantics { mem.write_u8(nn, Y); } }
+    instruction Sty_zpx { mnemonic "sty"; encoding { opcode 0x94; Imm8 } operands (z: imm8); semantics { mem.write_u8(zpi(z, X), Y); } }
+    instruction Ldy_imm { mnemonic "ldy"; encoding { opcode 0xA0; Imm8 } operands (n: imm8); semantics { Y = nz(n); } }
+    instruction Ldy_zp  { mnemonic "ldy"; encoding { opcode 0xA4; Imm8 } operands (z: imm8); semantics { Y = nz(mem.read_u8(z as u16)); } }
+    instruction Ldy_abs { mnemonic "ldy"; encoding { opcode 0xAC; Imm16 } operands (nn: imm16); semantics { Y = nz(mem.read_u8(nn)); } }
+    instruction Ldy_zpx { mnemonic "ldy"; encoding { opcode 0xB4; Imm8 } operands (z: imm8); semantics { Y = nz(mem.read_u8(zpi(z, X))); } }
+    instruction Ldy_abx { mnemonic "ldy"; encoding { opcode 0xBC; Imm16 } operands (nn: imm16); semantics { Y = nz(mem.read_u8(indexed(nn, X, false))); } }
+    instruction Cpy_imm { mnemonic "cpy"; encoding { opcode 0xC0; Imm8 } operands (n: imm8); semantics { compare(Y, n); } }
+    instruction Cpy_zp  { mnemonic "cpy"; encoding { opcode 0xC4; Imm8 } operands (z: imm8); semantics { compare(Y, mem.read_u8(z as u16)); } }
+    instruction Cpy_abs { mnemonic "cpy"; encoding { opcode 0xCC; Imm16 } operands (nn: imm16); semantics { compare(Y, mem.read_u8(nn)); } }
+    instruction Cpx_imm { mnemonic "cpx"; encoding { opcode 0xE0; Imm8 } operands (n: imm8); semantics { compare(X, n); } }
+    instruction Cpx_zp  { mnemonic "cpx"; encoding { opcode 0xE4; Imm8 } operands (z: imm8); semantics { compare(X, mem.read_u8(z as u16)); } }
+    instruction Cpx_abs { mnemonic "cpx"; encoding { opcode 0xEC; Imm16 } operands (nn: imm16); semantics { compare(X, mem.read_u8(nn)); } }
+    instruction Bit_zp  { mnemonic "bit"; encoding { opcode 0x24; Imm8 } operands (z: imm8); semantics { let v = mem.read_u8(z as u16); ZF = ((A & v) == 0) as u1; NF = v[7]; VF = v[6]; } }
+    instruction Bit_abs { mnemonic "bit"; encoding { opcode 0x2C; Imm16 } operands (nn: imm16); semantics { let v = mem.read_u8(nn); ZF = ((A & v) == 0) as u1; NF = v[7]; VF = v[6]; } }
+
+    // -- one byte: transfers, steps, flags -------------------------------------------------
+    // (Each reads the next byte and leaves it.)
+
+    instruction Tax { mnemonic "tax"; encoding { opcode 0xAA; } semantics { let _ = mem.read_u8(PC); X = nz(A); } }
+    instruction Txa { mnemonic "txa"; encoding { opcode 0x8A; } semantics { let _ = mem.read_u8(PC); A = nz(X); } }
+    instruction Tay { mnemonic "tay"; encoding { opcode 0xA8; } semantics { let _ = mem.read_u8(PC); Y = nz(A); } }
+    instruction Tya { mnemonic "tya"; encoding { opcode 0x98; } semantics { let _ = mem.read_u8(PC); A = nz(Y); } }
+    instruction Tsx { mnemonic "tsx"; encoding { opcode 0xBA; } semantics { let _ = mem.read_u8(PC); X = nz(S); } }
+    instruction Txs { mnemonic "txs"; encoding { opcode 0x9A; } semantics { let _ = mem.read_u8(PC); S = X; } }
+    instruction Inx { mnemonic "inx"; encoding { opcode 0xE8; } semantics { let _ = mem.read_u8(PC); X = nz(X + 1); } }
+    instruction Dex { mnemonic "dex"; encoding { opcode 0xCA; } semantics { let _ = mem.read_u8(PC); X = nz(X - 1); } }
+    instruction Iny { mnemonic "iny"; encoding { opcode 0xC8; } semantics { let _ = mem.read_u8(PC); Y = nz(Y + 1); } }
+    instruction Dey { mnemonic "dey"; encoding { opcode 0x88; } semantics { let _ = mem.read_u8(PC); Y = nz(Y - 1); } }
+    instruction Clc { mnemonic "clc"; encoding { opcode 0x18; } semantics { let _ = mem.read_u8(PC); CF = 0; } }
+    instruction Sec { mnemonic "sec"; encoding { opcode 0x38; } semantics { let _ = mem.read_u8(PC); CF = 1; } }
+    instruction Cli { mnemonic "cli"; encoding { opcode 0x58; } semantics { let _ = mem.read_u8(PC); IF = 0; } }
+    instruction Sei { mnemonic "sei"; encoding { opcode 0x78; } semantics { let _ = mem.read_u8(PC); IF = 1; } }
+    instruction Clv { mnemonic "clv"; encoding { opcode 0xB8; } semantics { let _ = mem.read_u8(PC); VF = 0; } }
+    instruction Cld { mnemonic "cld"; encoding { opcode 0xD8; } semantics { let _ = mem.read_u8(PC); DF = 0; } }
+    instruction Sed { mnemonic "sed"; encoding { opcode 0xF8; } semantics { let _ = mem.read_u8(PC); DF = 1; } }
+    instruction Nop { mnemonic "nop"; encoding { opcode 0xEA; } semantics { let _ = mem.read_u8(PC); } }
+
+    // -- the NOPs with no name -------------------------------------------------------------
+
+    instruction Nop_1a { mnemonic "nop"; encoding { opcode "ooo11010" { o: bits3 } } operands (o: bits3); semantics { let _ = mem.read_u8(PC); } }
+    instruction Nop_imm { mnemonic "nop"; encoding { opcode "1oo00010" { o: bits2 }; Imm8 } operands (o: bits2, n: imm8); semantics { } }
+    instruction Nop_80 { mnemonic "nop"; encoding { opcode 0x80; Imm8 } operands (n: imm8); semantics { } }
+    instruction Nop_zp { mnemonic "nop"; encoding { opcode "0oo00100" { o: bits2 }; Imm8 } operands (o: bits2, z: imm8); semantics { let _ = mem.read_u8(z as u16); } }
+    instruction Nop_zpx { mnemonic "nop"; encoding { opcode "ooo10100" { o: bits3 }; Imm8 } operands (o: bits3, z: imm8); semantics { let _ = mem.read_u8(zpi(z, X)); } }
+    instruction Nop_abs { mnemonic "nop"; encoding { opcode 0x0C; Imm16 } operands (nn: imm16); semantics { let _ = mem.read_u8(nn); } }
+    instruction Nop_abx { mnemonic "nop"; encoding { opcode "ooo11100" { o: bits3 }; Imm16 } operands (o: bits3, nn: imm16); semantics { let _ = mem.read_u8(indexed(nn, X, false)); } }
+
+    // -- the stack's own -------------------------------------------------------------------
+
+    instruction Pha { mnemonic "pha"; encoding { opcode 0x48; } semantics { let _ = mem.read_u8(PC); push(A); } }
+    /// (Pushed with B and bit 5 set.)
+    instruction Php { mnemonic "php"; encoding { opcode 0x08; } semantics { let _ = mem.read_u8(PC); push(P | 0x30); } }
+    instruction Pla { mnemonic "pla"; encoding { opcode 0x68; } semantics { let _ = mem.read_u8(PC); let _ = mem.read_u8(0x0100 | (S as u16)); A = nz(pull()); } }
+    instruction Plp { mnemonic "plp"; encoding { opcode 0x28; } semantics { let _ = mem.read_u8(PC); let _ = mem.read_u8(0x0100 | (S as u16)); flags_from(pull()); } }
+
+    // -- jumps, calls, returns, branches ---------------------------------------------------
+
+    instruction Jmp { mnemonic "jmp"; encoding { opcode 0x4C; Imm16 } operands (nn: imm16); semantics { PC = nn; } }
+    /// Through a pointer, whose high byte is fetched from the same page
+    /// (the pointer's low byte wraps without a carry).
+    instruction Jmp_ind {
+        mnemonic "jmp";
+        encoding { opcode 0x6C; Imm16 }
+        operands (nn: imm16);
+        semantics { let lo = mem.read_u8(nn); let hi = mem.read_u8((nn & 0xFF00) | ((nn + 1) & 0x00FF)); PC = ((hi as u16) << 8) | (lo as u16); }
+    }
+    /// JSR fetches its target's high byte after it has pushed the return
+    /// address (which is that byte's own).
+    instruction Jsr {
+        mnemonic "jsr";
+        encoding { opcode 0x20; Imm8 }
+        operands (lo: imm8);
+        semantics {
+            let _ = mem.read_u8(0x0100 | (S as u16));
+            push((PC >> 8) as u8);
+            push(PC as u8);
+            let hi = mem.read_u8(PC);
+            PC = ((hi as u16) << 8) | (lo as u16);
+        }
+    }
+    instruction Rts {
+        mnemonic "rts";
+        encoding { opcode 0x60; }
+        semantics {
+            let _ = mem.read_u8(PC);
+            let _ = mem.read_u8(0x0100 | (S as u16));
+            let lo = pull();
+            let hi = pull();
+            PC = ((hi as u16) << 8) | (lo as u16);
+            let _ = mem.read_u8(PC);
+            PC = PC + 1;
+        }
+    }
+    instruction Rti {
+        mnemonic "rti";
+        encoding { opcode 0x40; }
+        semantics {
+            let _ = mem.read_u8(PC);
+            let _ = mem.read_u8(0x0100 | (S as u16));
+            flags_from(pull());
+            let lo = pull();
+            let hi = pull();
+            PC = ((hi as u16) << 8) | (lo as u16);
+        }
+    }
+    /// BRK: the byte after it is read and skipped, then the return
+    /// address and the flags (with B) are pushed and the vector at FFFEh
+    /// taken.
+    instruction Brk {
+        mnemonic "brk";
+        encoding { opcode 0x00; }
+        semantics {
+            let _ = mem.read_u8(PC);
+            PC = PC + 1;
+            push((PC >> 8) as u8);
+            push(PC as u8);
+            push(P | 0x30);
+            IF = 1;
+            let lo = mem.read_u8(0xFFFE);
+            let hi = mem.read_u8(0xFFFF);
+            PC = ((hi as u16) << 8) | (lo as u16);
+        }
+    }
+    /// BPL BMI BVC BVS BCC BCS BNE BEQ: a flag (N, V, C, Z) and the value
+    /// it is to have.
+    instruction Bcc {
+        mnemonic "b";
+        encoding { opcode "ffv10000" { f: bits2, v: bit1 }; Rel8 }
+        operands (f: bits2, v: bit1, d: rel);
+        semantics {
+            let flag: u1 = match f { 0 => NF, 1 => VF, 2 => CF, _ => ZF };
+            branch(flag == v, d);
+        }
+    }
+
+    // -- the opcodes that stop the chip ----------------------------------------------------
+
+    /// 02, 12, 22, 32, 42, 52, 62, 72, 92, B2, D2, F2: the processor
+    /// locks up until it is reset.
+    instruction Jam { mnemonic "jam"; encoding { opcode "ooo10010" { o: bits3 } } operands (o: bits3); semantics { halt; } }
+    instruction Jam_0 { mnemonic "jam"; encoding { opcode "0oo00010" { o: bits2 } } operands (o: bits2); semantics { halt; } }
+}
+
+// -- hardware vectors -------------------------------------------------------------------------
+
+vectors "../../../simulators/test/nes6502/SingleStepTests/nes6502/v1/*.json" on N6502 {
+    format json;
+    memory mem;
+    reg pc = PC;
+    reg s = S;
+    reg a = A;
+    reg x = X;
+    reg y = Y;
+    reg p = P;
+}

@@ -1,0 +1,122 @@
+// Cycles of each 6502 instruction beyond its bus transfers: none.
+//
+// Every cycle of a 6502 is a bus access, and the description makes each
+// of them, wanted or not (`n6502.machine`), so an instruction's cycles
+// are its transfers and there is nothing to add. The table is here to
+// say so, and so that `machine vectors --isa N6502 --timing` compares
+// every vector's trace with it.
+//
+// The opcodes that jam are given what their traces show before the
+// chip stops.
+
+use n6502::{N6502};
+
+timing on N6502 {
+    /// No prefetch: an instruction's cycles follow its fetches.
+    fetch => serial;
+    G1_izx => 0;
+    G1_zp => 0;
+    G1_imm => 0;
+    G1_abs => 0;
+    G1_izy => 0;
+    G1_zpx => 0;
+    G1_aby => 0;
+    G1_abx => 0;
+    G2_zp => 0;
+    G2_abs => 0;
+    G2_zpx => 0;
+    G2_abx => 0;
+    G2_acc => 0;
+    Stx_zp => 0;
+    Stx_abs => 0;
+    Stx_zpy => 0;
+    Ldx_imm => 0;
+    Ldx_zp => 0;
+    Ldx_abs => 0;
+    Ldx_zpy => 0;
+    Ldx_aby => 0;
+    G3_izx => 0;
+    G3_zp => 0;
+    G3_abs => 0;
+    G3_izy => 0;
+    G3_zpx => 0;
+    G3_aby => 0;
+    G3_abx => 0;
+    Sax_izx => 0;
+    Sax_zp => 0;
+    Sax_abs => 0;
+    Sax_zpy => 0;
+    Lax_izx => 0;
+    Lax_zp => 0;
+    Lax_abs => 0;
+    Lax_izy => 0;
+    Lax_zpy => 0;
+    Lax_aby => 0;
+    Anc => 0;
+    Alr => 0;
+    Arr => 0;
+    Xaa => 0;
+    Lxa => 0;
+    Axs => 0;
+    Sbc_eb => 0;
+    Sha_izy => 0;
+    Sha_aby => 0;
+    Tas => 0;
+    Shx => 0;
+    Shy => 0;
+    Las => 0;
+    Sty_zp => 0;
+    Sty_abs => 0;
+    Sty_zpx => 0;
+    Ldy_imm => 0;
+    Ldy_zp => 0;
+    Ldy_abs => 0;
+    Ldy_zpx => 0;
+    Ldy_abx => 0;
+    Cpy_imm => 0;
+    Cpy_zp => 0;
+    Cpy_abs => 0;
+    Cpx_imm => 0;
+    Cpx_zp => 0;
+    Cpx_abs => 0;
+    Bit_zp => 0;
+    Bit_abs => 0;
+    Tax => 0;
+    Txa => 0;
+    Tay => 0;
+    Tya => 0;
+    Tsx => 0;
+    Txs => 0;
+    Inx => 0;
+    Dex => 0;
+    Iny => 0;
+    Dey => 0;
+    Clc => 0;
+    Sec => 0;
+    Cli => 0;
+    Sei => 0;
+    Clv => 0;
+    Cld => 0;
+    Sed => 0;
+    Nop => 0;
+    Nop_1a => 0;
+    Nop_imm => 0;
+    Nop_80 => 0;
+    Nop_zp => 0;
+    Nop_zpx => 0;
+    Nop_abs => 0;
+    Nop_abx => 0;
+    Pha => 0;
+    Php => 0;
+    Pla => 0;
+    Plp => 0;
+    Jmp => 0;
+    Jmp_ind => 0;
+    Jsr => 0;
+    Rts => 0;
+    Rti => 0;
+    Brk => 0;
+    Bcc => 0;
+    Jam => 0;
+    Jam_0 => 0;
+}

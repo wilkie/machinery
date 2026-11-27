@@ -17,14 +17,28 @@ $('start').onclick = async () => {
   if (worker) worker.terminate();
   status.textContent = 'Loading…';
   try {
-    const disk = $('disk').value;
-    const [module, bios, vga, image, hd] = await Promise.all([
-      bytes($('clock').value === '486' ? `at486-${$('profile').value}.wasm` : `at386-${$('profile').value}${$('clock').value}.wasm`),
-      bytes('media/BIOS-bochs-legacy-at'),
-      bytes('media/VGABIOS-lgpl-latest'),
-      bytes(`media/${disk}.img`),
-      disk === 'omf' ? bytes('media/omf_hd.img') : Promise.resolve(new Uint8Array(0)),
-    ]);
+    const gb = $('clock').value === 'gb';
+    let module, bios, vga, image, hd;
+    if (gb) {
+      // (The Game Boy: one module, and a cartridge where the PC's disk goes.)
+      const file = $('romfile').files[0];
+      const named = $('rom').value;
+      if (!named && !file) throw new Error('Choose a cartridge file.');
+      [module, image] = await Promise.all([
+        bytes('gb-emulate.wasm'),
+        named ? bytes(`media/${named}`) : file.arrayBuffer().then((b) => new Uint8Array(b)),
+      ]);
+      bios = vga = hd = new Uint8Array(0);
+    } else {
+      const disk = $('disk').value;
+      [module, bios, vga, image, hd] = await Promise.all([
+        bytes($('clock').value === '486' ? `at486-${$('profile').value}.wasm` : `at386-${$('profile').value}${$('clock').value}.wasm`),
+        bytes('media/BIOS-bochs-legacy-at'),
+        bytes('media/VGABIOS-lgpl-latest'),
+        bytes(`media/${disk}.img`),
+        disk === 'omf' ? bytes('media/omf_hd.img') : Promise.resolve(new Uint8Array(0)),
+      ]);
+    }
     worker = new Worker('worker.js', { type: 'module' });
     worker.onmessage = ({ data }) => {
       if (data.type === 'frame') {
@@ -53,3 +67,16 @@ for (const [name, down] of [['keydown', true], ['keyup', false]]) {
     worker.postMessage({ type: 'key', code: e.code, down });
   });
 }
+
+// The Game Boy has a cartridge, not a module and a disk.
+function choose() {
+  const gb = $('clock').value === 'gb';
+  $('romlabel').hidden = !gb;
+  $('keys').hidden = !gb;
+  $('profile').parentElement.hidden = gb;
+  $('disk').parentElement.hidden = gb;
+  $('romfile').hidden = !gb || $('rom').value !== '';
+}
+$('clock').onchange = choose;
+$('rom').onchange = choose;
+choose();

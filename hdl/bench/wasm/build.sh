@@ -8,8 +8,9 @@ H=$(cd "$(dirname "$0")/../.." && pwd); pr=$1; mhz=$2; W=$H/target/wasm; P=$H/ta
 ulimit -v 8000000; export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
 tag=$pr; board=$I/board.machine; sys=At386Vga; crate=machine_at386_vga; cpu=I386; out=at386; more=""
 if [ "$mhz" = 486 ]; then
-  mhz=""; tag=$pr-486; sys=At486Vga; crate=machine_at486_vga; cpu=I486; out=at486
-  more="$H/targets/i486/i486.machine $H/targets/i486/timing.machine $H/targets/i486/at486.machine"
+  mhz=""; tag=$pr-486; sys=At486Vga; crate=machine_at486_vga; cpu=I486DX; out=at486
+  X=$H/targets/x87
+  more="$H/targets/i486/i486.machine $X/fp80.machine $X/fp80_consts.machine $X/fp80_trans.machine $H/targets/i486/i486dx.machine $H/targets/i486/timing.machine $H/targets/i486/at486.machine"
 fi
 mkdir -p $W
 if [ -n "$mhz" ]; then
@@ -50,6 +51,7 @@ $crate = { path = "../gen-$tag" }
 # repeats: `place` shows their notes.)
 jit = []
 bulk = []
+cache = []
 
 [profile.release]
 debug = 1
@@ -79,6 +81,12 @@ fn main() {
     let (now, state) = (sys.now() as u64, at386_run::state_hash(&mut sys));
     let seen = if a.len() > 6 { format!(" observed {:016x}", at386_run::observed(&mut sys)) } else { String::new() };
     println!("instructions {made} now {now} state {state:016x}{seen}");
+    // (`AT386_CACHE`: the 486's cache's counts: reads it answered, lines filled, reads with it off.)
+    #[cfg(feature = "cache")]
+    if std::env::var_os("AT386_CACHE").is_some() {
+        let c = &sys.board().cpu;
+        println!("cache hits {} fills {} off {}", c.cache_hits, c.cache_fills, c.cache_off);
+    }
     // (`AT386_SAVE`: the saved state written there, as `run.mjs` writes it.)
     if let Some(path) = std::env::var_os("AT386_SAVE") {
         std::fs::write(path, sys.save_state()).expect("AT386_SAVE");
@@ -94,6 +102,7 @@ cd $W/run-$tag
 # function is put in it by the host, `run.mjs`.)
 feat=""; grep -q "pub fn jit_set_hot" $W/gen-$tag/src/lib.rs && feat="--features jit"
 grep -q "pub jit_bulk_mark" $W/gen-$tag/src/lib.rs && feat="--features jit,bulk"
+grep -q "pub cache_hits" $W/gen-$tag/src/lib.rs && feat="${feat:---features} ${feat:+,}cache" && feat=$(echo "$feat" | sed 's/ ,/,/')
 RUSTFLAGS="-C link-arg=--export-table -C link-arg=--growable-table" CARGO_TARGET_DIR=$W/tgt-$tag cargo build -q --release --lib --target wasm32-unknown-unknown $feat
 CARGO_TARGET_DIR=$W/tgt-$tag cargo build -q --release --bin at386_run $feat
 [ $out = at486 ] && tag=$pr

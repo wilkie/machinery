@@ -81,7 +81,10 @@ export async function createEmulator(moduleBytes, { bios, vga, disk, hd }) {
       if (w === 0 || h === 0) return { width: 0, height: 0, data: rgba.subarray(0, 0) };
       if (rgba.length !== w * h * 4) rgba = new Uint8ClampedArray(w * h * 4);
       // (The memory's buffer is another after it grows: taken each time.)
-      const dots = new Uint32Array(x.memory.buffer, x.at_frame(), 720 * h);
+      // (The address first: asking may grow the memory, and the buffer
+      // is another after that.)
+      const at = x.at_frame();
+      const dots = new Uint32Array(x.memory.buffer, at, 720 * h);
       let o = 0;
       for (let y = 0; y < h; y++) {
         let i = y * 720;

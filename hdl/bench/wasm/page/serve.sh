@@ -4,9 +4,13 @@
 H=$(cd "$(dirname "$0")/../../.." && pwd); port=${1:-8386}; d=$H/target/wasm/page
 rm -rf $d; mkdir -p $d/media
 for f in index.html main.js worker.js emu.js; do ln -s $H/bench/wasm/page/$f $d/$f; done
-for f in $H/target/wasm/at386-*.wasm $H/target/wasm/at486-*.wasm; do [ -e "$f" ] && ln -s $f $d/; done
+for f in $H/target/wasm/at386-*.wasm $H/target/wasm/at486-*.wasm $H/target/wasm/gb-*.wasm; do [ -e "$f" ] && ln -s $f $d/; done
 for f in BIOS-bochs-legacy-at VGABIOS-lgpl-latest lemm.img jetpack.img omf.img omf_hd.img; do
   [ -e $H/../media/built/$f ] && ln -s $H/../media/built/$f $d/media/$f
+done
+# (The Game Boy's free test ROMs, where they have been fetched: media/cache.)
+for f in dmg-acid2/dmg-acid2.gb gb-test-roms/cpu_instrs/cpu_instrs.gb; do
+  [ -e $H/../media/cache/$f ] && ln -s $H/../media/cache/$f $d/media/$(basename $f)
 done
 ls $d $d/media
 echo "http://localhost:$port/"

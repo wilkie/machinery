@@ -1128,6 +1128,16 @@ pub struct IstreamDecl {
 pub struct IsaDecl {
     pub docs: Docs,
     pub name: Ident,
+    /// `isa I486: I386 { ... }`: the isa this one extends (SPEC 11.0b).
+    /// Semantic analysis replaces `items` with the base's and these
+    /// together, and clears this.
+    pub base: Option<Ident>,
+    /// The items (by index) said with `override`: each stands in place
+    /// of the base's of its name.
+    pub overrides: Vec<usize>,
+    /// The `register NAME { ... }` items (by index) with no type: more
+    /// fields and views of the base's register of that name.
+    pub extends: Vec<usize>,
     pub items: Vec<IsaItem>,
     pub span: Span,
 }

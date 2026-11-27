@@ -95,6 +95,10 @@ pub(crate) struct Parser {
     /// Instances of a family after the first (SPEC 11.2d), for the item
     /// loop to emit in order.
     pub(crate) family_extra: Vec<crate::ast::IsaItem>,
+    /// The isa item just parsed was said with `override`; it was a
+    /// `register NAME { ... }` with no type (SPEC 11.0b).
+    pub(crate) isa_override: bool,
+    pub(crate) isa_extend: bool,
 }
 
 impl Parser {
@@ -107,6 +111,8 @@ impl Parser {
             no_struct_literal: 0,
             no_gt_ops: 0,
             family_extra: Vec::new(),
+            isa_override: false,
+            isa_extend: false,
         }
     }
 

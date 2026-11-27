@@ -19,7 +19,7 @@ pub struct DefId(pub u32);
 
 pub type ModuleId = usize;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ItemKind {
     Enum,
     Bundle,
@@ -145,6 +145,9 @@ pub struct Module {
     pub scope: HashMap<String, DefId>,
     /// Items imported with `use`.
     pub imports: HashMap<String, DefId>,
+    /// The modules of the isas this module's isas extend: what the base's
+    /// items name from their own module is found there (SPEC 11.0b).
+    pub inherit: Vec<ModuleId>,
 }
 
 pub struct Program {
@@ -172,6 +175,144 @@ fn isa_item_meta(item: &IsaItem) -> Option<(String, ItemKind, Span)> {
         IsaItem::Latch(d) => (d.name.name.clone(), ItemKind::Latch, d.name.span),
         IsaItem::Istream(_) => return None,
     })
+}
+
+/// `isa I486: I386 { ... }` (SPEC 11.0b): each extending isa's items
+/// become its base's and its own together, before anything is collected,
+/// so that it is an isa like any other from here on. A `register` with no
+/// type adds its fields and views to the base's; an `override` item
+/// stands in place of the base's of its name (all of a family's
+/// instances); the rest is added (a name the base has, with no
+/// `override`, is then defined twice, and reported as that).
+fn extend_isas(modules: &mut [Module], diagnostics: &mut [Diagnostics]) {
+    let by_name: HashMap<String, ModuleId> = modules.iter().enumerate().map(|(i, m)| (m.name.clone(), i)).collect();
+    // (Where an isa named `base` is, for module `m`: its own, or one it
+    // has a `use` of.)
+    let find = |modules: &[Module], m: ModuleId, base: &str| -> Option<(ModuleId, usize)> {
+        let at = |mm: ModuleId| modules[mm].ast.decls.iter().position(|d| matches!(d, Decl::Isa(i) if i.name.name == base)).map(|i| (mm, i));
+        at(m).or_else(|| {
+            modules[m].ast.decls.iter().find_map(|d| match d {
+                Decl::Use(u) => u.path.segments.first().and_then(|s| by_name.get(&s.name)).and_then(|&mm| at(mm)),
+                _ => None,
+            })
+        })
+    };
+    loop {
+        // One whose base extends nothing (any more).
+        let mut next = None;
+        let mut waiting = None;
+        'find: for m in 0..modules.len() {
+            for (i, d) in modules[m].ast.decls.iter().enumerate() {
+                let Decl::Isa(isa) = d else { continue };
+                let Some(base) = &isa.base else { continue };
+                match find(modules, m, &base.name) {
+                    None => {
+                        diagnostics[m].push(Diagnostic::error("E1002", base.span, format!("no isa `{}` here or among the modules this one uses", base.name)));
+                        next = Some((m, i, None));
+                        break 'find;
+                    }
+                    Some((bm, bi)) => {
+                        let Decl::Isa(b) = &modules[bm].ast.decls[bi] else { unreachable!() };
+                        if b.base.is_none() {
+                            next = Some((m, i, Some((bm, bi))));
+                            break 'find;
+                        }
+                        waiting = Some((m, i));
+                    }
+                }
+            }
+        }
+        let Some((m, i, base)) = next else {
+            // (What is left extends in a circle.)
+            if let Some((m, i)) = waiting {
+                let Decl::Isa(isa) = &mut modules[m].ast.decls[i] else { unreachable!() };
+                let b = isa.base.take().expect("an extending isa");
+                diagnostics[m].push(Diagnostic::error("E1013", b.span, format!("isa `{}` extends itself, by way of `{}`", isa.name.name, b.name)));
+                continue;
+            }
+            return;
+        };
+        let inherited: Vec<IsaItem> = match base {
+            Some((bm, bi)) => {
+                if bm != m && !modules[m].inherit.contains(&bm) {
+                    let more: Vec<ModuleId> = std::iter::once(bm).chain(modules[bm].inherit.iter().copied()).collect();
+                    for x in more {
+                        if x != m && !modules[m].inherit.contains(&x) {
+                            modules[m].inherit.push(x);
+                        }
+                    }
+                }
+                let Decl::Isa(b) = &modules[bm].ast.decls[bi] else { unreachable!() };
+                b.items.clone()
+            }
+            None => Vec::new(),
+        };
+        let Decl::Isa(isa) = &mut modules[m].ast.decls[i] else { unreachable!() };
+        isa.base = None;
+        let (overrides, extends) = (std::mem::take(&mut isa.overrides), std::mem::take(&mut isa.extends));
+        let own = std::mem::replace(&mut isa.items, inherited);
+        // (An overriding family: its first instance takes the place, the
+        // others follow it.)
+        let mut placed: HashMap<(String, ItemKind), usize> = HashMap::new();
+        for (j, item) in own.into_iter().enumerate() {
+            let key = match &item {
+                IsaItem::Istream(_) => None,
+                other => isa_item_meta(other).map(|(n, k, s)| ((n, k), s)),
+            };
+            if extends.contains(&j) {
+                let IsaItem::Register(r) = item else { unreachable!() };
+                match isa.items.iter_mut().find_map(|x| match x {
+                    IsaItem::Register(b) if b.name.name == r.name.name => Some(b),
+                    _ => None,
+                }) {
+                    Some(b) => {
+                        b.fields.extend(r.fields);
+                        b.views.extend(r.views);
+                    }
+                    None => diagnostics[m].push(Diagnostic::error("E1002", r.name.span, format!("the isa this one extends has no register `{}` to add fields to", r.name.name))),
+                }
+                continue;
+            }
+            if !overrides.contains(&j) {
+                isa.items.push(item);
+                continue;
+            }
+            // (The instruction stream: one, the extending isa's if it says
+            // one.)
+            let Some((key, span)) = key else {
+                isa.items.retain(|x| !matches!(x, IsaItem::Istream(_)));
+                isa.items.push(item);
+                continue;
+            };
+            if let Some(&at) = placed.get(&key) {
+                isa.items.insert(at + 1, item);
+                placed.insert(key, at + 1);
+                for v in placed.values_mut() {
+                    if *v > at + 1 {
+                        *v += 1;
+                    }
+                }
+                continue;
+            }
+            let same = |x: &IsaItem| isa_item_meta(x).is_some_and(|(n, k, _)| (n, k) == key);
+            match isa.items.iter().position(same) {
+                Some(at) => {
+                    isa.items[at] = item;
+                    let mut n = 0;
+                    isa.items.retain(|x| {
+                        n += 1;
+                        n - 1 == at || !same(x)
+                    });
+                    let at = isa.items.iter().position(same).expect("the item put there");
+                    placed.insert(key, at);
+                }
+                None => {
+                    diagnostics[m].push(Diagnostic::error("E1002", span, format!("`override`, and the isa this one extends has no such `{}`", key.0)));
+                    isa.items.push(item);
+                }
+            }
+        }
+    }
 }
 
 /// Bus items that become named items (wires, roles, clock and params are
@@ -230,8 +371,11 @@ impl Program {
                 ast: parsed.file,
                 scope: HashMap::new(),
                 imports: HashMap::new(),
+                inherit: Vec::new(),
             });
         }
+
+        extend_isas(&mut modules, &mut diagnostics);
 
         // Pass 1: items and scopes.
         for m in 0..modules.len() {
@@ -490,6 +634,28 @@ impl Program {
             }
         }
 
+        // What an extending isa's module names otherwise than its base's
+        // module does would change what the base's items mean.
+        for m in 0..modules.len() {
+            for &b in &modules[m].inherit.clone() {
+                let mut clashes: Vec<(String, DefId)> = Vec::new();
+                for (name, def) in modules[m].scope.iter().chain(modules[m].imports.iter()) {
+                    let theirs = modules[b].scope.get(name).or_else(|| modules[b].imports.get(name));
+                    if theirs.is_some_and(|t| t != def) {
+                        clashes.push((name.clone(), *def));
+                    }
+                }
+                clashes.sort();
+                for (name, def) in clashes {
+                    diagnostics[m].push(Diagnostic::error(
+                        "E1001",
+                        items[def.0 as usize].span,
+                        format!("`{name}` is something else in module `{}`, whose isa an isa here extends: its items would mean another thing", modules[b].name),
+                    ));
+                }
+            }
+        }
+
         let prelude = modules.iter().position(|m| m.file.name == PRELUDE_NAME);
         (
             Program {
@@ -701,6 +867,7 @@ impl Program {
         m.scope
             .get(name)
             .or_else(|| m.imports.get(name))
+            .or_else(|| m.inherit.iter().find_map(|&b| self.modules[b].scope.get(name).or_else(|| self.modules[b].imports.get(name))))
             .or_else(|| self.prelude.and_then(|p| self.modules[p].scope.get(name)))
             .copied()
     }

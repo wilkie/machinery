@@ -1811,7 +1811,13 @@ impl<'a> Gen<'a> {
         self.forms = self.plan_forms();
 
         // Enums.
+        // (Not another isa's: one that extends this, or that this extends,
+        // has its own of the same names.)
+        let foreign = |d: DefId| matches!(self.prog.item(d).decl, machine_sema::program::ItemDecl::Isa { isa, .. } if isa != self.isa.def);
         for e in &self.hir.enums {
+            if foreign(e.def) {
+                continue;
+            }
             let (_, t) = native(e.width, false);
             let mut s = format!("pub mod {} {{\n", ident(&e.name));
             for (n, v) in &e.variants {
@@ -1825,6 +1831,9 @@ impl<'a> Gen<'a> {
             self.out.push_str(SCHEDULE_THEN);
         }
         for b in &self.hir.bundles {
+            if foreign(b.def) {
+                continue;
+            }
             // Rust derives `Default` only for arrays of up to 32 elements.
             fn big(t: &Ty) -> bool {
                 match t {

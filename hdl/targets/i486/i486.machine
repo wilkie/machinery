@@ -1,0 +1,38 @@
+// The Intel 80486, as the 80386 and what it has more
+// (`research/i486`). As yet nothing more: the 386's own vectors, to show
+// that extending leaves the 386 as it was.
+
+use i386::{I386};
+
+isa I486: I386 {
+}
+
+vectors "../../../simulators/test/i386/SingleStepTests/v1_ex_real_mode/*.MOO.gz" on I486 {
+    format moo;
+    memory mem;
+    /// The capture rig has nothing on the I/O bus: reads float high.
+    open io = 0xFF;
+    /// Each trace starts at the jump to the instruction and ends at the
+    /// injected HLT's bus cycle, whose first clock belongs to no instruction.
+    harness_cycles 1;
+    reg cr0 = CR0;
+    reg cr3 = CR3;
+    reg eax = EAX;
+    reg ebx = EBX;
+    reg ecx = ECX;
+    reg edx = EDX;
+    reg esi = ESI;
+    reg edi = EDI;
+    reg ebp = EBP;
+    reg esp = ESP;
+    reg eip = EIP;
+    reg eflags = EFLAGS;
+    reg dr6 = DR6;
+    reg dr7 = DR7;
+    reg cs { load => CS = real_mode_segment(value, false); read => CS.selector; }
+    reg ds { load => DS = real_mode_segment(value, false); read => DS.selector; }
+    reg es { load => ES = real_mode_segment(value, false); read => ES.selector; }
+    reg fs { load => FS = real_mode_segment(value, false); read => FS.selector; }
+    reg gs { load => GS = real_mode_segment(value, false); read => GS.selector; }
+    reg ss { load => SS = real_mode_segment(value, true); read => SS.selector; }
+}

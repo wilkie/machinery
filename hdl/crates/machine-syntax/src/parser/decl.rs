@@ -573,18 +573,45 @@ impl Parser {
     fn parse_isa(&mut self, docs: Docs) -> PResult<IsaDecl> {
         let start = self.expect_word("isa")?;
         let name = self.expect_ident()?;
+        let base = if self.eat_punct(Punct::Colon) { Some(self.expect_ident()?) } else { None };
         self.expect_punct(Punct::LBrace)?;
         // A family declaration yields its instances in order (SPEC 11.2d).
         let groups = self.parse_items_until_rbrace(|p| {
+            p.isa_override = false;
+            p.isa_extend = false;
             let first = p.parse_isa_item()?;
             let mut v = vec![first];
             v.append(&mut p.family_extra);
-            Ok(v)
+            Ok((v, p.isa_override, p.isa_extend))
         })?;
-        let items = groups.into_iter().flatten().collect();
+        let (mut items, mut overrides, mut extends) = (Vec::new(), Vec::new(), Vec::new());
+        for (group, over, ext) in groups {
+            for item in group {
+                if over {
+                    overrides.push(items.len());
+                }
+                if ext {
+                    extends.push(items.len());
+                }
+                items.push(item);
+            }
+        }
+        if base.is_none() {
+            if let Some(i) = overrides.first().or(extends.first()) {
+                let _ = i;
+                self.diagnostics.push(crate::diagnostics::Diagnostic::error(
+                    "E0001",
+                    name.span,
+                    "`override` and a `register` with no type are for an isa that extends another (`isa I486: I386`)",
+                ));
+            }
+        }
         Ok(IsaDecl {
             docs,
             name,
+            base,
+            overrides,
+            extends,
             items,
             span: start.to(self.prev_span()),
         })
@@ -592,6 +619,9 @@ impl Parser {
 
     fn parse_isa_item(&mut self) -> PResult<IsaItem> {
         let docs = self.take_docs();
+        if self.eat_word("override") {
+            self.isa_override = true;
+        }
         let start = self.cur_span();
         if self.at_kw(Keyword::Const) {
             return Ok(IsaItem::Const(self.parse_const(docs)?));
@@ -626,8 +656,14 @@ impl Parser {
             "register" => {
                 self.advance();
                 let name = self.expect_ident()?;
-                self.expect_punct(Punct::Colon)?;
-                let ty = self.parse_type()?;
+                // (No type: more fields of the base's register.)
+                let ty = if self.at_punct(Punct::LBrace) {
+                    self.isa_extend = true;
+                    Type { kind: TypeKind::Bool, span: name.span }
+                } else {
+                    self.expect_punct(Punct::Colon)?;
+                    self.parse_type()?
+                };
                 let mut fields = Vec::new();
                 let mut views = Vec::new();
                 if self.at_punct(Punct::LBrace) {

@@ -108,6 +108,11 @@ The other way, one isa with a parameter (`isa X86<const LEVEL>`), puts
 prefer extending: the 386 stays as it is, and a Pentium later extends
 the 486 the same way.
 
+Built (2026-11-26, stage 1; SPEC 11.0b): by putting the base's items
+and the extension's together before anything is checked, so that the
+checker and the generator see an isa like any other. `I486` is in
+`targets/i486/i486.machine`, with nothing in it yet.
+
 ## Timing
 
 **There are no measured traces.** The 286's and 386's tables are

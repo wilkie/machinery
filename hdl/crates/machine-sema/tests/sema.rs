@@ -2390,3 +2390,42 @@ fn a_trailing_if_or_match_is_the_block_value() {
         &[],
     );
 }
+
+#[test]
+fn an_isa_extends_another() {
+    let base = isa("fn by() -> u8 { return 1; }\ninstruction Inc { mnemonic \"inc\"; encoding { opcode 0x01; } semantics { AL = AL + by(); } }");
+    let ext = |name: &str, body: &str| format!("{base}\nisa {name}: T {{\n{body}\n}}");
+    // Nothing more; a register's fields; a register, a fn, an instruction;
+    // an override, which the base's code then calls.
+    assert_codes(&ext("E", ""), &[]);
+    assert_codes(&ext("E", "register F { XF: u1 @ 3; }\nfn f() -> u1 { return XF; }"), &[]);
+    assert_codes(&ext("E", "register Q: u8;\noverride fn by() -> u8 { Q = Q + 1; return 2; }\ninstruction Dec { mnemonic \"dec\"; encoding { opcode 0x02; } semantics { AL = AL - by(); } }"), &[]);
+    let c = check_src(&ext("E", "instruction Dec { mnemonic \"dec\"; encoding { opcode 0x02; } semantics { } }"));
+    let count = |n: &str| c.hir.isas.iter().find(|i| i.name == n).map(|i| i.instructions.len());
+    assert_eq!(count("E"), count("T").map(|n| n + 1));
+    // A name of the base's with no `override`; an `override` of nothing; a
+    // register that is not there; a field that is.
+    assert_codes(&ext("E", "fn by() -> u8 { return 2; }"), &["E1001"]);
+    assert_codes(&ext("E", "override fn nothing() -> u8 { return 2; }"), &["E1002"]);
+    assert_codes(&ext("E", "register NOPE { X: u1 @ 0; }"), &["E1002"]);
+    assert_codes(&ext("E", "register F { CF: u1 @ 3; }"), &["E1001"]);
+    // No such isa; a circle; `override` where nothing is extended.
+    assert_codes(&format!("{base}\nisa E: Nowhere {{ }}"), &["E1002"]);
+    assert_codes(&format!("{base}\nisa A: B {{ }}\nisa B: A {{ }}"), &["E1013"]);
+    assert_codes(&isa("override fn f() -> u8 { return 1; }"), &["E0001"]);
+    // An extension of an extension.
+    assert_codes(&format!("{}\nisa G: E {{ override fn by() -> u8 {{ return 3; }} }}", ext("E", "override fn by() -> u8 { return 2; }")), &[]);
+}
+
+#[test]
+fn an_extending_isa_sees_what_its_base_s_module_names() {
+    let base = format!("enum Kind : u2 {{ A, B, C }}\n{}", isa("fn k() -> Kind { return Kind::B; }"));
+    let two = |ext: &str| {
+        let c = check_files(vec![SourceFile::new("base.machine", &base), SourceFile::new("ext.machine", ext)]);
+        codes(&c).into_iter().map(|s| s.to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(two("use base::{T};\nisa E: T { fn j() -> Kind { return k(); } }"), Vec::<String>::new());
+    // Its own of a name the base's items use would change what they mean.
+    // (Said first; what the base's items then fail at follows.)
+    assert_eq!(two("use base::{T};\nenum Kind : u1 { X, Y }\nisa E: T { }").first().map(String::as_str), Some("E1001"));
+}

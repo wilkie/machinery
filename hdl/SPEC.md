@@ -972,6 +972,55 @@ flag it reads. The hidden registers are registers: a fault's discarded
 writes include them. The rewrite is of the checked program, before the
 backends (`machine_sema::lazy`).
 
+### 11.0b An isa that extends another
+
+```
+isa I486: I386 {
+    register CR0 { NE: u1 @ 5; WP: u1 @ 16; }       // more fields of the 386's CR0
+    register TR3: u32;                              // a register more
+    instruction Bswap { ... }                       // an instruction more
+    override fn user_fault(...) -> bool { ... }     // in place of the 386's
+}
+```
+
+An isa that names another after its own name has everything the other
+has: its spaces, registers, mode, faults, fns, operands and operand
+kinds, instructions, prefixes, latches and instruction stream. Its own
+items then:
+
+- A `register` with no type adds its fields and views to the base's
+  register of that name. It cannot change the width, and a field or
+  view of a name the register has is defined twice, an error.
+- An item said with `override` stands in place of the base's of that
+  name and kind (every instance of a family, section 11.2d). The
+  base's own items that name it now mean the new one: a fn the 386's
+  page walk calls, overridden, is called by that walk in the 486. An
+  `override` of nothing is an error. An `istream` needs no `override`:
+  there is one, the extending isa's if it says one.
+- Any other item is added. One of a name the base has, with no
+  `override`, is defined twice, an error: nothing of the base's is
+  replaced without saying so.
+
+The extending isa is an isa of its own from there: the base is not
+changed, and both may be built, tested and run against vectors from one
+program. Nothing declared **on** an isa is inherited: a `timing on` or
+`schedules on` table, `vectors`, `test`s and `conformance` name one isa
+and are that isa's alone (the 486's timing is not the 386's; an
+instruction it has from the 386 with no entry of its own is reported as
+any is).
+
+The base may be in another module, named with `use`. Its items were
+written against that module's names (its units, enums, constants, and
+what it imports), and still mean them: those names are in scope in the
+extending isa's module too. If that module defines or imports another
+thing under one of those names, the base's items would change their
+meaning silently, so that is an error.
+
+An isa may extend one that extends another; a circle is an error.
+Diagnostics in an inherited item are reported in the extending isa's
+module, with the base's span (a known shortcoming: the text shown is
+the wrong file's).
+
 ### 11.1 Address translation and faults
 
 ```

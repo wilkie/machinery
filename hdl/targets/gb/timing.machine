@@ -10,8 +10,8 @@
 // way).
 //
 // HALT and STOP's entries are the traces' (two idle cycles after the
-// fetch): what a halted processor then does is the board's. Interrupts
-// are not taken yet, so the table has no `interrupt` entry.
+// fetch). An interrupt is five cycles: two idle, the two pushes, and the
+// jump.
 
 use sm83::{SM83};
 
@@ -39,6 +39,9 @@ timing on SM83 {
     Reti => 1;
     Rst => 1;
     Halt => 2;
+    /// An interrupt taken: three cycles beside its two pushes. A halted
+    /// processor that only wakes takes none here.
+    interrupt => if WOKE == 1 { 0 } else { 3 };
     Stop => 2;
     // No internal cycle: the transfers are all of it.
     Ld_r_r => 0;

@@ -1,0 +1,391 @@
+// A Game Boy (DMG): the SM83 on its bus with the machine's memories and
+// registers (`research/gameboy`).
+//
+// One crystal, 4.194304 MHz; the processor's machine cycle is four of
+// its clocks, and every bus transfer is one machine cycle. The bus here
+// is clocked by the machine cycle.
+//
+// As yet: the processor with its interrupts, work and high RAM, a
+// cartridge of ROM alone, the timer, the serial port (to nowhere: what
+// it sends is kept for the host to read, which is how the test ROMs
+// report), the joypad, and in place of the video chip a stand-in that
+// counts lines and holds video memory (`GbLcdStub`). No sound yet, and
+// no boot ROM: a host starts the machine in the state the boot ROM
+// leaves (PC 0100h; `gb_test.rs`).
+
+use sm83::{SM83};
+
+/// The one address space (the bus's transactions name it for the
+/// system's address ranges).
+enum Space : u1 { Mem, None }
+
+bus GbBus {
+    clock clk;
+    wires {
+        addr: u16  driven_by Master;
+        data: u8   shared;
+        rd:   bool driven_by Master;
+        wr:   bool driven_by Master;
+        ready: bool wired_and;
+    }
+    roles { Master; Slave; }
+
+    /// A transfer is a machine cycle.
+    transaction read(space: Space, addr: u16) -> (data: u8) {
+        Master {
+            cycle { addr = addr; rd = true; let v = data; return v; }
+            wait until ready;
+        }
+    }
+    transaction write(space: Space, addr: u16, data: u8) {
+        Master {
+            cycle { addr = addr; wr = true; data = data; }
+            wait until ready;
+        }
+    }
+}
+
+/// The five interrupt requests: vertical blank, STAT, the timer, the
+/// serial port, the joypad. A device keeps what it has requested until
+/// the processor takes it, which it does before every instruction and
+/// whenever the program reads the flags: so a request is seen at the
+/// machine cycle it is made, not at the instruction's end (the device is
+/// brought up to that cycle to answer). Each device answers for its own
+/// line and declines the others.
+bus GbIrq {
+    clock clk;
+    wires { ir: [bool; 5] driven_by Device; ready: bool wired_and; }
+    roles { Controller; Device; }
+    transaction take(line: u3) -> (raised: bool) {
+        Controller {
+            wait until ready;
+        }
+    }
+}
+
+/// The processor, with the interrupt flags (FF0Fh) and enables (FFFFh)
+/// that are part of the chip.
+component CpuSm83 {
+    isa SM83;
+    ports {
+        bus bus: GbBus::Master;
+        bus ir: GbIrq::Controller;
+    }
+    model {
+        state iflag: u8 = 0;
+        state ie: u8 = 0;
+
+        /// What the devices have requested since last asked, into the flags.
+        fn gather() {
+            for n in 0..5 {
+                if ir.take(line: n as u3).raised { iflag = iflag | ((1 as u8) << (n as u8)); }
+            }
+        }
+        on irq() -> u8 { gather(); return iflag & ie & 0x1F; }
+        on irq_ack(n: u8) { iflag = iflag & ~((1 as u8) << n); }
+
+        // (The two registers answer in the processor; the bus cycle is
+        // made all the same.)
+        on mem.read_u8(addr: u16) -> u8 {
+            let v = bus.read(space: Space::Mem, addr: addr).data;
+            if addr == 0xFF0F { gather(); }
+            return if addr == 0xFF0F { iflag | 0xE0 } else if addr == 0xFFFF { ie } else { v };
+        }
+        on mem.write_u8(addr: u16, data: u8) {
+            bus.write(space: Space::Mem, addr: addr, data: data);
+            if addr == 0xFF0F { gather(); iflag = data & 0x1F; }
+            if addr == 0xFFFF { ie = data; }
+        }
+    }
+}
+
+/// 8 KB of work RAM at C000h, seen again from E000h to FDFFh.
+component GbRam {
+    ports { bus port: GbBus::Slave; }
+    model {
+        mem cells: [u8; 0x2000] { direct: port(addr & 0x1FFF), wait: 0 };
+        on port.read(space: Space, addr: u16) -> (data: u8, wait: u8) { return (data: cells[addr & 0x1FFF], wait: 0); }
+        on port.write(space: Space, addr: u16, data: u8) -> (wait: u8) { cells[addr & 0x1FFF] = data; return (wait: 0); }
+    }
+}
+
+/// The 127 bytes of high RAM at FF80h.
+component GbHighRam {
+    ports { bus port: GbBus::Slave; }
+    model {
+        mem cells: [u8; 0x80] { direct: port(addr & 0x7F), wait: 0 };
+        on port.read(space: Space, addr: u16) -> (data: u8, wait: u8) { return (data: cells[addr & 0x7F], wait: 0); }
+        on port.write(space: Space, addr: u16, data: u8) -> (wait: u8) { cells[addr & 0x7F] = data; return (wait: 0); }
+    }
+}
+
+/// A cartridge of ROM alone: 32 KB at 0000h. Writes are not answered.
+component GbCartRom {
+    ports { bus port: GbBus::Slave; }
+    model {
+        mem cells: [u8; 0x8000] { direct: port(addr & 0x7FFF), wait: 0, read_only, media };
+        on port.read(space: Space, addr: u16) -> (data: u8, wait: u8) { return (data: cells[addr & 0x7FFF], wait: 0); }
+        on port.write(space: Space, addr: u16, data: u8) -> (wait: u8) { return (wait: 0); }
+    }
+}
+
+/// The timer (FF04h to FF07h): a 16-bit divider of the crystal, whose
+/// upper byte is DIV, and TIMA, which counts falling edges of one of the
+/// divider's bits while TAC enables it, reloads from TMA when it
+/// overflows and interrupts. Writing DIV clears the whole divider (which
+/// is itself a falling edge when the chosen bit was set). The reload and
+/// the interrupt come a machine cycle after the overflow.
+component GbTimer {
+    ports {
+        bus port: GbBus::Slave;
+        bus irq: GbIrq::Device;
+    }
+    model {
+        state div: u16 = 0;
+        state tima: u8 = 0;
+        state tma: u8 = 0;
+        state tac: u8 = 0;
+        /// TIMA overflowed in the last cycle: it reloads in this one.
+        state reload: bool = false;
+        state raised: bool = false;
+
+        on irq.take(line: u3) -> (raised: bool, wait: u8) {
+            if line != 2 { decline; }
+            let r = raised;
+            raised = false;
+            return (raised: r, wait: 0);
+        }
+
+        /// The divider's bit TAC chooses, and it with the enable.
+        fn bit() -> u16 { return match tac & 3 { 0 => 9, 1 => 3, 2 => 5, _ => 7 }; }
+        fn input() -> bool { return (tac & 4) != 0 && ((div >> bit()) & 1) == 1; }
+        fn count() {
+            tima = tima + 1;
+            if tima == 0 { reload = true; }
+        }
+
+        on tick (n: u32) -> u32 {
+            let mut left = n;
+            while left > 0 {
+                if reload { reload = false; tima = tma; raised = true; }
+                let was = input();
+                div = div + 4;
+                if was && !input() { count(); }
+                left = left - 1;
+            }
+            // (The cycles to the next overflow's interrupt; a write that
+            // changes it is an access, which brings the timer up first.)
+            if reload { return 1; }
+            if (tac & 4) == 0 { return 0xFFFFFFFF; }
+            let period: u32 = ((2 as u32) << (bit() as u32)) >> 2;
+            let phase: u32 = ((div as u32) >> 2) & (period - 1);
+            return (0xFF - (tima as u32)) * period + (period - phase) + 1;
+        }
+
+        on port.read(space: Space, addr: u16) -> (data: u8, wait: u8) {
+            let v: u8 = match addr & 3 { 0 => (div >> 8) as u8, 1 => tima, 2 => tma, _ => tac | 0xF8 };
+            return (data: v, wait: 0);
+        }
+        on port.write(space: Space, addr: u16, data: u8) -> (wait: u8) {
+            let was = input();
+            match addr & 3 {
+                0 => { div = 0; }
+                1 => { tima = data; reload = false; }
+                2 => { tma = data; }
+                _ => { tac = data & 7; }
+            }
+            if was && !input() { count(); }
+            return (wait: 0);
+        }
+    }
+}
+
+/// The serial port (FF01h, FF02h), with nothing at the other end: a
+/// byte sent by the machine's own clock (8,192 bits a second) goes out,
+/// ones come in, and the interrupt follows the eighth bit. What was
+/// sent is kept for the host.
+component GbSerial {
+    ports {
+        bus port: GbBus::Slave;
+        bus irq: GbIrq::Device;
+    }
+    model {
+        state sb: u8 = 0;
+        state sc: u8 = 0;
+        /// Machine cycles left of a transfer (128 a bit).
+        state left: u32 = 0;
+        /// The bytes sent, and how many (the last 4,096 are kept).
+        mem sent: [u8; 4096];
+        state count: u32 = 0;
+        state raised: bool = false;
+
+        on irq.take(line: u3) -> (raised: bool, wait: u8) {
+            if line != 3 { decline; }
+            let r = raised;
+            raised = false;
+            return (raised: r, wait: 0);
+        }
+
+        on tick (n: u32) -> u32 {
+            if left == 0 { return 0xFFFFFFFF; }
+            if n >= left {
+                left = 0;
+                sb = 0xFF;
+                sc = sc & 0x7F;
+                raised = true;
+                return 0xFFFFFFFF;
+            }
+            left = left - n;
+            return left;
+        }
+        on port.read(space: Space, addr: u16) -> (data: u8, wait: u8) {
+            return (data: if (addr & 1) == 1 { sb } else { sc | 0x7E }, wait: 0);
+        }
+        on port.write(space: Space, addr: u16, data: u8) -> (wait: u8) {
+            if (addr & 1) == 1 { sb = data; return (wait: 0); }
+            sc = data;
+            if (data & 0x81) == 0x81 {
+                sent[count & 0xFFF] = sb;
+                count = count + 1;
+                left = 1024;
+            }
+            return (wait: 0);
+        }
+    }
+}
+
+/// The joypad (FF00h): two rows of four keys, read low when pressed
+/// while their row's select bit is low. The host sets `keys`: bits 0 to
+/// 3 right, left, up, down; 4 to 7 A, B, select, start.
+component GbJoypad {
+    ports {
+        bus port: GbBus::Slave;
+        bus irq: GbIrq::Device;
+    }
+    model {
+        state select: u8 = 0x30;
+        state keys: u8 = 0;
+
+        /// (No interrupt yet: the host sets the keys, and nothing here
+        /// sees them go down.)
+        on irq.take(line: u3) -> (raised: bool, wait: u8) {
+            if line != 4 { decline; }
+            return (raised: false, wait: 0);
+        }
+
+        on port.read(space: Space, addr: u16) -> (data: u8, wait: u8) {
+            let pad: u8 = if (select & 0x10) == 0 { keys & 0x0F } else { 0 };
+            let buttons: u8 = if (select & 0x20) == 0 { keys >> 4 } else { 0 };
+            return (data: 0xC0 | select | (~(pad | buttons) & 0x0F), wait: 0);
+        }
+        on port.write(space: Space, addr: u16, data: u8) -> (wait: u8) { select = data & 0x30; return (wait: 0); }
+    }
+}
+
+/// In place of the video chip, until it is described: video memory and
+/// OAM as plain memory, the registers kept as written, and a line
+/// counter (114 machine cycles a line, 154 lines) that gives LY, the
+/// modes in STAT by position in the line, and the vertical blank and
+/// STAT interrupts. Nothing is drawn.
+component GbLcdStub {
+    ports {
+        bus port: GbBus::Slave;
+        bus irq: GbIrq::Device;
+    }
+    model {
+        mem vram: [u8; 0x2000];
+        mem oam: [u8; 0xA0];
+        state regs: [u8; 16];
+        /// The machine cycle within the line, and the line.
+        state at: u32 = 0;
+        state line: u8 = 0;
+        state raised_vblank: bool = false;
+        state raised_stat: bool = false;
+
+        on irq.take(line: u3) -> (raised: bool, wait: u8) {
+            if line > 1 { decline; }
+            let r = if line == 0 { raised_vblank } else { raised_stat };
+            if line == 0 { raised_vblank = false; } else { raised_stat = false; }
+            return (raised: r, wait: 0);
+        }
+
+        fn on_() -> bool { return (regs[0] & 0x80) != 0; }
+        fn mode() -> u8 {
+            return if line >= 144 { 1 } else if at < 20 { 2 } else if at < 63 { 3 } else { 0 };
+        }
+        fn stat() -> u8 {
+            let same: u8 = if line == regs[5] { 4 } else { 0 };
+            return 0x80 | (regs[1] & 0x78) | same | (if on_() { mode() } else { 0 });
+        }
+
+        on tick (n: u32) -> u32 {
+            if !on_() { at = 0; line = 0; return 0xFFFFFFFF; }
+            let mut left = n;
+            while left > 0 {
+                let step: u32 = if left < 114 - at { left } else { 114 - at };
+                at = at + step;
+                left = left - step;
+                if at == 114 {
+                    at = 0;
+                    line = if line == 153 { 0 } else { line + 1 };
+                    if line == 144 {
+                        raised_vblank = true;
+                        if (regs[1] & 0x10) != 0 { raised_stat = true; }
+                    }
+                    if line == regs[5] && (regs[1] & 0x40) != 0 { raised_stat = true; }
+                }
+            }
+            return 114 - at;
+        }
+
+        on port.read(space: Space, addr: u16) -> (data: u8, wait: u8) {
+            if addr < 0xA000 { return (data: vram[addr & 0x1FFF], wait: 0); }
+            if addr < 0xFF00 { return (data: if addr < 0xFEA0 { oam[addr & 0xFF] } else { 0xFF }, wait: 0); }
+            let r = addr & 0x0F;
+            return (data: if r == 1 { stat() } else if r == 4 { line } else if r > 11 { 0xFF } else { regs[r] }, wait: 0);
+        }
+        on port.write(space: Space, addr: u16, data: u8) -> (wait: u8) {
+            if addr < 0xA000 { vram[addr & 0x1FFF] = data; return (wait: 0); }
+            if addr < 0xFF00 { if addr < 0xFEA0 { oam[addr & 0xFF] = data; } return (wait: 0); }
+            let r = addr & 0x0F;
+            if r != 4 { regs[r] = data; }
+            return (wait: 0);
+        }
+    }
+}
+
+/// A Game Boy with a cartridge of ROM alone.
+system GameBoy {
+    clock osc: 4.194304 MHz;
+    clock mclk = osc / 4;
+
+    component cpu: CpuSm83 @ mclk;
+    component cart: GbCartRom;
+    component ram: GbRam;
+    component hram: GbHighRam;
+    component timer: GbTimer @ mclk;
+    component serial: GbSerial @ mclk;
+    component joypad: GbJoypad;
+    component lcd: GbLcdStub @ mclk;
+
+    bus bus: GbBus @ mclk {
+        master cpu.bus;
+        slave cart.port @ mem 0x0000..=0x7FFF;
+        slave lcd.port @ mem 0x8000..=0x9FFF, mem 0xFE00..=0xFEFF, mem 0xFF40..=0xFF4F;
+        slave ram.port @ mem 0xC000..=0xFDFF;
+        slave joypad.port @ mem 0xFF00..=0xFF00;
+        slave serial.port @ mem 0xFF01..=0xFF02;
+        slave timer.port @ mem 0xFF04..=0xFF07;
+        slave hram.port @ mem 0xFF80..=0xFFFE;
+    }
+    bus irq: GbIrq @ mclk {
+        master cpu.ir;
+        slave lcd.irq;
+        slave timer.irq;
+        slave serial.irq;
+        slave joypad.irq;
+    }
+
+    /// The reference: the model as described.
+    profile reference { default: model; }
+}

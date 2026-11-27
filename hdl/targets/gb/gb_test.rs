@@ -20,8 +20,8 @@ fn roms() -> Option<std::path::PathBuf> {
 /// The machine as the boot ROM leaves it, with `rom` in the cartridge.
 fn boot(rom: &[u8]) -> System {
     let mut sys = System::new();
-    let n = rom.len().min(0x8000);
-    sys.board().cart.cells[..n].copy_from_slice(&rom[..n]);
+    let n = rom.len().min(0x800000);
+    sys.board().cart.rom[..n].copy_from_slice(&rom[..n]);
     sys.reset();
     let r = &mut sys.cpu.r;
     r.AF = 0x01B0; r.BC = 0x0013; r.DE = 0x00D8; r.HL = 0x014D; r.SP = 0xFFFE; r.PC = 0x0100;
@@ -148,12 +148,28 @@ fn mooneye() {
         "timer/tim10_div_trigger", "timer/tim11", "timer/tim11_div_trigger", "timer/tima_reload",
         "timer/tima_write_reloading", "timer/tma_write_reloading",
     ];
+    moon("acceptance", PASS);
+}
+
+/// The suite's mapper tests (`emulator-only`): MBC1's registers, its
+/// modes and its sizes of ROM and RAM, and MBC5's sizes. (Not its
+/// multicart, and not MBC2, which is not described.)
+#[test]
+fn mooneye_mappers() {
+    moon("emulator-only", &[
+        "mbc1/bits_bank1", "mbc1/bits_bank2", "mbc1/bits_mode", "mbc1/bits_ramg", "mbc1/ram_256kb", "mbc1/ram_64kb",
+        "mbc1/rom_16Mb", "mbc1/rom_1Mb", "mbc1/rom_2Mb", "mbc1/rom_4Mb", "mbc1/rom_512kb", "mbc1/rom_8Mb",
+        "mbc5/rom_16Mb", "mbc5/rom_1Mb", "mbc5/rom_2Mb", "mbc5/rom_32Mb", "mbc5/rom_4Mb", "mbc5/rom_512kb", "mbc5/rom_64Mb", "mbc5/rom_8Mb",
+    ]);
+}
+
+fn moon(part: &str, pass: &[&str]) {
     let root = match std::env::var_os("MOONEYE") {
-        Some(d) => std::path::PathBuf::from(d),
+        Some(d) => std::path::PathBuf::from(d).join(part),
         None => {
             let found = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().find_map(|a| {
                 let d = a.join("media").join("cache").join("mooneye");
-                std::fs::read_dir(&d).ok()?.filter_map(|e| e.ok()).map(|e| e.path().join("acceptance")).find(|p| p.is_dir())
+                std::fs::read_dir(&d).ok()?.filter_map(|e| e.ok()).map(|e| e.path().join(part)).find(|p| p.is_dir())
             });
             match found {
                 Some(d) => d,
@@ -162,12 +178,17 @@ fn mooneye() {
         }
     };
     let mut failed = Vec::new();
-    for name in PASS {
+    for name in pass {
         let Ok(rom) = std::fs::read(root.join(format!("{name}.gb"))) else { return eprintln!("mooneye: no {name}; skipping") };
         let mut sys = boot(&rom);
         // (The divider as the boot ROM leaves it.)
         sys.board().timer.div = 0xABCC;
-        let at_end = |s: &mut System| { let pc = s.cpu.r.PC as usize; pc < 0x8000 && s.board().cart.cells[pc] == 0x40 };
+        let at_end = |s: &mut System| {
+            let pc = s.cpu.r.PC as usize;
+            let c = &s.board().cart;
+            let at = if pc < 0x4000 { pc } else { ((c.bank as usize & c.rom_mask as usize) << 14) | (pc & 0x3FFF) };
+            pc < 0x8000 && c.rom[at] == 0x40
+        };
         let mut done = false;
         while sys.seconds() < 30.0 && !done {
             sys.run_until(200_000, |s| at_end(s)).unwrap();

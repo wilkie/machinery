@@ -6,7 +6,7 @@
 // is clocked by the machine cycle.
 //
 // As yet: the processor with its interrupts, work and high RAM, a
-// cartridge of ROM alone, the timer, the serial port (to nowhere: what
+// cartridge (ROM alone, MBC1, MBC3 or MBC5), the timer, the serial port (to nowhere: what
 // it sends is kept for the host to read, which is how the test ROMs
 // report), the joypad, and the video chip, a dot at a time. No sound yet, and
 // no boot ROM: a host starts the machine in the state the boot ROM
@@ -142,14 +142,89 @@ component GbHighRam {
     }
 }
 
-/// A cartridge of ROM alone: 32 KB at 0000h. Writes are not answered.
-component GbCartRom {
+/// A cartridge: ROM alone, or ROM and RAM behind one of the three common
+/// mappers, by the type its header gives (byte 0147h; read when the
+/// machine is reset, with the sizes at 0148h and 0149h).
+///
+/// - ROM alone: 32 KB at 0000h.
+/// - MBC1: a 5-bit bank register (0 reads as 1) for 4000h to 7FFFh, a
+///   2-bit one that is the ROM bank's upper bits or, in its second mode,
+///   the RAM bank and the bank at 0000h; up to 2 MB of ROM, 32 KB of RAM.
+/// - MBC3: a 7-bit ROM bank (0 as 1), four RAM banks, and a clock whose
+///   registers are kept as written here: it does not run.
+/// - MBC5: a 9-bit ROM bank (0 is 0), sixteen RAM banks; up to 8 MB.
+///
+/// RAM answers only while it is enabled (0Ah written below 2000h).
+/// Whether a battery keeps it is the host's affair: `ram` is its to save.
+component GbCart {
     ports { bus port: GbBus::Slave; }
     model {
-        mem cells: [u8; 0x8000] { direct: port(addr & 0x7FFF), wait: 0, read_only, media };
-        on port.read(space: Space, addr: u16) -> (data: u8, wait: u8) { return (data: cells[addr & 0x7FFF], wait: 0); }
-        on port.peek(space: Space, addr: u16) -> (data: u8, wait: u8) { return (data: cells[addr & 0x7FFF], wait: 0); }
-        on port.write(space: Space, addr: u16, data: u8) -> (wait: u8) { return (wait: 0); }
+        mem rom: [u8; 0x800000] { media };
+        mem ram: [u8; 0x20000];
+        /// 0 ROM alone, 1 MBC1, 3 MBC3, 5 MBC5.
+        state kind: u8 = 0;
+        /// The ROM's size in 16 KB banks less one, and the RAM's in bytes
+        /// less one (0: none).
+        state rom_mask: u32 = 1;
+        state ram_mask: u32 = 0;
+        state ram_on: bool = false;
+        state bank: u16 = 1;
+        state upper: u8 = 0;
+        state mode: u8 = 0;
+        state rtc: [u8; 5];
+
+        on reset {
+            let t = rom[0x147];
+            kind = if t == 0 { 0 } else if t <= 3 { 1 } else if t >= 0x0F && t <= 0x13 { 3 } else if t >= 0x19 && t <= 0x1E { 5 } else { 0 };
+            let n = rom[0x148];
+            rom_mask = if n <= 8 { ((2 as u32) << (n as u32)) - 1 } else { 1 };
+            let r = rom[0x149];
+            ram_mask = if r == 2 { 0x1FFF } else if r == 3 { 0x7FFF } else if r == 4 { 0x1FFFF } else if r == 5 { 0xFFFF } else { 0 };
+            ram_on = false; bank = 1; upper = 0; mode = 0;
+        }
+
+        /// The ROM bank at 0000h and at 4000h.
+        fn low_bank() -> u32 {
+            return if kind == 1 && mode == 1 { ((upper as u32) << 5) & rom_mask } else { 0 };
+        }
+        fn high_bank() -> u32 {
+            let b: u32 = if kind == 1 { ((upper as u32) << 5) | (bank as u32) } else { bank as u32 };
+            return b & rom_mask;
+        }
+        fn ram_at(addr: u16) -> u32 {
+            let b: u32 = if kind == 1 { (if mode == 1 { upper as u32 } else { 0 }) } else { (upper & 0x0F) as u32 };
+            return ((b << 13) | ((addr & 0x1FFF) as u32)) & ram_mask;
+        }
+        fn get(addr: u16) -> u8 {
+            if addr < 0x4000 { return rom[(low_bank() << 14) | (addr as u32)]; }
+            if addr < 0x8000 { return rom[(high_bank() << 14) | ((addr & 0x3FFF) as u32)]; }
+            if !ram_on { return 0xFF; }
+            if kind == 3 && upper >= 8 { return if upper <= 0x0C { rtc[upper - 8] } else { 0xFF }; }
+            return if ram_mask == 0 { 0xFF } else { ram[ram_at(addr)] };
+        }
+
+        on port.read(space: Space, addr: u16) -> (data: u8, wait: u8) { return (data: get(addr), wait: 0); }
+        on port.peek(space: Space, addr: u16) -> (data: u8, wait: u8) { return (data: get(addr), wait: 0); }
+        on port.write(space: Space, addr: u16, data: u8) -> (wait: u8) {
+            if addr >= 0xA000 {
+                if !ram_on { return (wait: 0); }
+                if kind == 3 && upper >= 8 { if upper <= 0x0C { rtc[upper - 8] = data; } return (wait: 0); }
+                if ram_mask != 0 { ram[ram_at(addr)] = data; }
+                return (wait: 0);
+            }
+            if kind == 0 { return (wait: 0); }
+            if addr < 0x2000 { ram_on = (data & 0x0F) == 0x0A; return (wait: 0); }
+            if addr < 0x4000 {
+                if kind == 1 { let b = data & 0x1F; bank = if b == 0 { 1 } else { b as u16 }; }
+                else if kind == 3 { let b = data & 0x7F; bank = if b == 0 { 1 } else { b as u16 }; }
+                else if addr < 0x3000 { bank = (bank & 0x100) | (data as u16); }
+                else { bank = (bank & 0x0FF) | (((data & 1) as u16) << 8); }
+                return (wait: 0);
+            }
+            if addr < 0x6000 { upper = if kind == 1 { data & 3 } else { data & 0x0F }; return (wait: 0); }
+            if kind == 1 { mode = data & 1; }
+            return (wait: 0);
+        }
     }
 }
 
@@ -682,13 +757,13 @@ component GbPpu {
     }
 }
 
-/// A Game Boy with a cartridge of ROM alone.
+/// A Game Boy and its cartridge.
 system GameBoy {
     clock osc: 4.194304 MHz;
     clock mclk = osc / 4;
 
     component cpu: CpuSm83 @ mclk;
-    component cart: GbCartRom;
+    component cart: GbCart;
     component ram: GbRam;
     component hram: GbHighRam;
     component timer: GbTimer @ mclk;
@@ -699,7 +774,7 @@ system GameBoy {
     bus bus: GbBus @ mclk {
         master cpu.bus;
         master lcd.dma;
-        slave cart.port @ mem 0x0000..=0x7FFF;
+        slave cart.port @ mem 0x0000..=0x7FFF, mem 0xA000..=0xBFFF;
         slave lcd.port @ mem 0x8000..=0x9FFF, mem 0xFE00..=0xFEFF, mem 0xFF40..=0xFF4F;
         slave ram.port @ mem 0xC000..=0xFDFF;
         slave joypad.port @ mem 0xFF00..=0xFF00;

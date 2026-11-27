@@ -122,6 +122,63 @@ fn dmg_acid2() {
     assert_eq!(wrong, 0, "{wrong} of 23040 dots differ from the reference");
 }
 
+/// Mooneye's acceptance tests (Joonas Javanainen's, MIT;
+/// `media/cache/mooneye/mts-*`, or `MOONEYE`): each ends at an `LD B,B`
+/// with the Fibonacci numbers in its registers when it passed. These
+/// are the ones that pass: the processor's and the interrupts' timing to
+/// the machine cycle, the timer and its quirks, OAM DMA and what the bus
+/// carries during it.
+///
+/// Not yet (of the DMG's): `oam_dma_start`, `ret_cc_timing`, the serial
+/// clock's alignment, the registers' values at boot beyond the
+/// processor's, and nine of the video chip's own timing tests (the
+/// modes' edges to the dot, the first line after the screen is turned
+/// on).
+#[test]
+fn mooneye() {
+    const PASS: &[&str] = &[
+        "add_sp_e_timing", "bits/mem_oam", "bits/reg_f", "bits/unused_hwio-GS", "boot_div-dmgABCmgb", "boot_regs-dmgABC",
+        "call_cc_timing", "call_cc_timing2", "call_timing", "call_timing2", "di_timing-GS", "div_timing", "ei_sequence",
+        "ei_timing", "halt_ime0_ei", "halt_ime0_nointr_timing", "halt_ime1_timing", "halt_ime1_timing2-GS",
+        "if_ie_registers", "instr/daa", "interrupts/ie_push", "intr_timing", "jp_cc_timing", "jp_timing",
+        "ld_hl_sp_e_timing", "oam_dma/basic", "oam_dma/reg_read", "oam_dma_restart", "oam_dma_timing", "pop_timing",
+        "ppu/intr_1_2_timing-GS", "ppu/intr_2_mode3_timing", "ppu/stat_irq_blocking", "push_timing", "rapid_di_ei",
+        "ret_timing", "reti_intr_timing", "reti_timing", "rst_timing", "timer/div_write", "timer/rapid_toggle",
+        "timer/tim00", "timer/tim00_div_trigger", "timer/tim01", "timer/tim01_div_trigger", "timer/tim10",
+        "timer/tim10_div_trigger", "timer/tim11", "timer/tim11_div_trigger", "timer/tima_reload",
+        "timer/tima_write_reloading", "timer/tma_write_reloading",
+    ];
+    let root = match std::env::var_os("MOONEYE") {
+        Some(d) => std::path::PathBuf::from(d),
+        None => {
+            let found = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().find_map(|a| {
+                let d = a.join("media").join("cache").join("mooneye");
+                std::fs::read_dir(&d).ok()?.filter_map(|e| e.ok()).map(|e| e.path().join("acceptance")).find(|p| p.is_dir())
+            });
+            match found {
+                Some(d) => d,
+                None => return eprintln!("mooneye: no ROMs; skipping"),
+            }
+        }
+    };
+    let mut failed = Vec::new();
+    for name in PASS {
+        let Ok(rom) = std::fs::read(root.join(format!("{name}.gb"))) else { return eprintln!("mooneye: no {name}; skipping") };
+        let mut sys = boot(&rom);
+        // (The divider as the boot ROM leaves it.)
+        sys.board().timer.div = 0xABCC;
+        let at_end = |s: &mut System| { let pc = s.cpu.r.PC as usize; pc < 0x8000 && s.board().cart.cells[pc] == 0x40 };
+        let mut done = false;
+        while sys.seconds() < 30.0 && !done {
+            sys.run_until(200_000, |s| at_end(s)).unwrap();
+            done = at_end(&mut sys);
+        }
+        let r = &sys.cpu.r;
+        if !(done && r.BC == 0x0305 && r.DE == 0x080D && r.HL == 0x1522) { failed.push(*name); }
+    }
+    assert!(failed.is_empty(), "failed: {failed:?}");
+}
+
 #[test]
 fn halt_bug() {
     // (This one reports on the screen alone: it is run for what it does

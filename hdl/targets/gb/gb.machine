@@ -68,6 +68,16 @@ bus GbIrq {
             wait until ready;
         }
     }
+    /// Whether OAM DMA has a bus in this cycle, which (video memory's,
+    /// or the other, the cartridge's and work RAM's), and the byte it is
+    /// moving: what the processor then reads from that bus, whatever it
+    /// asked for (the video chip answers; it too is brought up to the
+    /// cycle).
+    transaction dma() -> (busy: bool, data: u8, video: bool) {
+        Controller {
+            wait until ready;
+        }
+    }
 }
 
 /// The processor, with the interrupt flags (FF0Fh) and enables (FFFFh)
@@ -94,7 +104,11 @@ component CpuSm83 {
         // (The two registers answer in the processor; the bus cycle is
         // made all the same.)
         on mem.read_u8(addr: u16) -> u8 {
+            // (While OAM DMA runs the bus below FF00h carries its byte.)
             let v = bus.read(space: Space::Mem, addr: addr).data;
+            let d = ir.dma();
+            let video = addr >= 0x8000 && addr < 0xA000;
+            if addr < 0xFE00 && d.busy && d.video == video { return d.data; }
             if addr == 0xFF0F { gather(); }
             return if addr == 0xFF0F { iflag | 0xE0 } else if addr == 0xFFFF { ie } else { v };
         }
@@ -157,6 +171,9 @@ component GbTimer {
         state tac: u8 = 0;
         /// TIMA overflowed in the last cycle: it reloads in this one.
         state reload: bool = false;
+        /// It reloaded in this cycle: a write to TIMA now is lost, and
+        /// one to TMA goes to TIMA too.
+        state just: bool = false;
         state raised: bool = false;
 
         on irq.take(line: u3) -> (raised: bool, wait: u8) {
@@ -177,6 +194,7 @@ component GbTimer {
         on tick (n: u32) -> u32 {
             let mut left = n;
             while left > 0 {
+                just = reload;
                 if reload { reload = false; tima = tma; raised = true; }
                 let was = input();
                 div = div + 4;
@@ -200,8 +218,8 @@ component GbTimer {
             let was = input();
             match addr & 3 {
                 0 => { div = 0; }
-                1 => { tima = data; reload = false; }
-                2 => { tma = data; }
+                1 => { if !just { tima = data; reload = false; } }
+                2 => { tma = data; if just { tima = data; } }
                 _ => { tac = data & 7; }
             }
             if was && !input() { count(); }
@@ -391,10 +409,12 @@ component GbPpu {
         state wline: u8 = 0;
         state wdrew: bool = false;
 
-        /// OAM DMA: bytes left (with its start's delay), the dots within
-        /// a machine cycle.
+        /// OAM DMA: running (1), the dots within a machine cycle.
         state dma_left: u16 = 0;
         state dma_phase: u8 = 0;
+        state dma_byte: u8 = 0xFF;
+        /// Machine cycles since FF46h was written.
+        state dma_n: u16 = 0;
 
         fn on_() -> bool { return (lcdc & 0x80) != 0; }
         /// LY as read: on line 153 it reads 0 after four dots.
@@ -559,15 +579,24 @@ component GbPpu {
             fetch();
         }
 
-        /// OAM DMA, a byte a machine cycle after two cycles' delay.
+        /// OAM DMA: a machine cycle of it. The bus is its own from the
+        /// cycle after the write to FF46h for 160 cycles; a byte is
+        /// moved in each of the 160 after the first of those.
         fn dma_step() {
             dma_phase = (dma_phase + 1) & 3;
             if dma_phase != 0 { return; }
-            if dma_left <= 160 {
-                let i: u16 = 160 - dma_left;
-                oam[i] = dma.peek(space: Space::Mem, addr: ((dma_reg as u16) << 8) + i).data;
+            dma_n = dma_n + 1;
+            if dma_n >= 2 && dma_n <= 161 {
+                let i: u16 = dma_n - 2;
+                // (A source above DFFFh is read from the RAM below it.)
+                let page: u16 = if dma_reg >= 0xE0 { ((dma_reg & 0xDF) as u16) << 8 } else { (dma_reg as u16) << 8 };
+                dma_byte = if page >= 0x8000 && page < 0xA000 { vram[(page + i) & 0x1FFF] } else { dma.peek(space: Space::Mem, addr: page + i).data };
+                oam[i] = dma_byte;
             }
-            dma_left = dma_left - 1;
+            if dma_n >= 162 { dma_left = 0; }
+        }
+        on irq.dma() -> (busy: bool, data: u8, video: bool, wait: u8) {
+            return (busy: dma_left > 0 && dma_n >= 1 && dma_n <= 160, data: dma_byte, video: dma_reg >= 0x80 && dma_reg < 0xA0, wait: 0);
         }
 
         /// One dot.
@@ -605,7 +634,10 @@ component GbPpu {
         /// Video memory is the chip's while it draws; OAM while it scans
         /// or draws, or while DMA fills it.
         fn vram_free() -> bool { return !on_() || mode != 3; }
-        fn oam_free() -> bool { return (!on_() || mode < 2) && dma_left == 0; }
+        /// (A write is let through a cycle sooner than a read at DMA's
+        /// end: the tests' finding, in this model's cycles.)
+        fn oam_free() -> bool { return (!on_() || mode < 2) && !(dma_left > 0 && dma_n >= 1 && dma_n < 162); }
+        fn oam_open() -> bool { return (!on_() || mode < 2) && !(dma_left > 0 && dma_n >= 1 && dma_n < 161); }
 
         on port.peek(space: Space, addr: u16) -> (data: u8, wait: u8) {
             return (data: if addr < 0xA000 { vram[addr & 0x1FFF] } else { 0xFF }, wait: 0);
@@ -623,7 +655,7 @@ component GbPpu {
         }
         on port.write(space: Space, addr: u16, data: u8) -> (wait: u8) {
             if addr < 0xA000 { if vram_free() { vram[addr & 0x1FFF] = data; } return (wait: 0); }
-            if addr < 0xFF00 { if addr < 0xFEA0 && oam_free() { oam[addr & 0xFF] = data; } return (wait: 0); }
+            if addr < 0xFF00 { if addr < 0xFEA0 && oam_open() { oam[addr & 0xFF] = data; } return (wait: 0); }
             match addr & 0x0F {
                 0 => {
                     let was = on_();
@@ -636,7 +668,7 @@ component GbPpu {
                 2 => { scy = data; }
                 3 => { scx = data; }
                 5 => { lyc = data; }
-                6 => { dma_reg = data; dma_left = 162; dma_phase = 0; }
+                6 => { dma_reg = data; dma_left = 1; dma_n = 0; dma_phase = 0; }
                 7 => { bgp = data; }
                 8 => { obp0 = data; }
                 9 => { obp1 = data; }

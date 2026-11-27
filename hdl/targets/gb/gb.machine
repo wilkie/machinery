@@ -8,8 +8,7 @@
 // As yet: the processor with its interrupts, work and high RAM, a
 // cartridge of ROM alone, the timer, the serial port (to nowhere: what
 // it sends is kept for the host to read, which is how the test ROMs
-// report), the joypad, and in place of the video chip a stand-in that
-// counts lines and holds video memory (`GbLcdStub`). No sound yet, and
+// report), the joypad, and the video chip, a dot at a time. No sound yet, and
 // no boot ROM: a host starts the machine in the state the boot ROM
 // leaves (PC 0100h; `gb_test.rs`).
 
@@ -40,6 +39,14 @@ bus GbBus {
     transaction write(space: Space, addr: u16, data: u8) {
         Master {
             cycle { addr = addr; wr = true; data = data; }
+            wait until ready;
+        }
+    }
+    /// A read that takes no time of the bus's: OAM DMA's, which runs
+    /// beside the processor (the processor is kept to high RAM by the
+    /// program meanwhile, not by anything here).
+    transaction peek(space: Space, addr: u16) -> (data: u8) {
+        Master {
             wait until ready;
         }
     }
@@ -105,6 +112,7 @@ component GbRam {
     model {
         mem cells: [u8; 0x2000] { direct: port(addr & 0x1FFF), wait: 0 };
         on port.read(space: Space, addr: u16) -> (data: u8, wait: u8) { return (data: cells[addr & 0x1FFF], wait: 0); }
+        on port.peek(space: Space, addr: u16) -> (data: u8, wait: u8) { return (data: cells[addr & 0x1FFF], wait: 0); }
         on port.write(space: Space, addr: u16, data: u8) -> (wait: u8) { cells[addr & 0x1FFF] = data; return (wait: 0); }
     }
 }
@@ -115,6 +123,7 @@ component GbHighRam {
     model {
         mem cells: [u8; 0x80] { direct: port(addr & 0x7F), wait: 0 };
         on port.read(space: Space, addr: u16) -> (data: u8, wait: u8) { return (data: cells[addr & 0x7F], wait: 0); }
+        on port.peek(space: Space, addr: u16) -> (data: u8, wait: u8) { return (data: cells[addr & 0x7F], wait: 0); }
         on port.write(space: Space, addr: u16, data: u8) -> (wait: u8) { cells[addr & 0x7F] = data; return (wait: 0); }
     }
 }
@@ -125,6 +134,7 @@ component GbCartRom {
     model {
         mem cells: [u8; 0x8000] { direct: port(addr & 0x7FFF), wait: 0, read_only, media };
         on port.read(space: Space, addr: u16) -> (data: u8, wait: u8) { return (data: cells[addr & 0x7FFF], wait: 0); }
+        on port.peek(space: Space, addr: u16) -> (data: u8, wait: u8) { return (data: cells[addr & 0x7FFF], wait: 0); }
         on port.write(space: Space, addr: u16, data: u8) -> (wait: u8) { return (wait: 0); }
     }
 }
@@ -282,25 +292,113 @@ component GbJoypad {
     }
 }
 
-/// In place of the video chip, until it is described: video memory and
-/// OAM as plain memory, the registers kept as written, and a line
-/// counter (114 machine cycles a line, 154 lines) that gives LY, the
-/// modes in STAT by position in the line, and the vertical blank and
-/// STAT interrupts. Nothing is drawn.
-component GbLcdStub {
+/// A sprite the line's scan chose.
+bundle GbSprite { x: u8, y: u8, tile: u8, flags: u8, done: bool }
+
+/// The video chip (PPU), a dot at a time.
+///
+/// 456 dots a line, 154 lines. A visible line is the OAM scan (mode 2,
+/// 80 dots), drawing (mode 3) and the horizontal blank (mode 0) for the
+/// rest; lines 144 to 153 are the vertical blank (mode 1). Drawing is
+/// the chip's own machine: a fetcher reads a tile's number and its two
+/// bit planes from video memory, two dots each, and puts eight pixels in
+/// a shift register when that is empty; a pixel leaves it each dot,
+/// meets the sprites' pixels and goes through a palette to the screen.
+/// The first fetch of a line is thrown away. So an unhindered line draws
+/// in 172 dots, and more by what hinders it: the pixels SCX's low three
+/// bits discard, a sprite (6 to 11 dots, by where it falls in its
+/// tile), the window's start (a fetch). Each register is read at the dot
+/// it is used, so a write in the middle of a line shows from that dot.
+///
+/// The program sees this through STAT and LY, the interrupts, and video
+/// memory and OAM, which read FFh while the chip is using them.
+///
+/// Not as the chip, yet: the sprites are chosen in one step at the end
+/// of the scan; a sprite's wait is by the known rule, not by the
+/// fetcher's own states; the STAT write quirk and the OAM corruption bug
+/// of the DMG are absent; the first line after the screen is turned on
+/// is an ordinary one.
+component GbPpu {
     ports {
         bus port: GbBus::Slave;
         bus irq: GbIrq::Device;
+        /// OAM DMA's reads of the source.
+        bus dma: GbBus::Master;
     }
     model {
         mem vram: [u8; 0x2000];
         mem oam: [u8; 0xA0];
-        state regs: [u8; 16];
-        /// The machine cycle within the line, and the line.
-        state at: u32 = 0;
+        /// The picture: 160 by 144 shades (0 the lightest), and the count
+        /// of frames finished.
+        mem frame: [u8; 23040];
+        state frames: u32 = 0;
+
+        state lcdc: u8 = 0;
+        state stat_en: u8 = 0;
+        state scy: u8 = 0;
+        state scx: u8 = 0;
+        state lyc: u8 = 0;
+        state bgp: u8 = 0;
+        state obp0: u8 = 0;
+        state obp1: u8 = 0;
+        state wy: u8 = 0;
+        state wx: u8 = 0;
+        state dma_reg: u8 = 0;
+
+        /// Where the beam is: the dot in the line, the line, the mode.
+        state dot: u16 = 0;
         state line: u8 = 0;
+        state mode: u8 = 0;
+        /// The STAT interrupt's line, as it was (it interrupts on rising).
+        state stat_was: bool = false;
         state raised_vblank: bool = false;
         state raised_stat: bool = false;
+
+        // Drawing a line.
+        state sprites: [GbSprite; 10];
+        state chosen: u8 = 0;
+        /// The pixel being put out, and how many are to be discarded
+        /// first.
+        state lx: u8 = 0;
+        state discard: u8 = 0;
+        /// The fetcher: its step (0 to 5 fetching, 6 waiting to push),
+        /// the tile column it is at, whether it is on the window, what
+        /// it has fetched, and whether this is the line's first fetch.
+        state fstep: u8 = 0;
+        state fx: u8 = 0;
+        state fwin: bool = false;
+        state ftile: u8 = 0;
+        state flo: u8 = 0;
+        state fhi: u8 = 0;
+        state first: bool = false;
+        /// The background's pixels waiting (two bit planes, the next
+        /// pixel at bit 7), and the sprites' beside them: colour planes,
+        /// palette and priority bits.
+        state bg_lo: u8 = 0;
+        state bg_hi: u8 = 0;
+        state bg_n: u8 = 0;
+        state ob_lo: u8 = 0;
+        state ob_hi: u8 = 0;
+        state ob_pal: u8 = 0;
+        state ob_pri: u8 = 0;
+        /// Dots the drawing waits (a sprite being fetched), and the
+        /// background tile the last sprite's wait was reckoned against.
+        state stall: u8 = 0;
+        state stall_tile: u8 = 0xFF;
+        /// The window: WY has matched in this frame; the window's own
+        /// line; it drew on this line.
+        state wy_hit: bool = false;
+        state wline: u8 = 0;
+        state wdrew: bool = false;
+
+        /// OAM DMA: bytes left (with its start's delay), the dots within
+        /// a machine cycle.
+        state dma_left: u16 = 0;
+        state dma_phase: u8 = 0;
+
+        fn on_() -> bool { return (lcdc & 0x80) != 0; }
+        /// LY as read: on line 153 it reads 0 after four dots.
+        fn ly() -> u8 { return if line == 153 && dot >= 4 { 0 } else { line }; }
 
         on irq.take(line: u3) -> (raised: bool, wait: u8) {
             if line > 1 { decline; }
@@ -309,46 +407,244 @@ component GbLcdStub {
             return (raised: r, wait: 0);
         }
 
-        fn on_() -> bool { return (regs[0] & 0x80) != 0; }
-        fn mode() -> u8 {
-            return if line >= 144 { 1 } else if at < 20 { 2 } else if at < 63 { 3 } else { 0 };
+        /// The STAT interrupt: any enabled source makes the line high,
+        /// and its rising is the request.
+        fn stat_check() {
+            let now = on_() && (
+                ((stat_en & 0x40) != 0 && ly() == lyc) ||
+                ((stat_en & 0x20) != 0 && mode == 2) ||
+                ((stat_en & 0x10) != 0 && mode == 1) ||
+                ((stat_en & 0x08) != 0 && mode == 0));
+            if now && !stat_was { raised_stat = true; }
+            stat_was = now;
         }
-        fn stat() -> u8 {
-            let same: u8 = if line == regs[5] { 4 } else { 0 };
-            return 0x80 | (regs[1] & 0x78) | same | (if on_() { mode() } else { 0 });
+
+        /// The sprites on this line, up to ten, in OAM's order.
+        fn scan() {
+            let tall: u8 = if (lcdc & 4) != 0 { 16 } else { 8 };
+            chosen = 0;
+            let mut i: u32 = 0;
+            while i < 40 {
+                let y = oam[i * 4];
+                let row = line + 16;
+                if chosen < 10 && row >= y && row < y + tall {
+                    sprites[chosen] = GbSprite { x: oam[i * 4 + 1], y: y, tile: oam[i * 4 + 2], flags: oam[i * 4 + 3], done: false };
+                    chosen = chosen + 1;
+                }
+                i = i + 1;
+            }
+        }
+
+        /// Drawing starts.
+        fn draw_start() {
+            mode = 3;
+            lx = 0;
+            discard = scx & 7;
+            fstep = 0; fx = 0; fwin = false; first = true;
+            bg_n = 0; bg_lo = 0; bg_hi = 0;
+            ob_lo = 0; ob_hi = 0; ob_pal = 0; ob_pri = 0;
+            stall = 0; stall_tile = 0xFF;
+            wdrew = false;
+        }
+
+        /// A tile's row of one bit plane, by LCDC's addressing.
+        fn tile_row(tile: u8, row: u8, plane: u16) -> u8 {
+            let base: u16 = if (lcdc & 0x10) != 0 || tile >= 0x80 { 0x0000 } else { 0x1000 };
+            return vram[(base + ((tile as u16) << 4) + ((row as u16) << 1) + plane) & 0x1FFF];
+        }
+
+        /// A step of the fetcher, and its push when the register is empty.
+        fn fetch() {
+            if fstep == 1 {
+                let map: u16 = if fwin { (if (lcdc & 0x40) != 0 { 0x1C00 } else { 0x1800 }) } else { (if (lcdc & 0x08) != 0 { 0x1C00 } else { 0x1800 }) };
+                let col: u16 = if fwin { (fx & 31) as u16 } else { (((scx >> 3) + fx) & 31) as u16 };
+                let row: u16 = if fwin { (wline >> 3) as u16 } else { (((line + scy) & 0xFF) >> 3) as u16 };
+                ftile = vram[map + (row << 5) + col];
+            }
+            let trow: u8 = if fwin { wline & 7 } else { (line + scy) & 7 };
+            if fstep == 3 { flo = tile_row(ftile, trow, 0); }
+            if fstep == 5 { fhi = tile_row(ftile, trow, 1); }
+            if fstep < 6 { fstep = fstep + 1; }
+            if fstep == 6 && bg_n == 0 {
+                if first {
+                    first = false;
+                } else {
+                    bg_lo = flo; bg_hi = fhi; bg_n = 8;
+                    fx = fx + 1;
+                }
+                fstep = 0;
+            }
+        }
+
+        /// A sprite at this pixel: its row fetched and laid over what the
+        /// sprites before it left clear; how many dots it costs.
+        fn sprite(k: u8) {
+            let sp = sprites[k];
+            let tall = (lcdc & 4) != 0;
+            let mut row: u8 = line + 16 - sp.y;
+            if (sp.flags & 0x40) != 0 { row = (if tall { 15 } else { 7 }) - row; }
+            let tile: u8 = if tall { (sp.tile & 0xFE) | (row >> 3) } else { sp.tile };
+            let a: u16 = ((tile as u16) << 4) + (((row & 7) as u16) << 1);
+            let mut lo = vram[a & 0x1FFF];
+            let mut hi = vram[(a + 1) & 0x1FFF];
+            if (sp.flags & 0x20) != 0 {
+                // Mirrored: the bits end for end.
+                let mut l2: u8 = 0;
+                let mut h2: u8 = 0;
+                for b in 0..8 {
+                    l2 = l2 | (((lo >> (b as u8)) & 1) << (7 - (b as u8)));
+                    h2 = h2 | (((hi >> (b as u8)) & 1) << (7 - (b as u8)));
+                }
+                lo = l2; hi = h2;
+            }
+            // (Partly off the left edge: only what is on the screen.)
+            if sp.x < 8 { lo = lo << (8 - sp.x); hi = hi << (8 - sp.x); }
+            let free: u8 = ~(ob_lo | ob_hi) & (lo | hi);
+            ob_lo = ob_lo | (lo & free);
+            ob_hi = ob_hi | (hi & free);
+            ob_pal = (ob_pal & ~free) | (if (sp.flags & 0x10) != 0 { free } else { 0 });
+            ob_pri = (ob_pri & ~free) | (if (sp.flags & 0x80) != 0 { free } else { 0 });
+            sprites[k].done = true;
+            // Six dots, and up to five more for the first sprite over a
+            // background tile, by how far into the tile it starts.
+            let tile_at: u8 = (sp.x + scx) >> 3;
+            let into: u8 = (sp.x + scx) & 7;
+            let cost: u8 = if tile_at == stall_tile { 6 } else { 11 - (if into < 5 { into } else { 5 }) };
+            stall_tile = tile_at;
+            stall = cost - 1;
+        }
+
+        /// A dot of drawing.
+        fn draw() {
+            if stall > 0 { stall = stall - 1; return; }
+            // A sprite here.
+            if (lcdc & 2) != 0 && discard == 0 {
+                let mut k: u8 = 0;
+                while k < chosen {
+                    let sp = sprites[k];
+                    if !sp.done && ((sp.x >= 8 && sp.x - 8 == lx) || (sp.x < 8 && lx == 0)) && sp.x < 168 {
+                        sprite(k);
+                        return;
+                    }
+                    k = k + 1;
+                }
+            }
+            // The window starts here.
+            if !fwin && (lcdc & 0x20) != 0 && wy_hit && ((wx >= 7 && lx + 7 == wx) || (wx < 7 && lx == 0)) && wx < 167 {
+                fwin = true; wdrew = true;
+                fstep = 0; fx = 0; first = false;
+                bg_n = 0;
+                discard = if wx < 7 { 7 - wx } else { 0 };
+            }
+            // A pixel out.
+            if bg_n > 0 {
+                let c: u8 = if (lcdc & 1) != 0 { (((bg_hi >> 7) & 1) << 1) | ((bg_lo >> 7) & 1) } else { 0 };
+                bg_lo = bg_lo << 1; bg_hi = bg_hi << 1; bg_n = bg_n - 1;
+                if discard > 0 {
+                    discard = discard - 1;
+                } else {
+                    let oc: u8 = (((ob_hi >> 7) & 1) << 1) | ((ob_lo >> 7) & 1);
+                    let behind = (ob_pri & 0x80) != 0 && c != 0;
+                    let shade: u8 = if (lcdc & 2) != 0 && oc != 0 && !behind {
+                        ((if (ob_pal & 0x80) != 0 { obp1 } else { obp0 }) >> (oc << 1)) & 3
+                    } else {
+                        (bgp >> (c << 1)) & 3
+                    };
+                    frame[(line as u32) * 160 + (lx as u32)] = shade;
+                    ob_lo = ob_lo << 1; ob_hi = ob_hi << 1; ob_pal = ob_pal << 1; ob_pri = ob_pri << 1;
+                    lx = lx + 1;
+                    if lx == 160 { mode = 0; if wdrew { wline = wline + 1; } return; }
+                }
+            }
+            fetch();
+        }
+
+        /// OAM DMA, a byte a machine cycle after two cycles' delay.
+        fn dma_step() {
+            dma_phase = (dma_phase + 1) & 3;
+            if dma_phase != 0 { return; }
+            if dma_left <= 160 {
+                let i: u16 = 160 - dma_left;
+                oam[i] = dma.peek(space: Space::Mem, addr: ((dma_reg as u16) << 8) + i).data;
+            }
+            dma_left = dma_left - 1;
+        }
+
+        /// One dot.
+        fn step() {
+            if dma_left > 0 { dma_step(); }
+            if !on_() { return; }
+            if line < 144 {
+                if dot == 0 { mode = 2; if line == wy { wy_hit = true; } }
+                if dot == 79 { scan(); }
+                if dot == 80 { draw_start(); }
+                if mode == 3 { draw(); }
+            } else if line == 144 && dot == 0 {
+                mode = 1;
+                raised_vblank = true;
+                frames = frames + 1;
+            }
+            stat_check();
+            dot = dot + 1;
+            if dot == 456 {
+                dot = 0;
+                line = if line == 153 { 0 } else { line + 1 };
+                if line == 0 { wy_hit = false; wline = 0; }
+            }
         }
 
         on tick (n: u32) -> u32 {
-            if !on_() { at = 0; line = 0; return 0xFFFFFFFF; }
             let mut left = n;
-            while left > 0 {
-                let step: u32 = if left < 114 - at { left } else { 114 - at };
-                at = at + step;
-                left = left - step;
-                if at == 114 {
-                    at = 0;
-                    line = if line == 153 { 0 } else { line + 1 };
-                    if line == 144 {
-                        raised_vblank = true;
-                        if (regs[1] & 0x10) != 0 { raised_stat = true; }
-                    }
-                    if line == regs[5] && (regs[1] & 0x40) != 0 { raised_stat = true; }
-                }
-            }
-            return 114 - at;
+            while left > 0 { step(); left = left - 1; }
+            // (The processor asks for interrupts itself, which brings
+            // this up to the dot; this is only to keep the catching up
+            // short.)
+            return if on_() { 456 - (dot as u32) } else if dma_left > 0 { 4 } else { 0xFFFFFFFF };
         }
 
+        /// Video memory is the chip's while it draws; OAM while it scans
+        /// or draws, or while DMA fills it.
+        fn vram_free() -> bool { return !on_() || mode != 3; }
+        fn oam_free() -> bool { return (!on_() || mode < 2) && dma_left == 0; }
+
+        on port.peek(space: Space, addr: u16) -> (data: u8, wait: u8) {
+            return (data: if addr < 0xA000 { vram[addr & 0x1FFF] } else { 0xFF }, wait: 0);
+        }
         on port.read(space: Space, addr: u16) -> (data: u8, wait: u8) {
-            if addr < 0xA000 { return (data: vram[addr & 0x1FFF], wait: 0); }
-            if addr < 0xFF00 { return (data: if addr < 0xFEA0 { oam[addr & 0xFF] } else { 0xFF }, wait: 0); }
-            let r = addr & 0x0F;
-            return (data: if r == 1 { stat() } else if r == 4 { line } else if r > 11 { 0xFF } else { regs[r] }, wait: 0);
+            if addr < 0xA000 { return (data: if vram_free() { vram[addr & 0x1FFF] } else { 0xFF }, wait: 0); }
+            if addr < 0xFF00 { return (data: if addr < 0xFEA0 && oam_free() { oam[addr & 0xFF] } else { 0xFF }, wait: 0); }
+            let v: u8 = match addr & 0x0F {
+                0 => lcdc,
+                1 => 0x80 | stat_en | (if on_() && ly() == lyc { 4 } else { 0 }) | (if on_() { mode } else { 0 }),
+                2 => scy, 3 => scx, 4 => ly(), 5 => lyc, 6 => dma_reg, 7 => bgp, 8 => obp0, 9 => obp1, 10 => wy, 11 => wx,
+                _ => 0xFF,
+            };
+            return (data: v, wait: 0);
         }
         on port.write(space: Space, addr: u16, data: u8) -> (wait: u8) {
-            if addr < 0xA000 { vram[addr & 0x1FFF] = data; return (wait: 0); }
-            if addr < 0xFF00 { if addr < 0xFEA0 { oam[addr & 0xFF] = data; } return (wait: 0); }
-            let r = addr & 0x0F;
-            if r != 4 { regs[r] = data; }
+            if addr < 0xA000 { if vram_free() { vram[addr & 0x1FFF] = data; } return (wait: 0); }
+            if addr < 0xFF00 { if addr < 0xFEA0 && oam_free() { oam[addr & 0xFF] = data; } return (wait: 0); }
+            match addr & 0x0F {
+                0 => {
+                    let was = on_();
+                    lcdc = data;
+                    // Turned off: the beam goes back to the top. On: from there.
+                    if was && !on_() { dot = 0; line = 0; mode = 0; stat_was = false; }
+                    if !was && on_() { dot = 0; line = 0; mode = 2; wy_hit = false; wline = 0; }
+                }
+                1 => { stat_en = data & 0x78; }
+                2 => { scy = data; }
+                3 => { scx = data; }
+                5 => { lyc = data; }
+                6 => { dma_reg = data; dma_left = 162; dma_phase = 0; }
+                7 => { bgp = data; }
+                8 => { obp0 = data; }
+                9 => { obp1 = data; }
+                10 => { wy = data; }
+                11 => { wx = data; }
+                _ => { }
+            }
+            if on_() { stat_check(); }
             return (wait: 0);
         }
     }
@@ -366,10 +662,11 @@ system GameBoy {
     component timer: GbTimer @ mclk;
     component serial: GbSerial @ mclk;
     component joypad: GbJoypad;
-    component lcd: GbLcdStub @ mclk;
+    component lcd: GbPpu @ osc;
 
     bus bus: GbBus @ mclk {
         master cpu.bus;
+        master lcd.dma;
         slave cart.port @ mem 0x0000..=0x7FFF;
         slave lcd.port @ mem 0x8000..=0x9FFF, mem 0xFE00..=0xFEFF, mem 0xFF40..=0xFF4F;
         slave ram.port @ mem 0xC000..=0xFDFF;

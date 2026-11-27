@@ -26,7 +26,8 @@ fn boot(rom: &[u8]) -> System {
     let r = &mut sys.cpu.r;
     r.AF = 0x01B0; r.BC = 0x0013; r.DE = 0x00D8; r.HL = 0x014D; r.SP = 0xFFFE; r.PC = 0x0100;
     // (The video chip is on, as the boot ROM leaves it.)
-    sys.board().lcd.regs[0] = 0x91;
+    sys.board().lcd.lcdc = 0x91;
+    sys.board().lcd.bgp = 0xFC;
     sys
 }
 
@@ -87,6 +88,40 @@ fn mem_timing_01_read() { passes("mem_timing/individual/01-read_timing.gb", 30.0
 fn mem_timing_02_write() { passes("mem_timing/individual/02-write_timing.gb", 30.0); }
 #[test]
 fn mem_timing_03_modify() { passes("mem_timing/individual/03-modify_timing.gb", 30.0); }
+/// dmg-acid2 (Matt Currie's, MIT): a face drawn with the background, the
+/// window and sprites of both sizes, each feature wrong showing as a
+/// blemish. The picture is compared with the test's own reference, dot
+/// for dot. (`media/cache/dmg-acid2`: the ROM, and the reference as
+/// shades; or `DMG_ACID2`.)
+#[test]
+fn dmg_acid2() {
+    let dir = match std::env::var_os("DMG_ACID2") {
+        Some(d) => std::path::PathBuf::from(d),
+        None => match std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().find_map(|a| {
+            let d = a.join("media").join("cache").join("dmg-acid2");
+            d.is_dir().then_some(d)
+        }) {
+            Some(d) => d,
+            None => return eprintln!("dmg-acid2: no ROM; skipping"),
+        },
+    };
+    let (Ok(rom), Ok(want)) = (std::fs::read(dir.join("dmg-acid2.gb")), std::fs::read(dir.join("reference-dmg.bin"))) else {
+        return eprintln!("dmg-acid2: no ROM; skipping");
+    };
+    let mut sys = boot(&rom);
+    while sys.board().lcd.frames < 30 {
+        sys.run_until(100_000, |_| false).unwrap();
+    }
+    let got = sys.board().lcd.frame.to_vec();
+    if let Some(dir) = std::env::var_os("GB_SHOTS") {
+        let mut out = b"P5 160 144 255\n".to_vec();
+        out.extend(got.iter().map(|s| 255 - s * 85));
+        std::fs::write(std::path::Path::new(&dir).join("dmg-acid2.pgm"), out).unwrap();
+    }
+    let wrong = got.iter().zip(&want).filter(|(a, b)| a != b).count();
+    assert_eq!(wrong, 0, "{wrong} of 23040 dots differ from the reference");
+}
+
 #[test]
 fn halt_bug() {
     // (This one reports on the screen alone: it is run for what it does

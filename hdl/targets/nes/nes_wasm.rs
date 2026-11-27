@@ -76,6 +76,8 @@ mod exports {
         static SYS: RefCell<Option<System>> = const { RefCell::new(None) };
         static DOTS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
         static EXTENDED: RefCell<bool> = const { RefCell::new(false) };
+        static AUDIO: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+        static AUDIO_AT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     }
 
     #[no_mangle]
@@ -132,6 +134,37 @@ mod exports {
             }
         });
     }
+
+    /// The sound made since last asked: one channel, as floats from 0 to
+    /// 1 (the chip's level; the host takes the steady part off), 44,744 a
+    /// second. How many; then where.
+    #[no_mangle]
+    pub extern "C" fn at_audio_take() -> u32 {
+        SYS.with(|c| {
+            AUDIO.with(|a| {
+                let mut a = a.borrow_mut();
+                a.clear();
+                if let Some(s) = c.borrow_mut().as_mut() {
+                    let io = &s.board().io;
+                    let now = io.played;
+                    let n = now.wrapping_sub(AUDIO_AT.with(|x| x.get())).min(0x8000);
+                    for i in 0..n {
+                        a.push(io.pcm[(now.wrapping_sub(n).wrapping_add(i) & 0xFFFF) as usize] as f32 / 32768.0);
+                    }
+                    AUDIO_AT.with(|x| x.set(now));
+                }
+                a.len() as u32
+            })
+        })
+    }
+    #[no_mangle]
+    pub extern "C" fn at_audio() -> *const f32 {
+        AUDIO.with(|a| a.borrow().as_ptr())
+    }
+    #[no_mangle]
+    pub extern "C" fn at_audio_rate() -> f64 { 21_477_272.0 / 12.0 / 40.0 }
+    #[no_mangle]
+    pub extern "C" fn at_audio_channels() -> u32 { 1 }
 
     #[no_mangle]
     pub extern "C" fn at_listen(_on: u32) {}

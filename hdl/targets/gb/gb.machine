@@ -594,7 +594,9 @@ component GbApu {
         on tick (n: u32) -> u32 {
             let mut left = n;
             while left > 0 { step(); left = left - 1; }
-            return 0xFFFFFFFF;
+            // (Nothing here interrupts; it is brought up every few
+            // milliseconds so that a host finds its samples made.)
+            return 16384;
         }
 
         on port.read(space: Space, addr: u16) -> (data: u8, wait: u8) {

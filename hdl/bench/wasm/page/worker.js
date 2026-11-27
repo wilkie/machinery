@@ -6,6 +6,7 @@ let emu = null;
 let last = 0;
 let steps = 0;
 let since = 0;
+let listening = false;
 
 function tick() {
   const now = performance.now();
@@ -19,6 +20,10 @@ function tick() {
     if (width > 0) done = { type: 'frame', width, height, data: data.slice() };
   });
   if (done) postMessage(done);
+  if (listening) {
+    const sound = emu.audio();
+    if (sound) postMessage({ type: 'audio', ...sound }, [sound.data.buffer]);
+  }
   if (now - since >= 1000) {
     postMessage({ type: 'status', mips: steps / (now - since) / 1e3, seconds: emu.seconds(), ...emu.stats });
     steps = 0;
@@ -31,12 +36,16 @@ onmessage = async ({ data }) => {
   if (data.type === 'start') {
     try {
       emu = await createEmulator(data.module, data.media);
+      emu.listen(listening);
       last = since = performance.now();
       postMessage({ type: 'started' });
       tick();
     } catch (e) {
       postMessage({ type: 'error', message: String(e) });
     }
+  } else if (data.type === 'listen') {
+    listening = data.on;
+    if (emu) emu.listen(listening);
   } else if (data.type === 'key' && emu) {
     for (const c of keyCodes(data.code, data.down)) emu.key(c);
   }

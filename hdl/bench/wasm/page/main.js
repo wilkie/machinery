@@ -6,6 +6,20 @@ const screen = $('screen');
 const ctx = screen.getContext('2d');
 const status = $('status');
 let worker = null;
+// Sound: made when the box is ticked (a browser lets a page make sound
+// only after its user has done something on it).
+let audio = null;
+let speaker = null;
+async function listen(on) {
+  if (on && !audio) {
+    audio = new AudioContext();
+    await audio.audioWorklet.addModule('audio.js');
+    speaker = new AudioWorkletNode(audio, 'machine', { outputChannelCount: [2] });
+    speaker.connect(audio.destination);
+  }
+  if (audio) await (on ? audio.resume() : audio.suspend());
+  if (worker) worker.postMessage({ type: 'listen', on });
+}
 
 const bytes = async (url) => {
   const r = await fetch(url);
@@ -47,6 +61,8 @@ $('start').onclick = async () => {
           screen.height = data.height;
         }
         ctx.putImageData(new ImageData(data.data, data.width, data.height), 0, 0);
+      } else if (data.type === 'audio') {
+        if (speaker) speaker.port.postMessage(data, [data.data.buffer]);
       } else if (data.type === 'status') {
         status.textContent = `${data.mips.toFixed(1)} M instructions a second; ${data.seconds.toFixed(0)} s emulated; ${data.compiled} runs compiled` + (data.refused ? `, ${data.refused} refused` : '');
       } else if (data.type === 'error') {
@@ -54,6 +70,7 @@ $('start').onclick = async () => {
       }
     };
     worker.postMessage({ type: 'start', module, media: { bios, vga, disk: image, hd } });
+    await listen($('sound').checked);
     screen.focus();
   } catch (e) {
     status.textContent = String(e);
@@ -88,3 +105,4 @@ function choose(machineChanged) {
 $('clock').onchange = () => choose(true);
 $('rom').onchange = () => choose(false);
 choose(true);
+$('sound').onchange = () => listen($('sound').checked);

@@ -197,6 +197,8 @@ mod exports {
         static SYS: RefCell<Option<System>> = const { RefCell::new(None) };
         static PLACE: RefCell<String> = const { RefCell::new(String::new()) };
         static STATE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+        static AUDIO: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+        static AUDIO_AT: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
     }
 
     /// So many bytes for the host to fill.
@@ -245,6 +247,44 @@ mod exports {
             }
         });
     }
+
+    /// The sound made since last asked: the FM chip's samples (it makes
+    /// 49,716 a second) with the Sound Blaster's digitised ones laid
+    /// along them, one channel, as floats from -1 to 1. How many; then
+    /// where they are.
+    #[no_mangle]
+    pub extern "C" fn at_audio_take() -> u32 {
+        SYS.with(|c| {
+            AUDIO.with(|a| {
+                let (mut a, mut at) = (a.borrow_mut(), AUDIO_AT.with(|x| x.get()));
+                a.clear();
+                if let Some(s) = c.borrow_mut().as_mut() {
+                    let b = s.board();
+                    let (fm_now, sb_now) = (b.opl.played, b.sb.played);
+                    let n = fm_now.wrapping_sub(at.0).min(0x8000);
+                    let m = sb_now.wrapping_sub(at.1).min(0x8000);
+                    for i in 0..n {
+                        let fm = b.opl.pcm[(fm_now.wrapping_sub(n).wrapping_add(i) & 0xFFFF) as usize] as i16 as f32 / 32768.0;
+                        // (The digitised samples of this stretch, spread over it; none: the last one held.)
+                        let k = if m == 0 { sb_now.wrapping_sub(1) } else { sb_now.wrapping_sub(m).wrapping_add((i as u64 * m as u64 / n as u64) as u32) };
+                        let sb = if sb_now == 0 { 0.0 } else { (b.sb.pcm[(k & 0xFFFF) as usize] as f32 - 128.0) / 128.0 };
+                        a.push((fm * 2.0 + sb * 0.6).clamp(-1.0, 1.0));
+                    }
+                    at = (fm_now, sb_now);
+                }
+                AUDIO_AT.with(|x| x.set(at));
+                a.len() as u32
+            })
+        })
+    }
+    #[no_mangle]
+    pub extern "C" fn at_audio() -> *const f32 {
+        AUDIO.with(|a| a.borrow().as_ptr())
+    }
+    #[no_mangle]
+    pub extern "C" fn at_audio_rate() -> f64 { 14_318_180.0 / 288.0 }
+    #[no_mangle]
+    pub extern "C" fn at_audio_channels() -> u32 { 1 }
 
     /// The VGA draws one frame in so many (0: none).
     #[no_mangle]

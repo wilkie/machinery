@@ -44,7 +44,7 @@ export async function createEmulator(moduleBytes, { bios, vga, disk, hd }) {
   };
   x.at_new(...put(bios), ...put(vga), ...put(disk), ...put(hd));
   x.at_draw(1);
-  // (The page plays no sound yet: the FM chip's samples are not made.)
+  // (Until someone listens, the FM chip's samples are not made.)
   x.at_listen(0);
 
   let rgba = new Uint8ClampedArray(0);
@@ -69,6 +69,23 @@ export async function createEmulator(moduleBytes, { bios, vga, disk, hd }) {
         else if (n === 0) break;
       }
       return made;
+    },
+    /** Whether anyone hears the machine (its sound is not made otherwise). */
+    listen(on) {
+      x.at_listen(on ? 1 : 0);
+      if (on && x.at_audio_take) x.at_audio_take();
+    },
+    /**
+     * The sound made since last asked: its rate, its channels and the
+     * samples (interleaved, -1 to 1), or null where the module makes none.
+     */
+    audio() {
+      if (!x.at_audio_take) return null;
+      const frames = x.at_audio_take();
+      if (frames === 0) return null;
+      const channels = x.at_audio_channels();
+      const data = new Float32Array(x.memory.buffer, x.at_audio(), frames * channels).slice();
+      return { rate: x.at_audio_rate(), channels, data };
     },
     seconds: () => x.at_seconds(),
     /** Frames the VGA has drawn. */

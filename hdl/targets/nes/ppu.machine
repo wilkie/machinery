@@ -305,6 +305,8 @@ component NesPpu {
                     buffer = get(a);
                 }
                 v = (v + (if (ctrl & 4) != 0 { 32 } else { 1 })) & 0x7FFF;
+                // (And the address after the step is on the bus.)
+                if !(drawing() && (line < 240 || line == 261)) { let _ = get(v); }
             }
             return (data: last, wait: 0);
         }
@@ -322,13 +324,21 @@ component NesPpu {
                 }
                 6 => {
                     if !w { t = (t & 0x00FF) | (((data & 0x3F) as u16) << 8); }
-                    else { t = (t & 0x7F00) | (data as u16); v = t; }
+                    else {
+                        t = (t & 0x7F00) | (data as u16);
+                        v = t;
+                        // (The address is on the chip's bus from here: a
+                        // mapper that watches it sees it change.)
+                        let _ = get(v);
+                    }
                     w = !w;
                 }
                 7 => {
                     let a = v & 0x3FFF;
                     if a >= 0x3F00 { pal[PalAt(a)] = data & 0x3F; } else { chr.write(addr: a, data: data); }
                     v = (v + (if (ctrl & 4) != 0 { 32 } else { 1 })) & 0x7FFF;
+                // (And the address after the step is on the bus.)
+                if !(drawing() && (line < 240 || line == 261)) { let _ = get(v); }
                 }
                 _ => { }
             }

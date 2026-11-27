@@ -230,6 +230,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-26 | measurement, JIT | the games' port reads in play, and wait loops skipped (a device's `steady(mask, n)` of the read it answers; a run that goes round on one read counts the rounds that would be the same) | 300 M to 600 M: Jetpack 14.9 M reads of Input Status 1 and 8.1 M of the PIT, Lemmings 16.9 M of the status, One Must Fall under 1 M in all; the loops are `in al,dx; test; jcc` (a sixth of the guest's instructions). A status read some 180 host instructions, by the model's layers. Skipping by the whole byte: 70% of Lemmings' rounds skipped, 5.7 a skip, but 57.07 G to 62.79 G (the registers compared whole, 128-bit division in the hint); the round's writes compared: 26 to 37 fields, over the words allowed, nothing asked, the hint alone 61.2 G | not kept; `experiments/2026-11-26-wait-loops-skipped.patch` | - |
 | 2026-11-25 | JIT, language | wait loops skipped by the bits they test (`research/wait-loops`): the emitter shows a short run goes round on one bus read by some of its bits; a device says how long they hold (`steady(mask, n)`, asked for); `concede: waits`, made by `loose` | the corpus (Jetpack, Lemmings, One Must Fall), `loose` 113.4, 105.7, 128.0 to 108.6, 97.6, 129.7; `jit` and `coarse` as they were. 600 M from power-on, `loose`: Lemmings 57.08 G to 51.27 G, Jetpack 63.28 G to 59.51 G, One Must Fall 60.83 G to 61.38 G. `loose` keeps what it kept of `trusting`; the corpus under Node 36 of 36. With `repeat: bulk` alone, `blocks` did not keep `jit`'s FM and picture in a stretch of Jetpack | kept | 983ab67 |
 | 2026-11-26 | JIT | a wait's written fields by what they are made from (a field read first and written must be made of nothing the round writes: `add bl, al` was taken for a wait), and waits on memory alone (no bus reached: rounds counted to the devices' deadline) | the corpus (Jetpack, Lemmings, One Must Fall), `loose` 108.6, 97.6, 129.7 to 108.7, 97.8, 129.9; one wait on memory found in the three games (One Must Fall, six steps, registers only) | kept (the rule; the waits on memory gain nothing here) | f891cc4 |
+| 2026-11-26 | the machine | One Must Fall in a fight, and the 386 overclocked (`bench/wasm/build.sh PROFILE MHZ`: 66 and 100 MHz, the bus's clock kept) | under Node, `loose`, a fight: 25 MHz 5.8 times real time, 66 MHz 3.6, 100 MHz 3.0; the game slow at 25 MHz because a 386DX-25 is | measured; the page offers the clocks | |
 
 ## Entries
 
@@ -3541,6 +3542,26 @@ bus cycles, the devices caught up to it) and the hops between runs.
 - Outcome: kept (f891cc4): the rule because it is needed, the waits on
   memory because they cost nothing and are right, though these games
   have none to speak of.
+
+### 2026-11-26: One Must Fall in a fight; the 386 overclocked
+
+- Why: in the page the game's fights were said to be nearly
+  unplayable at its fastest setting. Every figure for the game so far
+  was of its introduction and menus.
+- Measured (Node, `loose`, the page's `emu.js` by `smoke.mjs` with
+  keys pressed through the menus, the pictures looked at): in a fight
+  30 emulated seconds take 5.2 s, 5.8 times real time. The host is
+  not what is slow: the machine is a 386DX at 25 MHz, some 4.7 M
+  instructions an emulated second, and the game wants a 486.
+- The same machine with the processor's clock 66 and 100 MHz (the
+  bus's divider 8 and 12, its clock as it was; nothing else changed):
+  both boot and play; the menu is reached sooner and a round is over
+  sooner. Guest instructions an emulated second, to the menu: 4.6 M,
+  8.8 M, 11.9 M. In a fight: 3.6 and 3.0 times real time.
+- Outcome: `bench/wasm/build.sh PROFILE MHZ` makes such a module
+  (`at386-PROFILE-MHZ`), and the page has a choice of the clock. No
+  machine there was; a 486 is the one to describe
+  (`research/i486`).
 
 ## Open leads
 

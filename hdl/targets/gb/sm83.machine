@@ -47,7 +47,10 @@ isa SM83 {
     fn code_window() -> u32 { return 0x10000 - (PC as u32); }
     fn next_byte() -> u8 {
         let b = mem.read_u8(code_address());
-        if STUCK == 1 { STUCK = 0; } else { PC = PC + 1; }
+        // (The step and the stuck step as one sum: a fetch that branches
+        // is more than the JIT core's instruction stream takes today.)
+        PC = PC + 1 - (STUCK as u16);
+        STUCK = 0;
         return b;
     }
     /// Before each instruction. A pending interrupt is taken when IME

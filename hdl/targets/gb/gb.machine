@@ -135,7 +135,10 @@ component GbRam {
 component GbHighRam {
     ports { bus port: GbBus::Slave; }
     model {
-        mem cells: [u8; 0x80] { direct: port(addr & 0x7F), wait: 0 };
+        // (Not `direct`: programs put code here and change it, and a
+        // memory this small is below what the emulator's cores watch
+        // for writes to code.)
+        mem cells: [u8; 0x80];
         on port.read(space: Space, addr: u16) -> (data: u8, wait: u8) { return (data: cells[addr & 0x7F], wait: 0); }
         on port.peek(space: Space, addr: u16) -> (data: u8, wait: u8) { return (data: cells[addr & 0x7F], wait: 0); }
         on port.write(space: Space, addr: u16, data: u8) -> (wait: u8) { cells[addr & 0x7F] = data; return (wait: 0); }
@@ -792,4 +795,21 @@ system GameBoy {
 
     /// The reference: the model as described.
     profile reference { default: model; }
+    /// Work RAM reached directly (the cartridge is banked, video memory
+    /// is the chip's to refuse, and high RAM holds code that changes).
+    profile emulate { default: model; memory: direct; }
+    // (No JIT profile yet. The JIT core runs this machine and passes
+    // all of its tests but two of Mooneye's, `add_sp_e_timing` and
+    // `ld_hl_sp_e_timing`: where within those instructions their two
+    // idle cycles fall is not the interpreter's there, so it is not
+    // exact, and is left out until it is. The interpreter is some twelve
+    // times faster than the machine as it is.)
+
+    /// What an observer sees of the machine: each finished frame, by its
+    /// lines; work RAM and the time at the end.
+    observe {
+        picture = lcd.frame by 160 in 8 at lcd.frames;
+        ram = ram.cells;
+        time = now;
+    }
 }

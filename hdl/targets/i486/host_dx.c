@@ -54,8 +54,7 @@ static int has(int e, int mod3, int r, int i, int *mem) {
         if (r == 2) return i == 0;
         if (r == 4) return i == 0 || i == 1 || i == 4 || i == 5;
         if (r == 5) return i < 7;
-        if (r == 6) return i >= 4;                         // FXTRACT, FPREM1, FDECSTP, FINCSTP
-        return i == 0 || i == 2 || i == 4 || i == 5;       // FPREM, FSQRT, FRNDINT, FSCALE
+        return 1;
     case 2: return r == 5 && i == 1;
     case 3: return r == 4 && (i == 2 || i == 3);
     case 5: return r < 6;
@@ -108,12 +107,17 @@ int main(int argc, char **argv) {
             if (depth >= 1) printf("        FPR[%d] = Fp80 { sign: %d, exp: 0x%04X, sig: 0x%016llX };\n", 8 - depth, a.se >> 15, a.se & 0x7FFF, (unsigned long long)a.sig);
             if (depth == 2) printf("        FPR[7] = Fp80 { sign: %d, exp: 0x%04X, sig: 0x%016llX };\n", b.se >> 15, b.se & 0x7FFF, (unsigned long long)b.sig);
             if (w) { printf("       "); for (int d = 0; d < w; d++) printf(" mem[0x%04X] = 0x%02X;", 0x3000 + d, m0[d]); printf("\n"); }
-            printf("    }\n    run bytes [0x%02X, 0x%02X];\n    expect {\n        FSW == 0x%04X; FEMPTY == 0x%02X;\n", 0xD8 + e, mod3 ? (0xC0 | (r << 3) | i) : ((r << 3) | 7), sw, empty);
+            // (A transcendental: C1, the way its last bit was rounded, is not compared.)
+            int trans = mod3 && e == 1 && ((r == 6 && i < 4) || (r == 7 && (i == 1 || i == 3 || i == 6 || i == 7)));
+            printf("    }\n    run bytes [0x%02X, 0x%02X];\n    expect {\n        %s == 0x%04X; FEMPTY == 0x%02X;\n", 0xD8 + e, mod3 ? (0xC0 | (r << 3) | i) : ((r << 3) | 7), trans ? "(FSW & 0xFDFF)" : "FSW", trans ? sw & 0xFDFF : sw, empty);
             for (int j = 0; j < 8; j++) {
                 int phys = (top + j) & 7;
                 if (empty & (1 << phys)) continue;
                 f80 x; memcpy(&x, save + 28 + 10 * j, 10);
-                printf("        FPR[%d].sign == %d; FPR[%d].exp == 0x%04X; FPR[%d].sig == 0x%016llX;\n", phys, x.se >> 15, phys, x.se & 0x7FFF, phys, (unsigned long long)x.sig);
+                // (A transcendental's result: within one in the last place.)
+                int loose = trans && (x.se & 0x7FFF) != 0x7FFF && (x.se & 0x7FFF);
+                if (loose) printf("        FPR[%d].sign == %d; FPR[%d].exp == 0x%04X; (FPR[%d].sig - 0x%016llX + 1) <= 2;\n", phys, x.se >> 15, phys, x.se & 0x7FFF, phys, (unsigned long long)x.sig);
+                else printf("        FPR[%d].sign == %d; FPR[%d].exp == 0x%04X; FPR[%d].sig == 0x%016llX;\n", phys, x.se >> 15, phys, x.se & 0x7FFF, phys, (unsigned long long)x.sig);
             }
             if (mem < 0) { printf("       "); for (int d = 0; d < w; d++) printf(" mem[0x%04X] == 0x%02X;", 0x3000 + d, m[d]); printf("\n"); }
             printf("    }\n}\n");

@@ -11,11 +11,14 @@
 //   operation, a zero divide or a denormal operand that is unmasked also
 //   leaves its operands and the stack as they were. Without CR0.NE the
 //   chip pulls FERR# for the board to turn into IRQ 13: not here.
-// - The transcendental instructions' last bits (see below).
+// - The transcendental instructions' last bits: they are series summed
+//   to 126 bits and rounded once (`fp80_trans.machine`), where the chip
+//   works to within a unit in the last place by another method.
 // - The opcode kept for FSTENV names the escape and the register fields,
 //   not the instruction's true second byte.
 
 use i486::{I486};
+use fp80_trans::{Fp80SinCos, Fp80Tan, Fp80Atan, Fp80Yl2x, Fp80Yl2xp1, Fp80Exp2m1};
 use fp80::{Fp80, FpClass, Fp80Unpack, Fp80Indefinite, Fp80Add, Fp80Mul, Fp80Div, Fp80Sqrt, Fp80Widen, Fp80Narrow, Fp80FromInt, Fp80ToInt, Fp80RoundInt, Fp80Compare, Fp80Rem, Fp80Scale, Fp80Extract};
 
 isa I486DX: I486 {
@@ -508,8 +511,51 @@ isa I486DX: I486 {
             }
             return;
         }
-        // (The transcendentals: F2XM1, FYL2X, FPTAN, FPATAN, FYL2XP1,
-        // FSINCOS, FSIN, FCOS. Not yet.)
+        fp_transcendental(r, i);
+    }
+
+    /// The transcendentals (`fp80_trans.machine`): F2XM1, FYL2X, FPTAN
+    /// and FPATAN (D9 F0 to F3), FYL2XP1, FSINCOS, FSIN and FCOS (D9 F9,
+    /// FB, FE, FF).
+    fn fp_transcendental(r: u3, i: u3) {
+        // (These round to the full 64 bits whatever the precision asked.)
+        let pc: u2 = 3;
+        let rc = FCW.FRC;
+        // Of ST(1) and ST(0) into ST(1), and a pop.
+        if (r == 6 && (i == 1 || i == 3)) || (r == 7 && i == 1) {
+            if fp_empty(0) || fp_empty(1) { if fp_stack(false) { fp_put(1, Fp80Indefinite()); fp_pop(); } return; }
+            let x = if r == 6 && i == 1 { Fp80Yl2x(fp_get(1), fp_get(0), pc, rc) }
+                else if r == 6 { Fp80Atan(fp_get(1), fp_get(0), pc, rc) }
+                else { Fp80Yl2xp1(fp_get(1), fp_get(0), pc, rc) };
+            if fp_raise(x.flags, x.up) { fp_put(1, x.r); fp_pop(); }
+            return;
+        }
+        if fp_empty(0) { if fp_stack(false) { fp_put(0, Fp80Indefinite()); if r == 6 && i == 2 || r == 7 && i == 3 { fp_push(Fp80Indefinite()); } } return; }
+        if r == 6 && i == 0 {
+            let x = Fp80Exp2m1(fp_get(0), pc, rc);
+            if fp_raise(x.flags, x.up) { fp_put(0, x.r); }
+            return;
+        }
+        if r == 6 && i == 2 {
+            let x = Fp80Tan(fp_get(0), pc, rc);
+            if x.big { FSW.C2 = 1; return; }
+            FSW.C2 = 0;
+            if fp_raise(x.flags, x.up) { fp_put(0, x.r); if (x.flags & 1) == 0 { fp_push(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000000 }); } else { fp_push(x.r); } }
+            return;
+        }
+        if r == 7 && (i == 3 || i == 6 || i == 7) {
+            let x = Fp80SinCos(fp_get(0), pc, rc);
+            if x.big { FSW.C2 = 1; return; }
+            FSW.C2 = 0;
+            if i == 3 {
+                if fp_raise(x.flags | x.sin_flags | x.cos_flags, x.cos_up) { fp_put(0, x.sin); fp_push(x.cos); }
+            } else if i == 6 {
+                if fp_raise(x.flags | x.sin_flags, x.sin_up) { fp_put(0, x.sin); }
+            } else {
+                if fp_raise(x.flags | x.cos_flags, x.cos_up) { fp_put(0, x.cos); }
+            }
+            return;
+        }
         raise UD;
     }
 

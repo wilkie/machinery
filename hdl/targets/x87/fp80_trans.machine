@@ -1,0 +1,472 @@
+// The x87's transcendental instructions: sine, cosine and tangent, the
+// arctangent, the logarithms, and two to a power less one.
+//
+// These are not the chip's algorithms (it works by CORDIC from tables in
+// its microcode, to within a unit in the last place); they are series
+// summed in 126 fractional bits and rounded once, so a result here is
+// the correctly rounded one but for a case in some 2^50, and differs
+// from a chip's in the last bit about as often as two chips' designs
+// differ from each other. One thing is the chip's: the argument of a
+// sine, cosine or tangent is reduced by its own 66-bit pi, so a result
+// near a multiple of pi/2 is the chip's and not the true function's.
+//
+// Fixed point here is Q2.126: a u128 whose bit 126 is one.
+
+use fp80::{Fp80, FpClass, Fp80Unpack, Fp80Indefinite, Fp80NaNs, Fp80Special, FpRound, Fp80Make, FpPrecision, Fp80Add};
+use fp80_consts::{TransRecip, TransAtan, TransLog2, TransExp2, TransLn2, TransInvLn2Half};
+
+/// The upper half of a 256-bit product.
+unit Mul128Hi(a: u128, b: u128) -> u128 {
+    let mask: u128 = 0xFFFFFFFFFFFFFFFF;
+    let ah = a >> 64;
+    let al = a & mask;
+    let bh = b >> 64;
+    let bl = b & mask;
+    let mid1 = ah * bl;
+    let mid2 = al * bh;
+    let carry = ((mid1 & mask) + (mid2 & mask) + ((al * bl) >> 64)) >> 64;
+    return ah * bh + (mid1 >> 64) + (mid2 >> 64) + carry;
+}
+
+/// A product in Q2.126.
+unit QMul(a: u128, b: u128) -> u128 { return Mul128Hi(a, b) << 2; }
+
+/// The reciprocal of `c`, which is from 1 to 2, in Q2.126: a division to
+/// 63 bits, then Newton's step twice.
+unit QRecip(c: u128) -> u128 {
+    let two: u128 = (2 as u128) << 126;
+    let ct: u128 = c >> 63;
+    let y0: u128 = (((1 as u128) << 127) / ct) << 62;
+    let y1: u128 = QMul(y0, two - QMul(c, y0));
+    return QMul(y1, two - QMul(c, y1));
+}
+
+/// sin(r)/r from r squared: 1 - r²/(2·3)(1 - r²/(4·5)(1 - ...)).
+unit SinSeries(r2: u128) -> u128 {
+    let one: u128 = (1 as u128) << 126;
+    let mut s: u128 = one;
+    for i in 0..15 {
+        let k: u8 = 15 - (i as u8);
+        s = one - QMul(QMul(r2, QMul(TransRecip(2 * k - 1), TransRecip(2 * k))), s);
+    }
+    return s;
+}
+
+/// cos(r) from r squared: 1 - r²/(1·2)(1 - r²/(3·4)(1 - ...)).
+unit CosSeries(r2: u128) -> u128 {
+    let one: u128 = (1 as u128) << 126;
+    let mut s: u128 = one;
+    for i in 0..15 {
+        let k: u8 = 15 - (i as u8);
+        s = one - QMul(QMul(r2, QMul(TransRecip(2 * k - 2), TransRecip(2 * k - 1))), s);
+    }
+    return s;
+}
+
+/// A number of magnitude sig/2^63 * 2^e, e from -1 to 62, less the
+/// nearest multiple of pi/2, by the chip's pi of 66 bits: what is left
+/// (its magnitude in units of 2^-67, and whether it is below), and the
+/// multiple's low two bits.
+unit TransReduce(sig: u64, e: i32) -> (rem: u128, quad: u2, below: bool) {
+    let p: u128 = 0xC90FDAA22168C234C;
+    let s: u32 = (e + 4) as u32;
+    // (Past 63 places the number does not fit beside pi in 128 bits: it is
+    // reduced once eight places short, and again.)
+    let x: u128 = if s <= 63 { (sig as u128) << s } else { (((sig as u128) << (s - 8)) % p) << 8 };
+    let q: u128 = x / p;
+    let rem: u128 = x % p;
+    if rem * 2 > p { return (rem: p - rem, quad: ((q + 1) & 3) as u2, below: true); }
+    return (rem: rem, quad: (q & 3) as u2, below: false);
+}
+
+/// The sine and cosine of the reduced argument of a finite, nonzero x
+/// below 2^63, unrounded: each a significand (its top bit set; zero for
+/// an exact zero) over 2^127 and an exponent, with the quadrant and
+/// whether the reduced argument is negative.
+unit TransSinCos(sig: u64, e: i32) -> (ms: u128, es: i32, mc: u128, ec: i32, quad: u2, below: bool) {
+    let one: u128 = (1 as u128) << 126;
+    let far = e >= -1;
+    let red = TransReduce(sig, if far { e } else { 0 });
+    // The reduced argument, in fixed point and as a significand.
+    let rfix: u128 = if far { red.rem << 59 } else if e >= -63 { (sig as u128) << ((63 + e) as u32) } else { 0 };
+    let c0 = clz(rfix) as u32;
+    let mr: u128 = if far { (if rfix == 0 { 0 } else { rfix << c0 }) } else { (sig as u128) << 64 };
+    let er: i32 = if far { 1 - (c0 as i32) } else { e };
+    let r2 = QMul(rfix, rfix);
+    let s = SinSeries(r2);
+    let c = CosSeries(r2);
+    // sin r = r * S. (Where S is 1 as far as these bits go, the sine is
+    // still below r: a place off, for the rounding.)
+    let ph = Mul128Hi(mr, s);
+    let c2 = clz(ph) as u32;
+    let ms0: u128 = if mr == 0 { 0 } else { ph << c2 };
+    let nudge = mr != 0 && s == one;
+    // (One less than a power of two is every bit of the exponent below.)
+    let top: u128 = (1 as u128) << 127;
+    let ms: u128 = if !nudge { ms0 } else if ms0 == top { ms0 | (ms0 - 1) } else { ms0 - 1 };
+    let es: i32 = er + 2 - (c2 as i32) - (if nudge && ms0 == top { 1 } else { 0 });
+    // cos r. (Likewise just below 1.)
+    let c3 = clz(c) as u32;
+    let exact_one = c == one && mr != 0;
+    let mc: u128 = if exact_one { c | ~c } else { c << c3 };    // (every bit set)
+    let ec: i32 = if exact_one { -1 } else { 1 - (c3 as i32) };
+    return (ms: ms, es: es, mc: mc, ec: ec, quad: if far { red.quad } else { 0 }, below: far && red.below);
+}
+
+/// What the three share before any arithmetic: `done` with the answer
+/// for a NaN, an unsupported number, an infinity (invalid) or a number of
+/// 2^63 or more (`big`: C2 is set and nothing changes).
+unit TransCircular(x: Fp80) -> (done: bool, r: Fp80, flags: u8, big: bool) {
+    if Fp80Special(x) { let n = Fp80NaNs(x, x); return (done: true, r: n.r, flags: n.flags, big: false); }
+    let u = Fp80Unpack(x);
+    if u.class == FpClass::Inf { return (done: true, r: Fp80Indefinite(), flags: 1, big: false); }
+    if u.class == FpClass::Finite && u.e >= 63 { return (done: true, r: x, flags: 0, big: true); }
+    return (done: false, r: x, flags: if u.denormal { 2 } else { 0 }, big: false);
+}
+
+/// The sine and the cosine of x (FSIN, FCOS, FSINCOS).
+/// `flags` is what both raise (an invalid operand, a denormal one);
+/// `sin_flags` and `cos_flags` each one's rounding.
+unit Fp80SinCos(x: Fp80, pc: u2, rc: u2) -> (sin: Fp80, cos: Fp80, flags: u8, sin_flags: u8, cos_flags: u8, big: bool, sin_up: bool, cos_up: bool) {
+    let pre = TransCircular(x);
+    if pre.done { return (sin: pre.r, cos: pre.r, flags: pre.flags, sin_flags: 0, cos_flags: 0, big: pre.big, sin_up: false, cos_up: false); }
+    let u = Fp80Unpack(x);
+    if u.class == FpClass::Zero {
+        return (sin: x, cos: Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000000 }, flags: 0, sin_flags: 0, cos_flags: 0, big: false, sin_up: false, cos_up: false);
+    }
+    let t = TransSinCos(u.sig, u.e);
+    let p = FpPrecision(pc);
+    let odd = t.quad[0] == 1;
+    // The sine: sin r or cos r by the quadrant, with the signs of x, of
+    // the reduced argument, and of the half turn.
+    let sm = if odd { t.mc } else { t.ms };
+    let se = if odd { t.ec } else { t.es };
+    let ss: u1 = x.sign ^ (t.quad[1]) ^ (if !odd && t.below { 1 } else { 0 });
+    // The cosine: cos r, or sin r with its sign turned.
+    let cm = if odd { t.ms } else { t.mc };
+    let ce = if odd { t.es } else { t.ec };
+    let cs: u1 = (if t.quad == 1 || t.quad == 2 { 1 } else { 0 }) ^ (if odd && t.below { 1 } else { 0 });
+    let rs = FpRound(ss, se, sm, true, p, -16382, 16383, rc);
+    let rcos = FpRound(cs, ce, cm, true, p, -16382, 16383, rc);
+    let sin = if sm == 0 { Fp80 { sign: ss, exp: 0, sig: 0 } } else { Fp80Make(ss, rs.e, rs.sig) };
+    let cos = if cm == 0 { Fp80 { sign: 0, exp: 0, sig: 0 } } else { Fp80Make(cs, rcos.e, rcos.sig) };
+    return (sin: sin, cos: cos, flags: pre.flags, sin_flags: if sm == 0 { 0 } else { rs.flags }, cos_flags: if cm == 0 { 0 } else { rcos.flags }, big: false, sin_up: rs.up, cos_up: rcos.up);
+}
+
+/// A quotient of two significands (each with its top bit set, over
+/// 2^127): the significand and what to add to the exponents' difference.
+unit TransQuotient(a: u128, b: u128) -> (m: u128, e: i32) {
+    let ph = Mul128Hi(a, QRecip(b >> 1));
+    let c = clz(ph) as u32;
+    return (m: ph << c, e: 2 - (c as i32));
+}
+
+/// The tangent of x (FPTAN, which then pushes a one).
+unit Fp80Tan(x: Fp80, pc: u2, rc: u2) -> (r: Fp80, flags: u8, big: bool, up: bool) {
+    let pre = TransCircular(x);
+    if pre.done { return (r: pre.r, flags: pre.flags, big: pre.big, up: false); }
+    let u = Fp80Unpack(x);
+    if u.class == FpClass::Zero { return (r: x, flags: 0, big: false, up: false); }
+    let t = TransSinCos(u.sig, u.e);
+    let odd = t.quad[0] == 1;
+    // tan r = sin r / cos r; a quarter turn on, -cos r / sin r.
+    let s: u1 = x.sign ^ (if t.below { 1 } else { 0 }) ^ (if odd { 1 } else { 0 });
+    if !odd && t.ms == 0 { return (r: Fp80 { sign: s, exp: 0, sig: 0 }, flags: pre.flags, big: false, up: false); }
+    if odd && t.ms == 0 { return (r: Fp80 { sign: s, exp: 0x7FFF, sig: 0x8000000000000000 }, flags: pre.flags, big: false, up: false); }
+    let q = if odd { TransQuotient(t.mc, t.ms) } else { TransQuotient(t.ms, t.mc) };
+    let e: i32 = (if odd { t.ec - t.es } else { t.es - t.ec }) + q.e;
+    let r = FpRound(s, e, q.m, true, FpPrecision(pc), -16382, 16383, rc);
+    return (r: Fp80Make(s, r.e, r.sig), flags: pre.flags | r.flags, big: false, up: r.up);
+}
+
+// -- the arctangent ---------------------------------------------------------------------------
+
+/// atan(t)/t from t squared, t no more than 1/16: 1 - t²/3 + t⁴/5 - ...
+unit AtanSeries(t2: u128) -> u128 {
+    let mut s: u128 = TransRecip(32);
+    for i in 0..16 {
+        let k: u8 = 15 - (i as u8);
+        s = TransRecip(2 * k) - QMul(t2, s);
+    }
+    return s;
+}
+
+/// A significand over 2^127 and an exponent of zero or less, in Q2.126
+/// (what falls off the end is dropped).
+unit TransFixed(m: u128, e: i32) -> u128 {
+    let sh: u32 = (1 - e) as u32;
+    return if sh >= 128 { 0 } else { m >> sh };
+}
+
+/// The angle of the point (x, y): atan(y/x) in the quadrant the signs
+/// say (FPATAN, with y in ST(1) and x in ST(0)).
+unit Fp80Atan(y: Fp80, x: Fp80, pc: u2, rc: u2) -> (r: Fp80, flags: u8, up: bool) {
+    if Fp80Special(y) || Fp80Special(x) { let n = Fp80NaNs(y, x); return (r: n.r, flags: n.flags, up: false); }
+    let uy = Fp80Unpack(y);
+    let ux = Fp80Unpack(x);
+    let p = FpPrecision(pc);
+    let one: u128 = (1 as u128) << 126;
+    // (The chip's pi of 66 bits, in Q2.126.)
+    let pi: u128 = 0xC90FDAA22168C234C << 60;
+    let de: u8 = if uy.denormal || ux.denormal { 2 } else { 0 };
+    let yz = uy.class == FpClass::Zero;
+    let xz = ux.class == FpClass::Zero;
+    let yi = uy.class == FpClass::Inf;
+    let xi = ux.class == FpClass::Inf;
+    // The angles that need no arithmetic: a zero or an infinity among
+    // the two. `quarters` of pi/4, exactly but for pi's own rounding.
+    let special = yz || xz || yi || xi;
+    let quarters: u8 = if yz { (if x.sign == 1 { 4 } else { 0 }) }
+        else if xz { 2 }
+        else if yi && xi { (if x.sign == 1 { 3 } else { 1 }) }
+        else if yi { 2 }
+        else { (if x.sign == 1 { 4 } else { 0 }) };
+    if special {
+        if quarters == 0 { return (r: Fp80 { sign: y.sign, exp: 0, sig: 0 }, flags: de, up: false); }
+        // (pi/4 times 1, 2, 3 or 4.)
+        let a: u128 = if quarters == 4 { pi } else if quarters == 2 { pi >> 1 } else if quarters == 1 { pi >> 2 } else { (pi >> 1) + (pi >> 2) };
+        let c = clz(a) as u32;
+        let r = FpRound(y.sign, 1 - (c as i32), a << c, true, p, -16382, 16383, rc);
+        return (r: Fp80Make(y.sign, r.e, r.sig), flags: de | r.flags, up: r.up);
+    }
+    // The smaller over the larger: z, from 0 to 1.
+    let swap = uy.e > ux.e || (uy.e == ux.e && uy.sig > ux.sig);
+    let num = if swap { ux } else { uy };
+    let den = if swap { uy } else { ux };
+    let q = TransQuotient((num.sig as u128) << 64, (den.sig as u128) << 64);
+    let ez: i32 = num.e - den.e + q.e;
+    let mz: u128 = q.m;
+    let low = !swap && x.sign == 0;
+    if ez < -4 && low {
+        // A small angle by itself: z * A(z²), to the full precision.
+        let zf = TransFixed(mz, ez);
+        let a = AtanSeries(QMul(zf, zf));
+        let ph = Mul128Hi(mz, a);
+        let c = clz(ph) as u32;
+        let m0: u128 = ph << c;
+        let top: u128 = (1 as u128) << 127;
+        let nudge = a == one;
+        let m: u128 = if !nudge { m0 } else if m0 == top { m0 | (m0 - 1) } else { m0 - 1 };
+        let r = FpRound(y.sign, ez + 2 - (c as i32) - (if nudge && m0 == top { 1 } else { 0 }), m, true, p, -16382, 16383, rc);
+        return (r: Fp80Make(y.sign, r.e, r.sig), flags: de | r.flags, up: r.up);
+    }
+    // atan z = atan(i/8) + atan((z - i/8)/(1 + z i/8)), i the nearest.
+    let zf = TransFixed(mz, ez);
+    let i: u8 = ((zf + ((1 as u128) << 122)) >> 123) as u8;
+    let cf: u128 = (i as u128) << 123;
+    let under = zf < cf;
+    let dn: u128 = if under { cf - zf } else { zf - cf };
+    let t = QMul(dn, QRecip(one + QMul(zf, cf)));
+    let at = QMul(t, AtanSeries(QMul(t, t)));
+    let a0: u128 = if under { TransAtan(i) - at } else { TransAtan(i) + at };
+    // (Above the diagonal: from pi/2. Left of the axis: from pi.)
+    let a1: u128 = if swap { (pi >> 1) - a0 } else { a0 };
+    let a2: u128 = if x.sign == 1 { pi - a1 } else { a1 };
+    let c = clz(a2) as u32;
+    let r = FpRound(y.sign, 1 - (c as i32), a2 << c, true, p, -16382, 16383, rc);
+    return (r: Fp80Make(y.sign, r.e, r.sig), flags: de | r.flags, up: r.up);
+}
+
+// -- the logarithms ---------------------------------------------------------------------------
+
+/// atanh(s)/s from s squared, s no more than 1/6: 1 + s²/3 + s⁴/5 + ...
+unit LogSeries(s2: u128) -> u128 {
+    let mut l: u128 = TransRecip(48);
+    for i in 0..24 {
+        let k: u8 = 23 - (i as u8);
+        l = TransRecip(2 * k) + QMul(s2, l);
+    }
+    return l;
+}
+
+/// The reciprocal of a Q2.126 number from 1 to 4, halved (so that it
+/// fits whatever the number).
+unit QRecipHalf(d: u128) -> u128 {
+    let two: u128 = (2 as u128) << 126;
+    return if d >= two { QRecip(d >> 1) >> 2 } else { QRecip(d) >> 1 };
+}
+
+/// log2 of a significand ratio: 2/ln 2 * s * L(s²) for s = n/d given as
+/// a significand `mn` over 2^127 with exponent `en`, over the Q2.126
+/// `d`. The result's significand and exponent.
+unit TransLogCore(mn: u128, en: i32, d: u128) -> (m: u128, e: i32) {
+    // s, as a significand: n * (1/d)/2, an exponent up.
+    let ph = Mul128Hi(mn, QRecipHalf(d));
+    let c = clz(ph) as u32;
+    let ms: u128 = ph << c;
+    let es: i32 = en + 3 - (c as i32);
+    let sf = TransFixed(ms, es);
+    // (2/ln 2 is four times the constant kept.)
+    let k = QMul(TransInvLn2Half(), LogSeries(QMul(sf, sf)));
+    let ph2 = Mul128Hi(ms, k);
+    let c2 = clz(ph2) as u32;
+    return (m: ph2 << c2, e: es + 4 - (c2 as i32));
+}
+
+/// A logarithm (a significand, an exponent, a sign) times y, rounded.
+unit TransTimes(ml: u128, el: i32, sl: u1, y: Fp80, pc: u2, rc: u2) -> (r: Fp80, flags: u8, up: bool) {
+    let uy = Fp80Unpack(y);
+    let s: u1 = sl ^ y.sign;
+    let ph = Mul128Hi(ml, (uy.sig as u128) << 64);
+    let c = clz(ph) as u32;
+    let r = FpRound(s, el + uy.e + 1 - (c as i32), ph << c, true, FpPrecision(pc), -16382, 16383, rc);
+    return (r: Fp80Make(s, r.e, r.sig), flags: r.flags | (if uy.denormal { 2 } else { 0 }), up: r.up);
+}
+
+/// y times the logarithm to base two of x (FYL2X, with x in ST(0)).
+unit Fp80Yl2x(y: Fp80, x: Fp80, pc: u2, rc: u2) -> (r: Fp80, flags: u8, up: bool) {
+    if Fp80Special(y) || Fp80Special(x) { let n = Fp80NaNs(y, x); return (r: n.r, flags: n.flags, up: false); }
+    let uy = Fp80Unpack(y);
+    let ux = Fp80Unpack(x);
+    let yz = uy.class == FpClass::Zero;
+    let yi = uy.class == FpClass::Inf;
+    let one: u128 = (1 as u128) << 126;
+    let inf = Fp80 { sign: 0, exp: 0x7FFF, sig: 0x8000000000000000 };
+    if ux.class == FpClass::Zero {
+        if yz { return (r: Fp80Indefinite(), flags: 1, up: false); }
+        // (The logarithm is minus infinity: a zero divide for a finite y.)
+        return (r: Fp80 { sign: ~y.sign, exp: 0x7FFF, sig: inf.sig }, flags: if yi { 0 } else { 4 }, up: false);
+    }
+    if x.sign == 1 { return (r: Fp80Indefinite(), flags: 1, up: false); }
+    if ux.class == FpClass::Inf {
+        if yz { return (r: Fp80Indefinite(), flags: 1, up: false); }
+        return (r: Fp80 { sign: y.sign, exp: 0x7FFF, sig: inf.sig }, flags: 0, up: false);
+    }
+    let de: u8 = if ux.denormal || uy.denormal { 2 } else { 0 };
+    let is_one = ux.e == 0 && ux.sig == 0x8000000000000000;
+    let below = ux.e < 0;
+    if yi {
+        if is_one { return (r: Fp80Indefinite(), flags: 1, up: false); }
+        return (r: Fp80 { sign: y.sign ^ (if below { 1 } else { 0 }), exp: 0x7FFF, sig: inf.sig }, flags: de, up: false);
+    }
+    if is_one { return (r: Fp80 { sign: y.sign, exp: 0, sig: 0 }, flags: de, up: false); }
+    if yz { return (r: Fp80 { sign: y.sign ^ (if below { 1 } else { 0 }), exp: 0, sig: 0 }, flags: de, up: false); }
+    // x = u * 2^E with u from 0.75 to 1.5, and u against the nearest j/16.
+    let high = ux.sig >= 0xC000000000000000;
+    let ee: i32 = if high { ux.e + 1 } else { ux.e };
+    let uf: u128 = if high { (ux.sig as u128) << 62 } else { (ux.sig as u128) << 63 };
+    let j: u8 = ((uf + ((1 as u128) << 121)) >> 122) as u8;
+    let cf: u128 = (j as u128) << 122;
+    let under = uf < cf;
+    let n: u128 = if under { cf - uf } else { uf - cf };
+    if n == 0 && ee == 0 && j == 16 { return (r: Fp80 { sign: y.sign, exp: 0, sig: 0 }, flags: de, up: false); }
+    // log2(u/c), a significand and an exponent (nothing when u is c).
+    let cn = clz(n) as u32;
+    let core = TransLogCore(if n == 0 { one << 1 } else { n << cn }, 1 - (cn as i32), uf + cf);
+    if ee == 0 && j == 16 {
+        // Near one: the logarithm is small, and kept to the full precision.
+        let t = TransTimes(core.m, core.e, if under { 1 } else { 0 }, y, pc, rc);
+        return (r: t.r, flags: de | t.flags, up: t.up);
+    }
+    // E + log2(c) + log2(u/c), in Q16.112 with a sign.
+    let frac: i128 = ((TransLog2(j - 12) >> 14) as i128) - ((one >> 14) as i128);
+    let small: i128 = if n == 0 { 0 } else { (TransFixed(core.m, core.e) >> 14) as i128 };
+    let total: i128 = ((ee as i128) << 112) + frac + (if under { 0 - small } else { small });
+    let neg = total < 0;
+    let mag: u128 = if neg { (0 - total) as u128 } else { total as u128 };
+    let c = clz(mag) as u32;
+    let t = TransTimes(mag << c, 15 - (c as i32), if neg { 1 } else { 0 }, y, pc, rc);
+    return (r: t.r, flags: de | t.flags, up: t.up);
+}
+
+/// y times the logarithm to base two of 1 + x (FYL2XP1), for x small:
+/// the chip says nothing of an x outside about -0.29 to 0.29; here it is
+/// worked out as far as -1.
+unit Fp80Yl2xp1(y: Fp80, x: Fp80, pc: u2, rc: u2) -> (r: Fp80, flags: u8, up: bool) {
+    if Fp80Special(y) || Fp80Special(x) { let n = Fp80NaNs(y, x); return (r: n.r, flags: n.flags, up: false); }
+    let uy = Fp80Unpack(y);
+    let ux = Fp80Unpack(x);
+    let de: u8 = if ux.denormal || uy.denormal { 2 } else { 0 };
+    let yz = uy.class == FpClass::Zero;
+    let yi = uy.class == FpClass::Inf;
+    let s: u1 = x.sign ^ y.sign;
+    if ux.class == FpClass::Zero {
+        if yi { return (r: Fp80Indefinite(), flags: 1, up: false); }
+        return (r: Fp80 { sign: s, exp: 0, sig: 0 }, flags: de, up: false);
+    }
+    if ux.class == FpClass::Inf || ux.e >= 0 {
+        // (Out of the range, a magnitude of one or more. Below -1 there
+        // is no logarithm: x comes back, inexact, as a chip of today
+        // leaves it. Above: FYL2X of 1 + x.)
+        if x.sign == 1 && ux.class == FpClass::Finite {
+            if yi { return (r: Fp80 { sign: s, exp: 0x7FFF, sig: 0x8000000000000000 }, flags: de, up: false); }
+            if yz { return (r: Fp80 { sign: s, exp: 0, sig: 0 }, flags: de, up: false); }
+            return (r: x, flags: de | 0x20, up: false);
+        }
+        let sum = Fp80Add(Fp80 { sign: 0, exp: 0x3FFF, sig: 0x8000000000000000 }, x, false, 3, 0);
+        let l = Fp80Yl2x(y, sum.r, pc, rc);
+        return (r: l.r, flags: l.flags | (sum.flags & 1), up: l.up);
+    }
+    if yi { return (r: Fp80 { sign: s, exp: 0x7FFF, sig: 0x8000000000000000 }, flags: de, up: false); }
+    if yz { return (r: Fp80 { sign: s, exp: 0, sig: 0 }, flags: de, up: false); }
+    // log2(1 + x) = 2/ln 2 * atanh(x/(2 + x)).
+    let two: u128 = (2 as u128) << 126;
+    let xf = TransFixed((ux.sig as u128) << 64, ux.e);
+    let d: u128 = if x.sign == 1 { two - xf } else { two + xf };
+    let core = TransLogCore((ux.sig as u128) << 64, ux.e, d);
+    let t = TransTimes(core.m, core.e, x.sign, y, pc, rc);
+    return (r: t.r, flags: de | t.flags, up: t.up);
+}
+
+// -- two to a power -----------------------------------------------------------------------------
+
+/// (e^z - 1)/z for z of magnitude no more than 1/32: 1 + z/2(1 + z/3(...)),
+/// the signs alternating for a negative z.
+unit ExpSeries(z: u128, negative: bool) -> u128 {
+    let one: u128 = (1 as u128) << 126;
+    let mut h: u128 = one;
+    for i in 0..18 {
+        let n: u8 = 19 - (i as u8);
+        let t = QMul(QMul(z, TransRecip(n - 1)), h);
+        h = if negative { one - t } else { one + t };
+    }
+    return h;
+}
+
+/// Two to the power x, less one, for x from -1 to 1 (F2XM1). Outside
+/// that the chip's result is not defined; here x comes back.
+unit Fp80Exp2m1(x: Fp80, pc: u2, rc: u2) -> (r: Fp80, flags: u8, up: bool) {
+    if Fp80Special(x) { let n = Fp80NaNs(x, x); return (r: n.r, flags: n.flags, up: false); }
+    let u = Fp80Unpack(x);
+    // (Of minus infinity: minus one. Of infinity and of zero: itself.)
+    if u.class == FpClass::Inf && x.sign == 1 { return (r: Fp80 { sign: 1, exp: 0x3FFF, sig: 0x8000000000000000 }, flags: 0, up: false); }
+    if u.class != FpClass::Finite { return (r: x, flags: 0, up: false); }
+    let de: u8 = if u.denormal { 2 } else { 0 };
+    let p = FpPrecision(pc);
+    let one: u128 = (1 as u128) << 126;
+    // (Out of the range: x, and inexact, as a chip of today leaves it.)
+    if u.e > 0 || (u.e == 0 && u.sig != 0x8000000000000000) { return (r: x, flags: de | 0x20, up: false); }
+    if u.e == 0 {
+        // 2^1 - 1 and 2^-1 - 1: exact, though the chip says inexact.
+        return (r: Fp80 { sign: x.sign, exp: if x.sign == 1 { 0x3FFE } else { 0x3FFF }, sig: 0x8000000000000000 }, flags: de | 0x20, up: false);
+    }
+    // x = k/16 + f, k the nearest; 2^x - 1 = 2^(k/16) - 1 + 2^(k/16)(2^f - 1).
+    let xf = TransFixed((u.sig as u128) << 64, u.e);
+    let k: u8 = ((xf + ((1 as u128) << 121)) >> 122) as u8;
+    let kf: u128 = (k as u128) << 122;
+    if k == 0 {
+        // Near zero: x ln 2 * H, to the full precision.
+        let zf = QMul(xf, TransLn2());
+        let h = QMul(TransLn2(), ExpSeries(zf, x.sign == 1));
+        let ph = Mul128Hi((u.sig as u128) << 64, h);
+        let c = clz(ph) as u32;
+        let r = FpRound(x.sign, u.e + 2 - (c as i32), ph << c, true, p, -16382, 16383, rc);
+        return (r: Fp80Make(x.sign, r.e, r.sig), flags: de | r.flags, up: r.up);
+    }
+    // (f's sign: x's, turned when |x| is below k/16.)
+    let short = xf < kf;
+    let ff: u128 = if short { kf - xf } else { xf - kf };
+    let fneg = (x.sign == 1) != short;
+    let zf = QMul(ff, TransLn2());
+    let g = QMul(zf, ExpSeries(zf, fneg));
+    let t: u128 = TransExp2(if x.sign == 1 { 16 - k } else { 16 + k });
+    let tg: i128 = QMul(t, g) as i128;
+    let total: i128 = (t as i128) - (one as i128) + (if fneg { 0 - tg } else { tg });
+    let neg = total < 0;
+    let mag: u128 = if neg { (0 - total) as u128 } else { total as u128 };
+    if mag == 0 { return (r: Fp80 { sign: x.sign, exp: 0, sig: 0 }, flags: de, up: false); }
+    let c = clz(mag) as u32;
+    let s: u1 = if neg { 1 } else { 0 };
+    let r = FpRound(s, 1 - (c as i32), mag << c, true, p, -16382, 16383, rc);
+    return (r: Fp80Make(s, r.e, r.sig), flags: de | r.flags, up: r.up);
+}

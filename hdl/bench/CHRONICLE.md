@@ -231,7 +231,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-25 | JIT, language | wait loops skipped by the bits they test (`research/wait-loops`): the emitter shows a short run goes round on one bus read by some of its bits; a device says how long they hold (`steady(mask, n)`, asked for); `concede: waits`, made by `loose` | the corpus (Jetpack, Lemmings, One Must Fall), `loose` 113.4, 105.7, 128.0 to 108.6, 97.6, 129.7; `jit` and `coarse` as they were. 600 M from power-on, `loose`: Lemmings 57.08 G to 51.27 G, Jetpack 63.28 G to 59.51 G, One Must Fall 60.83 G to 61.38 G. `loose` keeps what it kept of `trusting`; the corpus under Node 36 of 36. With `repeat: bulk` alone, `blocks` did not keep `jit`'s FM and picture in a stretch of Jetpack | kept | 983ab67 |
 | 2026-11-26 | JIT | a wait's written fields by what they are made from (a field read first and written must be made of nothing the round writes: `add bl, al` was taken for a wait), and waits on memory alone (no bus reached: rounds counted to the devices' deadline) | the corpus (Jetpack, Lemmings, One Must Fall), `loose` 108.6, 97.6, 129.7 to 108.7, 97.8, 129.9; one wait on memory found in the three games (One Must Fall, six steps, registers only) | kept (the rule; the waits on memory gain nothing here) | f891cc4 |
 | 2026-11-26 | the machine | One Must Fall in a fight, and the 386 overclocked (`bench/wasm/build.sh PROFILE MHZ`: 66 and 100 MHz, the bus's clock kept) | under Node, `loose`, a fight: 25 MHz 5.8 times real time, 66 MHz 3.6, 100 MHz 3.0; the game slow at 25 MHz because a 386DX-25 is | measured; the page offers the clocks | |
-| 2026-11-27 | the machine | a 486 AT (`At486Vga`: the 486's instructions on the 386's, a datasheet's timing, system memory through a bus of no clocks; `build.sh PROFILE 486`) | under Node, `loose`, One Must Fall in a fight: 27.6 M guest instructions an emulated second (the 386 at 25 MHz 4.9 M, at 100 MHz 15.8 M) at 4.2 times real time | measured; the page offers the machine | THIS |
+| 2026-11-27 | the machine | a 486 AT (`At486Vga`: the 486's instructions on the 386's, a datasheet's timing, system memory through a bus of no clocks; `build.sh PROFILE 486`) | under Node, `loose`, One Must Fall in a fight: 27.6 M guest instructions an emulated second (the 386 at 25 MHz 4.9 M, at 100 MHz 15.8 M) at 4.2 times real time | measured; the page offers the machine | 23e69f9 |
 
 ## Entries
 
@@ -3588,7 +3588,7 @@ bus cycles, the devices caught up to it) and the hops between runs.
 - The 386 is as it was: its vectors (29 fail, as before), its timing
   comparison (44.2% exact, 77.0% within a clock), the six profiles'
   contracts on three games, the round.
-- Outcome: kept (THIS). No claims between the 486 AT's profiles yet:
+- Outcome: kept (23e69f9). No claims between the 486 AT's profiles yet:
   it has no corpus.
 
 ## Open leads

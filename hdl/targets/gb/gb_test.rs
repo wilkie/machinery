@@ -127,13 +127,13 @@ fn dmg_acid2() {
 /// with the Fibonacci numbers in its registers when it passed. These
 /// are the ones that pass: the processor's and the interrupts' timing to
 /// the machine cycle, the timer and its quirks, OAM DMA and what the bus
-/// carries during it.
+/// carries during it,
+/// and the video chip's modes to the dot (ten of its twelve tests).
 ///
 /// Not yet (of the DMG's): `oam_dma_start`, `ret_cc_timing`, the serial
 /// clock's alignment, the registers' values at boot beyond the
-/// processor's, and nine of the video chip's own timing tests (the
-/// modes' edges to the dot, the first line after the screen is turned
-/// on).
+/// processor's, and of the video chip's `lcdon_write_timing` and
+/// `stat_lyc_onoff`.
 #[test]
 fn mooneye() {
     const PASS: &[&str] = &[
@@ -142,7 +142,9 @@ fn mooneye() {
         "ei_timing", "halt_ime0_ei", "halt_ime0_nointr_timing", "halt_ime1_timing", "halt_ime1_timing2-GS",
         "if_ie_registers", "instr/daa", "interrupts/ie_push", "intr_timing", "jp_cc_timing", "jp_timing",
         "ld_hl_sp_e_timing", "oam_dma/basic", "oam_dma/reg_read", "oam_dma_restart", "oam_dma_timing", "pop_timing",
-        "ppu/intr_1_2_timing-GS", "ppu/intr_2_mode3_timing", "ppu/stat_irq_blocking", "push_timing", "rapid_di_ei",
+        "ppu/hblank_ly_scx_timing-GS", "ppu/intr_1_2_timing-GS", "ppu/intr_2_0_timing", "ppu/intr_2_mode0_timing",
+        "ppu/intr_2_mode0_timing_sprites", "ppu/intr_2_mode3_timing", "ppu/intr_2_oam_ok_timing", "ppu/lcdon_timing-GS",
+        "ppu/stat_irq_blocking", "ppu/vblank_stat_intr-GS", "push_timing", "rapid_di_ei",
         "ret_timing", "reti_intr_timing", "reti_timing", "rst_timing", "timer/div_write", "timer/rapid_toggle",
         "timer/tim00", "timer/tim00_div_trigger", "timer/tim01", "timer/tim01_div_trigger", "timer/tim10",
         "timer/tim10_div_trigger", "timer/tim11", "timer/tim11_div_trigger", "timer/tima_reload",

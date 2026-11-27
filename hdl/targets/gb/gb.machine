@@ -409,11 +409,19 @@ bundle GbSprite { x: u8, y: u8, tile: u8, flags: u8, done: bool }
 /// The program sees this through STAT and LY, the interrupts, and video
 /// memory and OAM, which read FFh while the chip is using them.
 ///
+/// The edges the program can time are placed by Mooneye's tests: STAT
+/// reads mode 0 for a line's first four dots though the scan has begun
+/// (and OAM is already the chip's), LY is not yet compared with LYC in
+/// those dots, the horizontal blank's interrupt comes three dots after
+/// the mode changes, and line 144's start also raises the scan's
+/// interrupt.
+///
 /// Not as the chip, yet: the sprites are chosen in one step at the end
 /// of the scan; a sprite's wait is by the known rule, not by the
 /// fetcher's own states; the STAT write quirk and the OAM corruption bug
-/// of the DMG are absent; the first line after the screen is turned on
-/// is an ordinary one.
+/// of the DMG are absent; when exactly a write to video memory or OAM
+/// is let through after the screen is turned on (`lcdon_write_timing`),
+/// and LYC's flag across turning it off and on (`stat_lyc_onoff`).
 component GbPpu {
     ports {
         bus port: GbBus::Slave;
@@ -481,6 +489,13 @@ component GbPpu {
         /// background tile the last sprite's wait was reckoned against.
         state stall: u8 = 0;
         state stall_tile: u8 = 0xFF;
+        /// The first line after the screen is turned on: four dots
+        /// short, and with no scan the program can see (STAT reads mode
+        /// 0 and OAM is open until drawing starts).
+        state fresh: bool = false;
+        /// Dots until the horizontal blank's interrupt (it follows the
+        /// mode's change by three).
+        state hb_wait: u8 = 0;
         /// The window: WY has matched in this frame; the window's own
         /// line; it drew on this line.
         state wy_hit: bool = false;
@@ -497,6 +512,9 @@ component GbPpu {
         fn on_() -> bool { return (lcdc & 0x80) != 0; }
         /// LY as read: on line 153 it reads 0 after four dots.
         fn ly() -> u8 { return if line == 153 && dot >= 4 { 0 } else { line }; }
+        /// LY against LYC: not yet in a line's first four dots (but the
+        /// top line's, which line 153 has already read as).
+        fn same() -> bool { return ly() == lyc && !(dot < 4 && line != 0); }
 
         on irq.take(line: u3) -> (raised: bool, wait: u8) {
             if line > 1 { decline; }
@@ -509,10 +527,10 @@ component GbPpu {
         /// and its rising is the request.
         fn stat_check() {
             let now = on_() && (
-                ((stat_en & 0x40) != 0 && ly() == lyc) ||
-                ((stat_en & 0x20) != 0 && mode == 2) ||
+                ((stat_en & 0x40) != 0 && same()) ||
+                ((stat_en & 0x20) != 0 && (mode == 2 || (line == 144 && dot == 0))) ||
                 ((stat_en & 0x10) != 0 && mode == 1) ||
-                ((stat_en & 0x08) != 0 && mode == 0));
+                ((stat_en & 0x08) != 0 && mode == 0 && hb_wait == 0));
             if now && !stat_was { raised_stat = true; }
             stat_was = now;
         }
@@ -541,7 +559,8 @@ component GbPpu {
             fstep = 0; fx = 0; fwin = false; first = true;
             bg_n = 0; bg_lo = 0; bg_hi = 0;
             ob_lo = 0; ob_hi = 0; ob_pal = 0; ob_pri = 0;
-            stall = 0; stall_tile = 0xFF;
+            // (A dot before the fetcher starts: 173 dots at the least.)
+            stall = 1; stall_tile = 0xFF;
             wdrew = false;
         }
 
@@ -651,7 +670,7 @@ component GbPpu {
                     frame[(line as u32) * 160 + (lx as u32)] = shade;
                     ob_lo = ob_lo << 1; ob_hi = ob_hi << 1; ob_pal = ob_pal << 1; ob_pri = ob_pri << 1;
                     lx = lx + 1;
-                    if lx == 160 { mode = 0; if wdrew { wline = wline + 1; } return; }
+                    if lx == 160 { mode = 0; hb_wait = 3; if wdrew { wline = wline + 1; } return; }
                 }
             }
             fetch();
@@ -682,7 +701,7 @@ component GbPpu {
             if dma_left > 0 { dma_step(); }
             if !on_() { return; }
             if line < 144 {
-                if dot == 0 { mode = 2; if line == wy { wy_hit = true; } }
+                if dot == 0 && line == wy { wy_hit = true; }
                 if dot == 79 { scan(); }
                 if dot == 80 { draw_start(); }
                 if mode == 3 { draw(); }
@@ -692,11 +711,15 @@ component GbPpu {
                 frames = frames + 1;
             }
             stat_check();
+            if hb_wait > 0 && mode == 0 { hb_wait = hb_wait - 1; }
             dot = dot + 1;
             if dot == 456 {
                 dot = 0;
+                fresh = false;
                 line = if line == 153 { 0 } else { line + 1 };
                 if line == 0 { wy_hit = false; wline = 0; }
+                // (The scan's mode from the line's first dot.)
+                if line < 144 { mode = 2; }
             }
         }
 
@@ -711,7 +734,9 @@ component GbPpu {
 
         /// Video memory is the chip's while it draws; OAM while it scans
         /// or draws, or while DMA fills it.
-        fn vram_free() -> bool { return !on_() || mode != 3; }
+        /// (Video memory is taken at the scan's last dot's end, a dot
+        /// before the mode reads as drawing.)
+        fn vram_free() -> bool { return !on_() || !(mode == 3 || (mode == 2 && dot >= 80)); }
         /// (A write is let through a cycle sooner than a read at DMA's
         /// end: the tests' finding, in this model's cycles.)
         fn oam_free() -> bool { return (!on_() || mode < 2) && !(dma_left > 0 && dma_n >= 1 && dma_n < 162); }
@@ -725,7 +750,7 @@ component GbPpu {
             if addr < 0xFF00 { return (data: if addr < 0xFEA0 && oam_free() { oam[addr & 0xFF] } else { 0xFF }, wait: 0); }
             let v: u8 = match addr & 0x0F {
                 0 => lcdc,
-                1 => 0x80 | stat_en | (if on_() && ly() == lyc { 4 } else { 0 }) | (if on_() { mode } else { 0 }),
+                1 => 0x80 | stat_en | (if on_() && same() { 4 } else { 0 }) | (if on_() && !(mode == 2 && dot < 4) { mode } else { 0 }),
                 2 => scy, 3 => scx, 4 => ly(), 5 => lyc, 6 => dma_reg, 7 => bgp, 8 => obp0, 9 => obp1, 10 => wy, 11 => wx,
                 _ => 0xFF,
             };
@@ -740,7 +765,7 @@ component GbPpu {
                     lcdc = data;
                     // Turned off: the beam goes back to the top. On: from there.
                     if was && !on_() { dot = 0; line = 0; mode = 0; stat_was = false; }
-                    if !was && on_() { dot = 0; line = 0; mode = 2; wy_hit = false; wline = 0; }
+                    if !was && on_() { dot = 4; line = 0; mode = 0; fresh = true; wy_hit = false; wline = 0; }
                 }
                 1 => { stat_en = data & 0x78; }
                 2 => { scy = data; }

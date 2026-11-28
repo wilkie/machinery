@@ -3,7 +3,10 @@
 // Boy, 44,744 from the NES, 49,716 from the PC) and in bursts, as the
 // worker runs; they are kept in a ring and read out at the output's rate
 // by linear interpolation, a little faster or slower as the ring fills
-// or empties, so that it neither runs dry nor falls behind. A slow
+// or empties, so that it neither runs dry nor falls behind. How much is
+// kept in hand grows each time it runs dry (a machine whose translator
+// stops it for tens of milliseconds at a time needs more than one that
+// runs evenly), to three tenths of a second at most. A slow
 // high-pass takes off the steady level some chips' outputs sit at.
 class Machine extends AudioWorkletProcessor {
   constructor() {
@@ -14,6 +17,8 @@ class Machine extends AudioWorkletProcessor {
     this.read = 0;
     this.rate = sampleRate;
     this.started = false;
+    // (Seconds kept in hand.)
+    this.want = 0.1;
     this.dc = [0, 0];
     this.port.onmessage = ({ data }) => {
       if (data.rate !== this.rate) {
@@ -29,8 +34,8 @@ class Machine extends AudioWorkletProcessor {
         this.ring[1][w] = channels > 1 ? samples[i + 1] : samples[i];
         this.write++;
       }
-      // (Too far behind: skip to a tenth of a second from the end.)
-      if (this.write - this.read > this.rate * 0.4) this.read = this.write - this.rate * 0.1;
+      // (Too far behind: skip to what is kept in hand from the end.)
+      if (this.write - this.read > this.rate * (this.want + 0.3)) this.read = this.write - this.rate * this.want;
     };
   }
   process(_, outputs) {
@@ -38,11 +43,13 @@ class Machine extends AudioWorkletProcessor {
     const n = out[0].length;
     const held = this.write - this.read;
     // (Start once a little is in hand; stop when it runs dry.)
-    if (!this.started && held > this.rate * 0.08) this.started = true;
-    if (this.started && held < 2) this.started = false;
+    if (!this.started && held > this.rate * this.want * 0.8) this.started = true;
+    if (this.started && held < 2) {
+      this.started = false;
+      this.want = Math.min(0.3, this.want + 0.04);
+    }
     if (!this.started) return true;
-    // (Aim for a tenth of a second in hand.)
-    const want = this.rate * 0.1;
+    const want = this.rate * this.want;
     const step = (this.rate / sampleRate) * (1 + Math.max(-0.02, Math.min(0.02, (held - want) / want * 0.02)));
     for (let i = 0; i < n; i++) {
       if (this.write - this.read < 2) break;

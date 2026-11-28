@@ -250,50 +250,73 @@ to the eye). The graphics processor's own time a frame is not measured.
    nothing), ares being held to tests run on the console. Which is
    the hardware's is not settled here.
 
-   **The display processor** is begun (`N64Dp`, in `n64.machine`,
+   **The display processor** is described (`N64Dp`, in `n64.machine`,
    on `rdp.machine`'s units): its registers and command list (from
-   memory, or the signal processor's, whose coprocessor 0 now
-   reaches it), the edge walker with a dot's coverage, fill mode,
-   copy mode, one-cycle mode (shade, textures of the tiles' sizes
-   and formats with palettes, the three loads, the combiner, alpha
-   compare, depth, the blender, dither, coverage kept), rectangles
-   and triangles. It draws through the bus a byte at a time, in the
-   reference: nothing of it is a kernel or a shader yet.
+   memory, or the signal processor's, whose coprocessor 0 reaches
+   it); the edge walker with a dot's coverage; fill mode; copy mode
+   (64 bits a step, by the byte); one- and two-cycle modes with the
+   chip's pipeline showing where it does (the texel made a dot
+   ahead, the second cycle a dot behind the first): shade and depth
+   with their correction at a part-covered dot, the perspective
+   divide, levels of detail with detail and sharpen, textures of
+   every size and format with palettes, clamp, mask and mirror, the
+   three-texel filter and the YUV convert, the three loads as 64-bit
+   steps into texture memory's words, the combiner with its chroma
+   key and constants, the alpha compare, the depth compare and its
+   packed store, the blender with its divide and shifts, dither,
+   coverage kept in the picture and in memory's ninth bits, and the
+   conditions that stop the chip for good. It draws through the bus
+   a byte at a time, in the reference: nothing of it is a kernel or
+   a shader yet.
 
-   The collection has 93 tests of it with pictures. Those pictures
-   are an emulator's, not the console's, which shows where textures
-   are filtered or blended (its in-between dots are half as bright as
-   any weighing of texels gives; a palette of intensity and alpha
-   comes out a colour its data does not hold) and in two other ways
-   the harness now allows for: most were taken with the 237 lines the
-   tests show stretched over 240, each a little differently placed,
-   and some 32-bit tests' pictures are their 16-bit twins' files. So
-   the harness holds a picture as far as it can be held:
+   **Held to an oracle.** The collection's pictures of it are an
+   emulator's, not the console's (its filtered texels are half as
+   bright as any weighing gives; a palette of intensity and alpha
+   comes out a colour its data does not hold; some 32-bit tests'
+   pictures are their 16-bit twins' files), so they are held to only
+   as far as they can be: every dot, a step of colour, or shapes
+   alone. What the description is held to instead is angrylion's
+   rasteriser, which is the one checked against the console's
+   output: `research/n64/oracle` builds it (fetched beside the test
+   ROMs, never committed; MAME's old licence, no commercial use)
+   into a program that is given each command list the board was
+   given, with memory as the board had it, and compares memory
+   after, byte for byte (`check.sh`). The description was written
+   from memory of that rasteriser and then, the oracle disagreeing,
+   corrected against its source read as a reference: none of its
+   code is here.
 
-   - 22 are the collection's in every dot: the fill, the copy-mode
-     rectangles and triangles in three formats, the one-cycle fills,
-     depth compared and stored, the plain triangles of both hands,
-     plotted lines, the prim colour, and the two tests that write
-     PASS (one drawn from the signal processor's memory);
-   - 1 within a step of five-bit colour (the shaded triangle: 4,783
-     dots a step off, which is dither or the shade's last bit);
-   - 50 by their shapes alone (the same dots drawn, within a
-     twentieth): the one-cycle textured rectangles and triangles,
-     whose colours differ in a few hundred to a few thousand dots,
-     and the fill-mode and one-cycle triangles' edges (about 400 dots
-     each: here a fill-mode triangle's right edge counts, as a
-     rectangle's does). Their colours are checked by nothing;
-   - 4 of lines a dot wide, which differ and are not held to;
-   - 3 not compared (a twin's picture), 13 left out (8 that move, 4
-     of YUV textures and 1 of an 8-bit picture, neither described).
+   - All 131 of the collection's tests of the display processor
+     leave memory as the oracle does in every byte (the 93 with
+     plain names and the 38 of loads, masks, coordinates, alpha
+     compare and coverage, the combiner's range, two cycles).
+   - Lists made at random (`fuzz.sh`; the harness's `fuzz`: scissor,
+     pictures of 8, 16 and 32 bits over one memory, every mode bit,
+     tiles, loads, rectangles, triangles with every attribute) are
+     held the same way, and there the oracle also checks the random
+     state, what a dot leaves for the next, and texture memory. Of
+     48 seeds, 33 agree through all their lists (10 or 20 each);
+     the other 15 part at some list, most by a few bytes. Three
+     were looked into: all in two-cycle mode, by memory's ninth bits
+     (which the oracle keeps through rejected dots and byte writes
+     in ways not yet described), by coverage times alpha across
+     dots, and by a dot the oracle rejects. Not yet found out.
 
-   What that leaves unchecked is most of what makes the processor
-   hard: the filter's weights, the blender and its divide, coverage
-   at edges, perspective, levels of detail, two-cycle mode (drawn as
-   one). They are from memory of angrylion's rasteriser, and a
-   reference that is the console's (angrylion itself, or dumps from
-   hardware) is what the next step needs before any of it is trusted
-   or handed to a shader.
+   Two things in the oracle were corrected, both in `research/n64/
+   oracle` and said there: an 8-bit fill's byte, and the set-up of
+   its first state. One combination is kept out of the random lists
+   (a palette on a 4-bit YUV tile, unfiltered), where the oracle
+   takes entry 0 for every texel by what reads as a slip.
+
+   One test fails and is marked so in the harness (`RDPModeInput`):
+   its menus are drawn and its lists leave memory as the oracle
+   does, but the picture it shows behind them is not there. Not
+   found out; it may not be the display processor's fault at all.
+
+   What the oracle cannot say: whether angrylion is the console's
+   in a corner no one compared (it is the best there is, not the
+   chip); and noise, which here is the oracle's own generator so
+   that the two can be compared at all.
 
    Not checked by any test: the vector unit's VCH, the square roots,
    most of the vector loads and stores (LPV, LUV, LHV, LFV, LRV and

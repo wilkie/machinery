@@ -1,8 +1,10 @@
 // The emulator in a worker: it runs emulated time as the clock passes,
 // posts the picture when the VGA has drawn another frame, and takes keys.
 // (Loaded under the page's own version, so that a browser that has kept
-// an old copy of one script does not run it beside a new copy of another.)
-const { createEmulator, keyCodes } = await import('./emu.js' + self.location.search);
+// an old copy of one script does not run it beside a new copy of another.
+// Not waited for here: a message that came while this script waited
+// would be lost. The handlers below wait for it.)
+const wrapper = import('./emu.js' + self.location.search);
 
 let emu = null;
 let last = 0;
@@ -37,7 +39,7 @@ function tick() {
 onmessage = async ({ data }) => {
   if (data.type === 'start') {
     try {
-      emu = await createEmulator(data.module, data.media);
+      emu = await (await wrapper).createEmulator(data.module, data.media);
       emu.listen(listening);
       last = since = performance.now();
       postMessage({ type: 'started' });
@@ -49,6 +51,6 @@ onmessage = async ({ data }) => {
     listening = data.on;
     if (emu) emu.listen(listening);
   } else if (data.type === 'key' && emu) {
-    for (const c of keyCodes(data.code, data.down)) emu.key(c);
+    for (const c of (await wrapper).keyCodes(data.code, data.down)) emu.key(c);
   }
 };

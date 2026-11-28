@@ -1,6 +1,8 @@
 // The emulator in a worker: it runs emulated time as the clock passes,
 // posts the picture when the VGA has drawn another frame, and takes keys.
-import { createEmulator, keyCodes } from './emu.js';
+// (Loaded under the page's own version, so that a browser that has kept
+// an old copy of one script does not run it beside a new copy of another.)
+const { createEmulator, keyCodes } = await import('./emu.js' + self.location.search);
 
 let emu = null;
 let last = 0;

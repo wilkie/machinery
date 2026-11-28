@@ -5,6 +5,9 @@ const $ = (id) => document.getElementById(id);
 const screen = $('screen');
 const ctx = screen.getContext('2d');
 const status = $('status');
+// (A browser keeps a worker's script longer than a page's: each load of
+// the page asks for its scripts afresh.)
+const VERSION = Date.now();
 let worker = null;
 // Sound: made when the box is ticked (a browser lets a page make sound
 // only after its user has done something on it).
@@ -13,7 +16,7 @@ let speaker = null;
 async function listen(on) {
   if (on && !audio) {
     audio = new AudioContext();
-    await audio.audioWorklet.addModule('audio.js');
+    await audio.audioWorklet.addModule(`audio.js?v=${VERSION}`);
     speaker = new AudioWorkletNode(audio, 'machine', { outputChannelCount: [2] });
     speaker.connect(audio.destination);
   }
@@ -53,7 +56,7 @@ $('start').onclick = async () => {
         disk === 'omf' ? bytes('media/omf_hd.img') : Promise.resolve(new Uint8Array(0)),
       ]);
     }
-    worker = new Worker('worker.js', { type: 'module' });
+    worker = new Worker(`worker.js?v=${VERSION}`, { type: 'module' });
     worker.onmessage = ({ data }) => {
       if (data.type === 'frame') {
         if (screen.width !== data.width || screen.height !== data.height) {

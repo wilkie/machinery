@@ -14,4 +14,12 @@ for f in dmg-acid2/dmg-acid2.gb gb-test-roms/cpu_instrs/cpu_instrs.gb nes-test-r
 done
 ls $d $d/media
 echo "http://localhost:$port/"
-cd $d && exec python3 -m http.server --bind 127.0.0.1 $port
+# (Nothing is to be kept by the browser: the scripts and modules here change.)
+cd $d && exec python3 -c "
+import http.server, sys
+class H(http.server.SimpleHTTPRequestHandler):
+    def end_headers(self):
+        self.send_header('Cache-Control', 'no-store')
+        super().end_headers()
+http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()
+" $port

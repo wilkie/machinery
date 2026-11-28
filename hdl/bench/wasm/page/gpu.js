@@ -1,6 +1,6 @@
 // The picture made by the graphics processor (SPEC 12.4): the display's
 // kernel, `vga.kernel.wgsl` (generated from the VGA's description by
-// `machine shader --kernel Vga.dot_colour`), run as a fragment shader over
+// `machine shader --kernel Vga.scanline`), run as a fragment shader over
 // a canvas. Each frame the worker hands over what the kernel reads (some
 // words of state, the video memory's planes, the DAC's colours); the dots
 // are the description's function of them, made here and not by the
@@ -13,7 +13,7 @@ const PRESENT = `
   return vec4f(f32(i32(i & 1u) * 4 - 1), f32(i32(i >> 1u) * 4 - 1), 0.0, 1.0);
 }
 @fragment fn present_fs(@builtin(position) p: vec4f) -> @location(0) vec4f {
-  let c = fn_dot_colour(u32(p.y), u32(p.x));
+  let c = kernel_at(u32(p.y), u32(p.x));
   let rgb = vec3u((c >> 16u) & 63u, (c >> 8u) & 63u, c & 63u);
   return vec4f(vec3f((rgb << vec3u(2u)) | (rgb >> vec3u(4u))) / 255.0, 1.0);
 }`;

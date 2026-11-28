@@ -1,6 +1,6 @@
 //! The VGA's display as a kernel, the Rust's side (`bench/shader/vga.sh`): the PC run to a few
 //! screens, and at each what the kernel reads (its state's words and its memories, by the generated
-//! `kernel_inputs.rs`), the frame the kernel gives made here by the Rust (`fn_dot_colour` for every
+//! `kernel_inputs.rs`), the frame the kernel gives made here by the Rust (`fn_scanline_at` for every
 //! dot: what the reference makes), and the frame the machine drew a line at a time as the beam went
 //! (`render`), written to SCENES/<name>.bin as 32-bit words: the width, the height, how many words
 //! of state, how many memories, the state, each memory (its length, its words), the two frames.
@@ -27,6 +27,8 @@ fn scenes() {
         let mut sys = machine(&media("BIOS-bochs-legacy-at"), &media("VGABIOS-lgpl-latest"), &media(disk), &hd);
         // (Every frame drawn: the runner's machine draws none until asked.)
         sys.board().vga.draw_every = 1;
+        // (And every line made by the kernel as the beam finishes it, beside the machine's own drawing.)
+        sys.board().vga.kernel_lines = true;
         let mut made = 0u64;
         for (at, code) in keys.iter() {
             made += run(&mut sys, at - made);
@@ -37,6 +39,7 @@ fn scenes() {
         run(&mut sys, steps - made);
         let words = sys.with_vga(|d, c| {
             let (w, h) = (720u32, d.frame_height.clamp(1, 480));
+            let shown = d.frame_width.min(720);
             let state = kernel_state(d);
             let mems = kernel_mems(d);
             let mut v: Vec<u32> = vec![w, h, state.len() as u32, mems.len() as u32];
@@ -48,15 +51,21 @@ fn scenes() {
             let t = std::time::Instant::now();
             for line in 0..h {
                 for x in 0..w {
-                    v.push(d.fn_dot_colour(c, line, x));
+                    v.push(d.fn_scanline_at(c, line, x));
                 }
             }
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             for line in 0..h {
                 for x in 0..w {
-                    v.push(d.frame[(line * 720 + x) as usize]);
+                    // (Past the width shown the machine draws nothing: what an
+                    // earlier, wider mode left there is no part of the picture.)
+                    v.push(if x < shown { d.frame[(line * 720 + x) as usize] } else { 0 });
                 }
             }
+            // The kernel made a line at a time, at each line's time, against the
+            // machine's own drawing of the same lines at the same times.
+            let apart = (0..h).flat_map(|line| (0..shown).map(move |x| (line * 720 + x) as usize)).filter(|i| d.kframe[*i] != d.frame[*i]).count();
+            println!("SCENE {name}: the kernel's lines, each made as the beam finished it, differ from the machine's own drawing in {apart} dots of {} (the {shown} shown of each line)", shown * h);
             println!("SCENE {name}: {w} by {h}; the Rust makes the kernel's frame in {ms:.1} ms; mode: graphics {} 256-colour {} chars {}", d.attr[16] & 1, (d.dgc >> 6) & 1, d.t.shown_chars);
             v
         });

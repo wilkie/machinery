@@ -259,9 +259,18 @@ impl Checker<'_> {
                             ok &= !t.is_error();
                             ps.push((p.name.name.clone(), t));
                         }
-                        let ret = match &d.ret {
-                            Some(r) => self.resolve_type(scope, &empty, r),
-                            None => Ty::Unit,
+                        let ret = match (&d.ret, &d.kernel) {
+                            (Some(r), _) => self.resolve_type(scope, &empty, r),
+                            // (A kernel's element is a cell of the memory it is stored in.)
+                            (None, Some(k)) if k.element => match mems.iter().find(|m| m.0 == k.target.name) {
+                                Some(m) => m.1.clone(),
+                                None => {
+                                    self.error(module, "E1058", k.target.span, format!("`kernel {}` writes `{}`, which is no `mem` declared before it", k.name.name, k.target.name));
+                                    ok = false;
+                                    Ty::Error
+                                }
+                            },
+                            (None, _) => Ty::Unit,
                         };
                         if names.contains_key(&d.name.name) || fn_names.contains_key(&d.name.name) {
                             self.error(
@@ -394,6 +403,10 @@ impl Checker<'_> {
             let memo = self.check_memo(module, &hfns, &handlers, &mems, &states);
             ok &= memo.is_ok();
             let memo = memo.unwrap_or(None);
+            let decls: Vec<&ast::KernelDecl> = body.stmts.iter().filter_map(|s| match &s.kind { S::Fn(d) => d.kernel.as_deref().filter(|k| k.element), _ => None }).collect();
+            let kernels = self.check_kernels(module, &decls, &hfns, &mems, &states);
+            ok &= kernels.is_ok();
+            let kernels = kernels.unwrap_or_default();
             let state_use = classify_state(&hfns, &handlers, &ports, &states, &mems, memo.as_ref());
             model = Some(hir::ModelBody {
                 init_locals: init_cx.locals,
@@ -402,6 +415,7 @@ impl Checker<'_> {
                 handlers,
                 fns: hfns,
                 memo,
+                kernels,
                 state_use,
             });
         }
@@ -1021,6 +1035,75 @@ impl Checker<'_> {
             }
         }
         ok
+    }
+
+    /// `kernel`s (SPEC 12.4): an element's fn, and the fns it reaches,
+    /// read only the state and memories the kernel says, write nothing
+    /// and touch no port: it is a function of the element and of what it
+    /// reads, which is what lets a host make it elsewhere and later. Err
+    /// after reporting.
+    #[allow(clippy::type_complexity)]
+    fn check_kernels(
+        &mut self,
+        module: crate::program::ModuleId,
+        decls: &[&ast::KernelDecl],
+        fns: &[hir::ModelFn],
+        mems: &[(String, Ty, u64, Option<hir::MemDirect>)],
+        states: &[(String, Ty)],
+    ) -> Result<Vec<hir::Kernel>, ()> {
+        let mut out = Vec::new();
+        let mut ok = true;
+        let fu: Vec<Use> = fns.iter().map(|f| uses(&f.body)).collect();
+        for k in decls {
+            let find = |n: &str| fns.iter().position(|f| f.name == n).map(|i| i as u32);
+            let (Some(element), Some(run)) = (find(&format!("{}_at", k.name.name)), find(&k.name.name)) else { continue };
+            let Some(target) = mems.iter().position(|m| m.0 == k.target.name) else { continue };
+            // What it says it reads.
+            let (mut dstates, mut dmems) = (Vec::new(), Vec::new());
+            for r in &k.reads {
+                if let Some(i) = states.iter().position(|s| s.0 == r.name) {
+                    dstates.push(i as u32);
+                } else if let Some(i) = mems.iter().position(|m| m.0 == r.name) {
+                    dmems.push(i as u32);
+                } else {
+                    self.error(module, "E1058", r.span, format!("`kernel {}` reads `{}`, which is no state or `mem` of the component", k.name.name, r.name));
+                    ok = false;
+                }
+            }
+            // What it reads: the element's fn and all it reaches.
+            let mut reach = vec![element];
+            let mut i = 0;
+            while i < reach.len() {
+                for &g in &fu[reach[i] as usize].calls {
+                    if !reach.contains(&g) {
+                        reach.push(g);
+                    }
+                }
+                i += 1;
+            }
+            let name = |key: &(bool, u32)| if key.0 { mems[key.1 as usize].0.clone() } else { states[key.1 as usize].0.clone() };
+            for &f in &reach {
+                let u = &fu[f as usize];
+                let via = if f == element { String::new() } else { format!(" (through fn `{}`)", fns[f as usize].name) };
+                if u.port {
+                    self.error(module, "E1058", k.name.span, format!("`kernel {}` touches a port{via}: an element is a function of what the kernel reads", k.name.name));
+                    ok = false;
+                }
+                for w in &u.writes {
+                    self.error(module, "E1058", k.name.span, format!("`kernel {}` writes `{}`{via}: an element only gives its value, which `writes` stores", k.name.name, name(w)));
+                    ok = false;
+                }
+                for r in &u.reads {
+                    let said = if r.0 { dmems.contains(&r.1) } else { dstates.contains(&r.1) };
+                    if !said {
+                        self.error(module, "E1058", k.name.span, format!("`kernel {}` reads `{}`{via}, which it does not say it reads", k.name.name, name(r)));
+                        ok = false;
+                    }
+                }
+            }
+            out.push(hir::Kernel { name: k.name.name.clone(), element, run, states: dstates, mems: dmems, target: target as u32 });
+        }
+        if ok { Ok(out) } else { Err(()) }
     }
 
     /// `memo fn`s (SPEC 8.3b): what they and the fns they reach read and

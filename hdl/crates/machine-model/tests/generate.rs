@@ -970,3 +970,19 @@ fn units_as_wgsl() {
     let err = machine_model::generate_shader(&checked, &["Wide".to_string()]).err().expect("refused");
     assert!(err.to_string().contains("64 bits"), "{err}");
 }
+
+/// A `kernel` (SPEC 12.4) is two fns of its component, and its element
+/// reads only what the kernel says it reads.
+#[test]
+fn kernel_item() {
+    let model = |reads: &str| format!("bus B {{ clock clk; wires {{ d: u8 shared; ready: bool wired_and; }} roles {{ M; S; }} }}\ncomponent C {{\n    ports {{ bus p: B::S; }}\n    model {{\n        mem cells: [u8; 16];\n        mem out: [u32; 64];\n        state bias: u8 = 0;\n        fn shade(i: u32) -> u8 {{ return cells[i & 15] + bias; }}\n        kernel row(y: u32) for x in 0..8 reads {reads} writes out[y * 8 + x] {{\n            return (shade(y + x) as u32) << 8;\n        }}\n        on reset {{ row(0); }}\n    }}\n}}\n");
+    let ok = check_files(vec![SourceFile::new("k.machine", model("cells, bias"))]);
+    assert!(!ok.has_errors(), "{:?}", ok.diagnostics);
+    let k = &ok.hir.components[0].model.as_ref().unwrap().kernels[0];
+    let fns = &ok.hir.components[0].model.as_ref().unwrap().fns;
+    assert_eq!((k.name.as_str(), fns[k.element as usize].name.as_str(), fns[k.run as usize].name.as_str()), ("row", "row_at", "row"));
+    // (Read through a fn it calls, and not said.)
+    let bad = check_files(vec![SourceFile::new("k.machine", model("cells"))]);
+    let text = format!("{:?}", bad.diagnostics);
+    assert!(bad.has_errors() && text.contains("E1058") && text.contains("bias"), "{text}");
+}

@@ -960,6 +960,23 @@ pub struct MemoInfo {
     pub out_mems: Vec<u32>,
 }
 
+/// A `kernel` of a model (SPEC 12.4): work made once for each element of
+/// a range, of what it says it reads, each element's value stored in a
+/// cell of one memory.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Kernel {
+    pub name: String,
+    /// The fn that gives an element's value (`name_at`: the kernel's
+    /// parameters, then the element), and the fn that makes them all.
+    pub element: u32,
+    pub run: u32,
+    /// The state and memories the element reads (it reads no others).
+    pub states: Vec<u32>,
+    pub mems: Vec<u32>,
+    /// The memory the elements are stored in.
+    pub target: u32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelBody {
     /// Locals used by state initialisers.
@@ -970,6 +987,7 @@ pub struct ModelBody {
     pub fns: Vec<ModelFn>,
     /// The `memo fn`s' reads and writes, when there are any.
     pub memo: Option<MemoInfo>,
+    pub kernels: Vec<Kernel>,
     /// Per state, then per mem: what writes it and whether memo fns read it.
     pub state_use: Vec<StateUse>,
 }

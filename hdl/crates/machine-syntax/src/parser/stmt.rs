@@ -30,7 +30,11 @@ impl Parser {
             let before = self.pos;
             let stmt_start = self.cur_span();
             match self.parse_stmt() {
-                Ok(s) => stmts.push(s),
+                Ok(s) => {
+                    stmts.push(s);
+                    // (A statement that is two: a `kernel`'s second fn.)
+                    stmts.append(&mut self.pending);
+                }
                 Err(_) => {
                     self.recover_in_block();
                     stmts.push(Stmt {
@@ -410,6 +414,86 @@ impl Parser {
                 self.expect_semi()?;
                 Ok(self.mk(StmtKind::Wire { name, ty, init }, start))
             }
+            // `kernel name(params) for x in lo..hi reads a, b writes mem[i] { .. }`
+            // (SPEC 12.4): the element's fn, and after it the fn that makes
+            // them all.
+            "kernel" if next_is_ident && self.nth_is_punct(2, Punct::LParen) => {
+                self.advance();
+                let name = self.expect_ident()?;
+                let params = self.parse_params()?;
+                self.expect_kw(Keyword::For)?;
+                let var = self.expect_ident()?;
+                let var_ty = if self.eat_punct(Punct::Colon) {
+                    self.parse_type()?
+                } else {
+                    Type { kind: TypeKind::Unsigned(Box::new(Expr { kind: ExprKind::Int { value: 32, suffix: None }, span: var.span })), span: var.span }
+                };
+                self.expect_kw(Keyword::In)?;
+                let range = self.parse_expr_no_struct()?;
+                let ExprKind::Range { lo, hi, inclusive: false } = range.kind else {
+                    return Err(self.error_expected("a range `lo..hi` of the kernel's elements"));
+                };
+                let mut reads = Vec::new();
+                if self.eat_word("reads") {
+                    loop {
+                        reads.push(self.expect_ident()?);
+                        if !self.eat_punct(Punct::Comma) {
+                            break;
+                        }
+                    }
+                }
+                self.expect_word("writes")?;
+                let target = self.parse_expr_no_struct()?;
+                let mem = match &target.kind {
+                    ExprKind::Index(base, _) => match &base.kind {
+                        ExprKind::Path(p) if p.segments.len() == 1 => Some(p.segments[0].clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let Some(mem) = mem else {
+                    return Err(self.error_expected("`writes mem[index]`: the memory's cell an element is stored in"));
+                };
+                let body = self.parse_block()?;
+                let span = start.to(self.prev_span());
+                let at = Ident { name: format!("{}_at", name.name), span: name.span };
+                let e = |kind: ExprKind| Expr { kind, span: name.span };
+                let path = |i: &Ident| Expr { kind: ExprKind::Path(Path::single(i.clone())), span: i.span };
+                let mut element_params = params.clone();
+                element_params.push(Param { name: var.clone(), ty: var_ty.clone(), span: var.span });
+                // `fn name(params) { let mut x: T = lo; while x < hi { mem[i] = name_at(params, x); x = x + 1; } }`
+                let call = e(ExprKind::Call {
+                    callee: Box::new(path(&at)),
+                    generics: Vec::new(),
+                    args: params.iter().map(|p| &p.name).chain([&var]).map(|i| Arg { name: None, value: path(i), span: i.span }).collect(),
+                });
+                let st = |kind: StmtKind| Stmt { kind, span: name.span };
+                let run_body = Block {
+                    stmts: vec![
+                        st(StmtKind::Let { pattern: LetPattern::Name(var.clone()), mutable: true, ty: Some(var_ty), value: Some(*lo) }),
+                        st(StmtKind::While {
+                            cond: e(ExprKind::Binary(BinaryOp::Lt, Box::new(path(&var)), hi)),
+                            body: Block {
+                                stmts: vec![
+                                    st(StmtKind::Assign { target, value: call }),
+                                    st(StmtKind::Assign { target: path(&var), value: e(ExprKind::Binary(BinaryOp::Add, Box::new(path(&var)), Box::new(e(ExprKind::Int { value: 1, suffix: None })))) }),
+                                ],
+                                span: name.span,
+                            },
+                        }),
+                    ],
+                    span: name.span,
+                };
+                let decl = |element: bool| Box::new(KernelDecl { name: name.clone(), element, reads: reads.clone(), target: mem.clone() });
+                self.pending.push(self.mk(
+                    StmtKind::Fn(Box::new(FnDecl { docs: docs.clone(), name: name.clone(), params, ret: None, body: run_body, external: false, memo: false, kernel: Some(decl(false)), span })),
+                    start,
+                ));
+                Ok(self.mk(
+                    StmtKind::Fn(Box::new(FnDecl { docs, name: at, params: element_params, ret: None, body, external: false, memo: false, kernel: Some(decl(true)), span })),
+                    start,
+                ))
+            }
             "fn" | "memo"
                 if (word == "fn" && next_is_ident && self.nth_is_punct(2, Punct::LParen))
                     || (word == "memo" && self.nth_is_word(1, "fn")) =>
@@ -437,6 +521,7 @@ impl Parser {
                         body,
                         external: false,
                         memo,
+                        kernel: None,
                         span,
                     })),
                     start,

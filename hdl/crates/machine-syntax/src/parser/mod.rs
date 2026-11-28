@@ -89,6 +89,8 @@ pub(crate) struct Parser {
     /// When > 0, `Foo {` is not a bundle literal (we are in an `if`/`match`
     /// head where `{` opens the body).
     no_struct_literal: u32,
+    /// Statements made beside the one just parsed, to follow it.
+    pub(crate) pending: Vec<crate::ast::Stmt>,
     /// When > 0, `>`, `>=` and `>>` are not binary operators (we are inside
     /// generic arguments).
     no_gt_ops: u32,
@@ -109,6 +111,7 @@ impl Parser {
             diagnostics: Diagnostics::new(),
             bailed: false,
             no_struct_literal: 0,
+            pending: Vec::new(),
             no_gt_ops: 0,
             family_extra: Vec::new(),
             isa_override: false,

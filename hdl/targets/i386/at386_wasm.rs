@@ -165,7 +165,7 @@ fn counts(_: &mut System) -> String {
 }
 
 /// What the display's kernel reads (`machine shader --kernel
-/// Vga.dot_colour`, SPEC 12.4), for a host that has its graphics
+/// Vga.scanline`, SPEC 12.4), for a host that has its graphics
 /// processor make the picture: the frame's width and height in dots, how
 /// many words of state and how many memories, the state's words, then
 /// each memory (its length, its words).

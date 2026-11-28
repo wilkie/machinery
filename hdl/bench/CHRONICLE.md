@@ -3687,7 +3687,8 @@ bus cycles, the devices caught up to it) and the hops between runs.
   picture costs the machine most: its line drawing and the worker's
   conversion of each frame were some 17% of One Must Fall's time in the
   page under `loose` (the profile of 2026-11-27).
-- What: `Vga.dot_colour(line, x)`, the display as a function of a dot;
+- What: the display as a function of a dot (`Vga.dot_colour`; since
+  2026-11-28 the element of `kernel scanline`);
   `machine shader --kernel` writes it as WGSL (`gen/shader.rs`); the
   module hands over what it reads at each frame's end (`at_kernel_take`:
   42 words of state, the planes, the DAC's colours); the page's `gpu.js`
@@ -3698,8 +3699,9 @@ bus cycles, the devices caught up to it) and the hops between runs.
   screens (`bench/shader/vga.sh`, as a compute shader;
   `vga_present.mjs`, as the page's presenter into a texture). It is not
   the frame the machine draws where the picture moves: made at the
-  frame's end from the memory of that moment (272 to 1,386 dots of some
-  288,000 in three moving screens). Nothing the machine does depends on
+  frame's end from the memory of that moment (1,224 dots of One Must
+  Fall's menu, none in the other three screens: a first count, of 272
+  to 1,386 in three, took in dots past the width shown). Nothing the machine does depends on
   it: drawing is output alone.
 - Measured, the share of the worker's time spent in its turns (the
   page's status line), One Must Fall:

@@ -64,7 +64,7 @@ TOML
 sed "s/machine_at386_vga::I386/$crate::$cpu/g; s/machine_at386_vga/$crate/g" $I/at386_wasm.rs > $W/run-$tag/src/lib.rs
 # (The display as a kernel, SPEC 12.4: the shader beside the module for a host's graphics processor,
 # and what it reads handed over by the module.)
-$H/target/release/machine shader --kernel Vga.dot_colour --check $crate --out $W/run-$tag/kernel $P/isabus.machine $P/crtc.machine $P/pc.machine $P/vga.machine $P/sb.machine $P/opl.machine $H/targets/i286/alu.machine $I/i386.machine $I/timing.machine $board $more | tail -1
+$H/target/release/machine shader --kernel Vga.scanline --check $crate --out $W/run-$tag/kernel $P/isabus.machine $P/crtc.machine $P/pc.machine $P/vga.machine $P/sb.machine $P/opl.machine $H/targets/i286/alu.machine $I/i386.machine $I/timing.machine $board $more | tail -1
 cp $W/run-$tag/kernel/kernel_inputs.rs $W/run-$tag/src/; cp $W/run-$tag/kernel/kernel.wgsl $W/vga.kernel.wgsl
 cat > $W/run-$tag/src/main.rs <<'RS'
 //! at386_run BIOS VGABIOS DISK HD|- STEPS [STATE]: as `run.mjs` does with the

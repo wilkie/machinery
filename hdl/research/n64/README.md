@@ -90,39 +90,42 @@ They are written from memory of the software references and have been
 compared with nothing but each other's two renderings. That comes at
 stage 4, against a software rasteriser, frame for frame.
 
-## The VGA's display as a kernel (stage 2, begun 2026-11-27)
+## The VGA's display as a kernel (stage 2, 2026-11-27 and 28)
 
-`Vga.dot_colour(line, x)` in `targets/pc/vga.machine`: the colour of a
-dot from the registers and the planes, which the model already had as
-`dot_index` (what the DAC's comparator sees under the beam). `machine
-shader --kernel Vga.dot_colour` writes it and all it calls (four model
-fns, four units) as a compute shader of 214 lines that reads 42 words
-of state and two memories; `bench/shader/vga.sh` runs the PC to four
-screens and makes each frame by the Rust and by the shader.
+`kernel scanline(line)` in `targets/pc/vga.machine` (SPEC 12.4): each
+dot of a line the DAC's colour for what `dot_index` finds under the
+beam, reading 42 words of state and two memories, which it says and the
+checker holds it to. `machine shader --kernel Vga.scanline` writes its
+element and all that calls (four model fns, four units) as 214 lines of
+WGSL; `bench/shader/vga.sh` runs the PC to four screens.
 
-| Screen | Size | Dots lit, colours | Shader against Rust | The machine's own frame |
-|---|---|---|---|---|
-| 80-column text (boot) | 720 by 400 | 10,420 in 3 | every dot the same | the same |
-| Lemmings, 16 colours in planes | 720 by 350 | 90,657 in 15 | every dot the same | 801 dots differ |
-| Jetpack, 256 colours | 720 by 400 | 248,676 in 124 | every dot the same | 272 dots differ |
-| One Must Fall's menu, 256 colours | 720 by 400 | 197,756 in 135 | every dot the same | 1,386 dots differ |
+| Screen | The kernel's lines at each line's time, against the machine's drawing | The shader against the Rust, one frame | That frame (made at the frame's end) against the machine's |
+|---|---|---|---|
+| 80-column text (boot) | every dot the same | every dot the same | the same |
+| Lemmings, 16 colours in planes | every dot the same | every dot the same | the same |
+| Jetpack, 256 colours | every dot the same | every dot the same | the same |
+| One Must Fall's menu, 256 colours | every dot the same | every dot the same | 1,224 dots differ |
 
-The last column is the frame the machine drew a line at a time as the
-beam went. It differs where the picture was moving: the kernel was made
-for the whole frame at one moment. That is the design's hard part
-showing itself early, and it is about reads, not only writes: a line's
-kernel must be made with what it reads as it stood when the line was
-shown.
+The first column is new with the item: the model's own line drawing
+(`render`, written for speed) and the kernel (written as a function of
+a dot) are two descriptions of one picture, and now they are run side
+by side and compared. The last is why a host cannot make a frame's
+kernel at the frame's end: One Must Fall's menu was changing as the
+beam went down it.
+
+(An earlier reading of this, on 2026-11-27, counted 272 to 1,386 dots
+in three screens. Most were not the picture's: dots past the width
+shown, where the machine's frame still held what a wider mode had left.
+Compared over the dots shown, only One Must Fall's differ.)
 
 In the page (`bench/wasm/page/gpu.js`, a checkbox): the module hands
 over what the kernel reads at each frame's end and the kernel runs as a
 fragment shader over a canvas; the machine draws no lines and the
 worker converts no frame. Measured as the worker's share of time on One
-Must Fall: 68 to 72% down to 58 to 61% on the `reference` 386 in a
-browser with a graphics processor (0.23 ms a frame to hand over, the
-picture the same to the eye); 40 to 42% down to 25 to 28% on the `loose`
-486 headless. The graphics processor's own time a frame is not
-measured.
+Must Fall: 68 to 72% down to 58 to 61% on the `reference` 386, and 41
+to 55% down to 23 to 38% on the `loose` 486, both in a browser with a
+graphics processor (0.23 ms a frame to hand over, the picture the same
+to the eye). The graphics processor's own time a frame is not measured.
 
 ## What is uncertain
 
@@ -150,12 +153,12 @@ measured.
 ## Order of work
 
 1. **Units as shader code, checked.** Done (this note).
-2. **A kernel over a frame, on something that exists.** Begun, on the
-   VGA (below): its display as a function of a dot, made by the Rust
-   and by a compute shader, the frames the same. Still to do: the
-   `kernel` item itself with its declared reads and writes, a line's
-   kernel made with the memory of the line's time, and the frame kept
-   on the host and shown from there.
+2. **A kernel over a frame, on something that exists.** The VGA
+   (below): the `kernel` item with what it reads and writes said and
+   checked; its lines, at each line's time, the machine's own drawing;
+   its element as a shader, the frames the same; in the page. Still to
+   do: `kernels: host`, so that the page's lines are each made with the
+   memory of their moment.
 3. **The VR4300 with RDRAM and the simple interfaces.** A 64-bit isa,
    the test cartridges that draw with the processor alone.
 4. **The RSP, exactly**; then **the RDP as units and a kernel in

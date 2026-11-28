@@ -1043,15 +1043,17 @@ fn st_word_at(i: &str, w: &Word) -> String {
     }
 }
 
-/// The model fn `Component.function` (two arguments: an element's row
-/// and its place in the row; one word returned) as a kernel: a compute
-/// shader that makes it for every element of a grid, and what a host
-/// must hand it.
+/// The kernel `Component.name` (one parameter, an element's row; its
+/// elements the places in the row; a cell of one word) as a compute
+/// shader that makes every element of a grid, and what a host must hand
+/// it.
 pub fn kernel(prog: &Program, hir: &hir::Hir, name: &str) -> R<Kernel> {
     let (cn, fname) = name.split_once('.').ok_or_else(|| GenError::new("`--kernel Component.function`"))?;
     let comp = hir.components.iter().find(|c| c.name == cn).ok_or_else(|| GenError::new(format!("no component `{cn}`")))?;
     let model = comp.model.as_ref().ok_or_else(|| GenError::new(format!("`{cn}` has no model")))?;
-    let root = model.fns.iter().position(|f| f.name == fname).ok_or_else(|| GenError::new(format!("`{cn}` has no fn `{fname}`")))? as u32;
+    // (A `kernel` of the component: its element's fn is what is written.)
+    let root = model.kernels.iter().find(|k| k.name == fname).map(|k| k.element).ok_or_else(|| GenError::new(format!("`{cn}` has no `kernel {fname}`")))?;
+    let fname = model.fns[root as usize].name.as_str();
     let mut g = Gen { prog, hir, comp: Some(comp), fns: vec![root], kstate: Vec::new(), kwords: Vec::new(), kmems: Vec::new(), tuples: Vec::new(), bundles: BTreeMap::new(), scopes: Vec::new(), temps: 0, unit: String::new() };
     let f = &model.fns[root as usize];
     let scalar = |g: &Gen, t: &Ty| g.shape(t).is_some();
@@ -1118,6 +1120,8 @@ pub fn kernel(prog: &Program, hir: &hir::Hir, name: &str) -> R<Kernel> {
         Some((_, true)) => "bitcast<u32>(v)",
         _ => "v",
     };
+    // (The element by a name a host need not know the kernel's for.)
+    let _ = writeln!(out, "fn kernel_at(row: u32, x: u32) -> u32 {{\n    let v = fn_{}(row, x);\n    return {ret};\n}}", wident(fname));
     let _ = writeln!(out, "@compute @workgroup_size(8, 8)\nfn kernel(@builtin(global_invocation_id) g: vec3<u32>) {{\n    if (g.x >= st[0] || g.y >= st[1]) {{ return; }}\n    let v = fn_{}(g.y, g.x);\n    outp[g.y * st[0] + g.x] = {ret};\n}}", wident(fname));
     Ok(Kernel { wgsl: out, component: comp.name.clone(), function: fname.to_string(), state: g.kwords.clone(), mems })
 }

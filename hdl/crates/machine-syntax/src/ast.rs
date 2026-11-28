@@ -929,7 +929,26 @@ pub struct FnDecl {
     pub external: bool,
     /// `memo fn` in a component model (SPEC 8.3b).
     pub memo: bool,
+    /// One of the two fns a `kernel` is (SPEC 12.4).
+    pub kernel: Option<Box<KernelDecl>>,
     pub span: Span,
+}
+
+/// `kernel name(params) for x in lo..hi reads a, b writes mem[index] {
+/// body }` in a component model (SPEC 12.4) is two fns: `name_at(params,
+/// x)`, the element's value (the body), and `name(params)`, which makes
+/// every element and stores each where `writes` says. Each fn says which
+/// it is, and the element's what it may read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KernelDecl {
+    /// The kernel's name (`name`; the element's fn is `name_at`).
+    pub name: Ident,
+    /// This fn is the element's (else the one that makes them all).
+    pub element: bool,
+    /// The state and memories the element may read.
+    pub reads: Vec<Ident>,
+    /// The memory the elements are stored in.
+    pub target: Ident,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -1,4 +1,4 @@
-# usage: vga.sh : the VGA's display as a kernel (SPEC 12.4). `Vga.dot_colour`, the colour of a dot,
+# usage: vga.sh : the VGA's display as a kernel (SPEC 12.4). `Vga.scanline`, the colour of a dot,
 # is written as a compute shader; the PC is run to a few screens (text, 16 colours, 256 colours);
 # at each the frame is made by the Rust (the same fn, for every dot) and by the shader from the same
 # state and memory, and the two compared dot for dot. CHROME: a Chromium with WebGPU.
@@ -7,7 +7,7 @@ H=$(cd "$(dirname "$0")/../.." && pwd); W=$H/target/shader/vga; P=$H/targets/pc;
 F="$P/isabus.machine $P/crtc.machine $P/pc.machine $P/vga.machine $P/sb.machine $P/opl.machine $H/targets/i286/alu.machine $I/i386.machine $I/timing.machine $I/board.machine"
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
 mkdir -p $W/scenes $W/run/src $W/run/tests
-$H/target/release/machine shader --kernel Vga.dot_colour --check machine_at386_vga --out $W/scenes $F
+$H/target/release/machine shader --kernel Vga.scanline --check machine_at386_vga --out $W/scenes $F
 mv $W/scenes/kernel_inputs.rs $W/run/tests/
 $H/target/release/machine build --system At386Vga --profile ${PROFILE:-emulate} --out $W/gen $F | tail -1
 cat > $W/run/Cargo.toml <<TOML

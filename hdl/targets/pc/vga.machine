@@ -92,6 +92,9 @@ component Vga {
         mem chunky: [u32; 0x10000];
         mem bios: [u8; 0x10000] { media };
         mem frame: [u32; 345600];
+        /// The picture as the kernel `scanline` makes it, when the host asks
+        /// for it (`kernel_lines`): `frame`'s layout.
+        mem kframe: [u32; 345600];
         mem dac: [u8; 768];
         /// The DAC's colours as `frame`'s words: a dot's colour one load.
         derived mem pal: [u32; 256] [i] = ((dac[i * 3] as u32) << 16) | ((dac[i * 3 + 1] as u32) << 8) | (dac[i * 3 + 2] as u32);
@@ -103,6 +106,9 @@ component Vga {
         /// one, 0: none). Drawing is output alone (the comparator works out
         /// its dot itself): the machine runs the same whatever it is.
         state draw_every: u32 = 1;
+        /// The host: each line shown is also made by the kernel, into
+        /// `kframe`, as the beam finishes it.
+        state kernel_lines: bool = false;
         /// The blink phase: bits 3 and 4 of `frames` (the cursor blinks
         /// every 16 frames, blinking text every 32), what `render` reads.
         state blink: u8 = 0;
@@ -350,13 +356,18 @@ component Vga {
             return colour(v) & pel_mask;
         }
 
-        /// The colour of dot `x` of scanline `line`, as `frame` holds
-        /// colours: the display as a function of a dot. `render` below
-        /// is the same picture drawn a line at a time, as quickly as the
-        /// description can; this is what a host makes for every dot of a
-        /// frame at once (a kernel, SPEC 12.4: `machine shader --kernel
-        /// Vga.dot_colour`).
-        fn dot_colour(line: u32, x: u32) -> u32 {
+        /// The display as a kernel (SPEC 12.4): scanline `line`, each
+        /// dot the DAC's colour for what the memory and the registers put
+        /// under the beam, stored in `kframe`. `scanline_at(line, x)` is
+        /// the dot; `scanline(line)` makes the line's 720. It is the
+        /// picture `render` below draws into `frame` as quickly as the
+        /// description can, said as a function of a dot: what a host's
+        /// graphics processor can make for every dot at once (`machine
+        /// shader --kernel Vga.scanline`).
+        kernel scanline(line: u32) for x in 0..720
+            reads planes, pal, t, attr, dseq1, dseq3, dgc, blink, pel_mask
+            writes kframe[line * 720 + x]
+        {
             return pal[dot_index(line, x)];
         }
 
@@ -546,6 +557,9 @@ component Vga {
                     left = left - (next - pos);
                     if next == mark && line < t.shown_lines && line < 480 && draw_every != 0 && frames % draw_every == 0 {
                         render(line);
+                    }
+                    if next == mark && line < t.shown_lines && line < 480 && kernel_lines {
+                        scanline(line);
                     }
                     pos = next;
                     // Vertical retrace starts (or the frame ends, if it

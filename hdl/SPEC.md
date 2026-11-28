@@ -2651,84 +2651,107 @@ Jetpack's, in one stretch where it changes screens, differ in 3%, 5% and
 
 ### 12.4 Work made by the host's graphics processor (proposed)
 
-Built so far: units as shader code (section 7.1), and a first kernel
-(below, "What is built"). The rest is proposed. What a machine whose picture is
+Built so far: units as shader code (section 7.1), and the `kernel`
+item with its element as shader code (below). The rest is proposed. What a machine whose picture is
 computed a pixel at a time by programmable hardware (the N64's
 rasteriser; the PlayStation's; the SNES's mode 7 to a lesser degree)
 asks of the language, so that one description gives the exact
 simulator and the fast emulator and the two can be compared. The
 design's reasons and its order of work are in `research/n64`.
 
-**A kernel over pixels.** An instruction already says a repeat's body
-once and lets a profile make it in bulk (`repeat: bulk`, section 12). The same for a
-rasteriser: a `kernel` in a model's body names what is made for each
-element of a set, in an order, of units alone, and declares what it
-reads and writes:
+**A kernel.** Work a model makes once for each element of a range,
+each element a function of what the kernel says it reads, its value
+stored in a cell of one memory:
 
 ```
-kernel span(y: u16, x0: u16, x1: u16, s: SpanState) for x in x0..x1 ordered {
-    reads  texels, frame[y, x], depth[y, x];
-    writes frame[y, x], depth[y, x];
-    let p = RdpPixel(mode, Texel(texels, s, x), Shade(s, x), frame[y, x]);
-    if DepthPasses(s, x, depth[y, x]) { frame[y, x] = p; depth[y, x] = Depth(s, x); }
+kernel scanline(line: u32) for x in 0..720
+    reads planes, pal, t, attr, dseq1, dseq3, dgc, blink, pel_mask
+    writes kframe[line * 720 + x]
+{
+    return pal[dot_index(line, x)];
 }
 ```
 
-`ordered` says that where two elements touch the same cell the later
-one sees the earlier one's write (two triangles over one pixel);
-without it they may be made in any order. The reference makes a kernel
-as a loop, element by element. A profile with `kernels: host` hands
-them to the host: collected until something must see their result, or
-is about to change what they read, then made by a compute shader, the order kept where cells are shared
-(by tile, primitives in order within each: the way exact rasterisers
-on graphics processors work). The units are written by section 7.1; a
-kernel that calls a unit 7.1 refuses is made by the Rust loop, and the
-build says so.
+in a component's model, beside its fns. The body gives the element's
+value (a cell of the memory `writes` names); `x` is the element, of
+type `u32` unless said (`for x: u16 in ...`); the range's ends and the
+cell's index are expressions of the parameters (and, the index, of
+`x`). It is two fns: `scanline_at(line, x)`, the element, which other
+code may call as any fn; and `scanline(line)`, which makes every
+element in turn and stores each. A model invokes it as a fn:
+`scanline(line);`.
 
-**What is built.** A kernel's body may already be written: a model fn
-that only reads (the component's state, its memories, other such fns,
-units) and returns a word is a function of an element, and
+The element's fn, and every fn it reaches, reads only the state and
+memories the kernel `reads`, writes nothing, and touches no port
+(E1058): it is a function of the element and of what is read, which is
+what lets it be made elsewhere, later, or for many elements at once.
+What a kernel reads is said and not found, so that a dependency does
+not arrive unnoticed: a fn three calls down that comes to read another
+register is an error at the kernel, naming the fn.
+
+The reference makes a kernel as the loop it is. What a profile may do
+instead is proposed below.
+
+**What is built.** The item as above (parsed as its two fns; checked;
+the generated Rust is those fns), and its element as shader code:
 
 ```
-machine shader --kernel Vga.dot_colour --check <crate> --out <dir> <files>
+machine shader --kernel Vga.scanline --check <crate> --out <dir> <files>
 ```
 
-writes it as a compute shader, `kernel.wgsl`: the fn and all it calls;
-the state it reads as words of a buffer (`st`, after the grid's width
-and height), each memory it reads as a buffer; and an entry that makes
-the fn for every element of the grid, its two arguments the element's
-row and its place in the row, the word it returns stored at that
-place. With it comes `kernel_inputs.rs`, Rust for a host of that crate:
-the same state's words and the memories, from the component as it
-stands. Nothing is written in the language for this yet: there is no
-`kernel` item, no `ordered`, no declared reads and writes; the fn is an
-ordinary one, and what it reads is found by writing it.
+writes `kernel.wgsl`: the element's fn and all it calls; the state it
+reads as words of a buffer (`st`, after the grid's width and height),
+each memory it reads as a buffer; `kernel_at(row, x)`, the element by a
+name a host need not know the kernel's for; and a compute entry that
+makes it for every element of a grid. With it comes `kernel_inputs.rs`,
+Rust for a host of that crate: the same state's words and the memories,
+from the component as it stands. (A kernel of one parameter, its
+elements' cell a word: the VGA's shape. Others are not written yet.)
 
-The VGA is the first (`targets/pc/vga.machine`): `dot_colour(line, x)`
-is the display as a function of a dot, the DAC's colour for what
-`dot_index` finds under the beam; 42 words of state (the CRTC's timing,
-the attribute and sequencer registers the display reads, the blink
-phase, the pel mask) and two memories (the planes, the DAC's colours).
+The VGA is the first (`targets/pc/vga.machine`): `scanline` is the
+display, each dot the DAC's colour for what `dot_index` finds under the
+beam, of 42 words of state (the CRTC's timing, the attribute and
+sequencer registers the display reads, the blink phase, the pel mask)
+and two memories (the planes, the DAC's colours). The machine's own
+drawing (`render`, a line at a time into `frame`, as quickly as the
+description can) is kept beside it; a host may ask for each line to be
+made by the kernel too (`kernel_lines`, into `kframe`).
 `bench/shader/vga.sh` runs the PC to four screens (80-column text; 16
-colours in planes; 256 colours twice) and at each makes the frame twice
-from the same state and memory: by the Rust, the fn called for every
-dot, and by the shader in a headless browser's WebGPU. Measured
-2026-11-27: the two frames are the same in every dot of all four (720
-by 350 or 400; up to 248,676 dots lit in up to 135 colours).
+colours in planes; 256 colours twice), and measured 2026-11-28:
 
-What that leaves, and shows. The frame the machine itself drew, a line
-at a time as the beam went (`render`), is the kernel's in the still
-text screen and differs from it in 272 to 1,386 dots of the three
-moving ones: a kernel made at one moment for a whole frame reads the
-memory of that moment, where the beam read each line's as it passed. So
-the collecting above is not a refinement: a line's kernel must be made
-with what it reads as it stood when the line was shown, which means
-before a write to that memory lands, or from a copy. (That the
-difference is all of this kind is likely and not shown: nothing here
-yet makes a line's kernel at the line's time.) And nothing has been
-measured of speed on a graphics processor: the browser here has a
-software adapter, where a frame takes 10 to 30 ms against the Rust
-loop's 3 to 6.
+- the kernel's lines, each made as the beam finished it, are the
+  machine's own drawing in every dot shown, of all four screens. Two
+  descriptions of one picture, written apart, agree; that they do is
+  now tested and not supposed;
+- the frame made at one moment by the Rust (the element's fn for every
+  dot) and by the shader in a headless browser's WebGPU, from the same
+  state and memory, are the same in every dot of all four;
+- that frame, made at the frame's end, is the machine's in three of the
+  screens and differs in 1,224 dots of One Must Fall's menu, where the
+  picture was changing as the beam went down it.
+
+So what is still to do is the last: a host that makes the kernel's
+lines must make each with what it read when the line was shown.
+Nothing has been measured of a graphics processor's own time: the
+browser here has a software adapter.
+
+**A kernel elsewhere (proposed).** A profile with `kernels: host` does
+not make a kernel's elements where it is invoked. It keeps the
+invocation (the parameters, and the state the kernel reads, which is
+small) and hands them to the host, which makes them on its graphics
+processor from the shader above. Because what a kernel reads is said,
+the compiler knows what must not change under an invocation that is
+kept: a write to a memory a kept kernel reads is noted (by blocks of
+the memory), and the block as it stood goes with the invocations made
+before the write. The host then makes the invocations in order, each
+with the memory of its moment. And because what it writes is said, the
+memory written may stay on the host (below) until something reads it.
+
+Where two elements touch the same cell (two triangles over one pixel,
+which the VGA has not), the kernel says `ordered`: the later sees the
+earlier one's write. How a graphics processor keeps that order (by
+tile, primitives in order within each, as the exact rasterisers that
+exist do) is the backend's, and unwritten.
 
 **A memory with a second home.** The N64's framebuffer is ordinary
 RAM, which programs read back and write. A `mem` that kernels write

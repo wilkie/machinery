@@ -770,6 +770,7 @@ impl Parser {
                                 body,
                                 external,
                                 memo: false,
+                                kernel: None,
                                 span: start.to(self.prev_span()),
                             }));
                         }
@@ -800,6 +801,7 @@ impl Parser {
                     body,
                     external,
                     memo: false,
+                    kernel: None,
                     span: start.to(self.prev_span()),
                 }))
             }

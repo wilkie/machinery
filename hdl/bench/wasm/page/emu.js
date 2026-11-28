@@ -100,20 +100,22 @@ export async function createEmulator(moduleBytes, { bios, vga, disk, hd }) {
     key: (code) => x.at_key(code),
     /**
      * How a completed frame is handed over: 'picture' (its dots, drawn by
-     * the machine a line at a time), or 'kernel' (what the display's
-     * kernel reads, for the host's graphics processor to make the dots:
-     * the machine then draws none itself). 'kernel' only where the module
-     * has one.
+     * the machine a line at a time), or 'kernel' (the log of the display's
+     * kernel's invocations since the last frame, each line's with the
+     * memory of its moment, for the host's graphics processor to make the
+     * dots: the machine then draws none itself). 'kernel' only where the
+     * module has one. Asked for again, the log starts over.
      */
     present: 'picture',
-    hasKernel: () => !!x.at_kernel_take,
+    hasKernel: () => !!x.at_kernel_lines,
     presentBy(how) {
-      this.present = how === 'kernel' && x.at_kernel_take ? 'kernel' : 'picture';
+      this.present = how === 'kernel' && x.at_kernel_lines ? 'kernel' : 'picture';
+      if (x.at_kernel_lines) x.at_kernel_lines(this.present === 'kernel' ? 1 : 0);
       x.at_draw(this.present === 'kernel' ? 0 : 1);
     },
-    /** The display's kernel's inputs now: the frame's size, and the words (see the module's `kernel`). */
+    /** The kernel's log since last taken: the picture's size, and the words (the module's `kernel_lines`). */
     kernel() {
-      const n = x.at_kernel_take();
+      const n = x.at_kernel_log_take();
       const words = new Uint32Array(x.memory.buffer, x.at_kernel(), n).slice();
       return { kernel: true, width: words[0], height: words[1], words };
     },

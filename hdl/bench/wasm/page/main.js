@@ -16,7 +16,7 @@ let presenter = null;
 let presenting = false;
 let drawMs = 0;
 let drawn = 0;
-let latest = null;
+let logs = [];
 let waiting = false;
 async function present(on) {
   if (on && !presenter) {
@@ -32,6 +32,7 @@ async function present(on) {
   presenting = on && !!presenter;
   gpuScreen.hidden = !presenting;
   screen.hidden = presenting;
+  logs = [];
   if (worker) worker.postMessage({ type: 'gpu', on: presenting });
   if (presenting) gpuScreen.focus();
 }
@@ -99,14 +100,24 @@ $('start').onclick = async () => {
         }
         ctx.putImageData(new ImageData(data.data, data.width, data.height), 0, 0);
       } else if (data.type === 'kernel') {
-        // (The latest frame's, drawn when the browser next shows a picture:
-        // a frame the display would not show is not made.)
-        latest = data;
+        // (Every frame's log, in order: each holds what memory became
+        // since the last. Made when the browser next shows a picture. If
+        // they are not being taken (the page is hidden), the worker is
+        // asked to start the log over.)
+        logs.push(data);
+        if (logs.length > 120) {
+          logs = [];
+          worker.postMessage({ type: 'gpu', on: true });
+        }
         if (!waiting && presenter && presenting) {
           waiting = true;
           requestAnimationFrame(() => {
             waiting = false;
-            if (presenter && presenting && latest) { drawMs += presenter.draw(latest); drawn++; }
+            if (!(presenter && presenting)) return;
+            const took = logs;
+            logs = [];
+            took.forEach((l, k) => { drawMs += presenter.replay(l, k + 1 === took.length); });
+            if (took.length) drawn++;
           });
         }
       } else if (data.type === 'audio') {

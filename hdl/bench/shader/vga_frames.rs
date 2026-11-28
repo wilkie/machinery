@@ -71,5 +71,29 @@ fn scenes() {
         });
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         std::fs::write(std::path::Path::new(&out).join(format!("{name}.bin")), bytes).unwrap();
+        // The lines by the host: the kernel's invocations kept (a log) while two frames go by, and
+        // the machine's own drawing of the last of them, to compare with what a host makes of the log.
+        // Written to <name>.log: the width shown, the height, the log's length, the log, the frame.
+        at386_run::kernel_lines::host(&mut sys, true);
+        for _ in 0..2 {
+            let was = sys.board().vga.frames;
+            while sys.board().vga.frames == was {
+                run(&mut sys, 500);
+            }
+        }
+        let mut log = Vec::new();
+        at386_run::kernel_lines::take(&mut sys, &mut log);
+        let v = &sys.board().vga;
+        let (w, h) = (v.frame_width.min(720), v.frame_height.clamp(1, 480));
+        println!("SCENE {name}: two frames' log: {} words", log.len() - 2);
+        let mut words: Vec<u32> = vec![w, h, log.len() as u32 - 2];
+        words.extend(&log[2..]);
+        for line in 0..h {
+            for x in 0..720 {
+                words.push(if x < w { v.frame[(line * 720 + x) as usize] } else { 0 });
+            }
+        }
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        std::fs::write(std::path::Path::new(&out).join(format!("{name}.log")), bytes).unwrap();
     }
 }

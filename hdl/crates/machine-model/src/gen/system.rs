@@ -404,6 +404,14 @@ impl<'a> Gen<'a> {
         for m in model.mems.iter().filter(|m| m.media) {
             let _ = writeln!(memo_init, "            {}_written: rt::state::media_bitmap({}),", ident(&m.name), m.len);
         }
+        // A host may take a kernel's invocations (SPEC 12.4): where the
+        // model invokes one, the host's fn is called with which kernel and
+        // its arguments, and the elements are not made here.
+        if !model.kernels.is_empty() {
+            let _ = writeln!(st, "    /// A host that makes this component's kernels itself: called where the\n    /// model invokes one, with the kernel's number and its arguments; the\n    /// kernel's elements are then not made here.\n    pub kernel_hook: Option<{name}KernelHook>,");
+            memo_init.push_str("            kernel_hook: None,\n");
+            let _ = writeln!(self.out, "/// A host's fn for `{name}`'s kernels (`{name}::kernel_hook`).\n#[derive(Clone, Copy)]\npub struct {name}KernelHook(pub fn(&mut {name}, u32, &[u32]));\nimpl std::fmt::Debug for {name}KernelHook {{\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{ f.write_str(\"KernelHook\") }}\n}}");
+        }
         if let Some(mi) = memo {
             let _ = writeln!(st, "    /// `memo fn`s: the version counter, the versions of the state and\n    /// memory blocks they read, what the running call reads, and each\n    /// fn's calls by arguments.\n    pub memo_epoch: u64,\n    pub memo_ver: [u64; {}],\n    pub memo_blocks: Vec<Vec<u64>>,\n    pub memo_all: Vec<u64>,\n    pub memo_rec: rt::memo::Rec,", mi.states.len());
             let _ = write!(memo_init, "            memo_epoch: 0,\n            memo_ver: [0; {}],\n            memo_blocks: vec![", mi.states.len());
@@ -549,7 +557,12 @@ impl<'a> Gen<'a> {
             };
             let fname = ident(&f.name);
             if !is_memo {
-                let body = self.block_stmts(&cx, &f.body)?;
+                let mut body = self.block_stmts(&cx, &f.body)?;
+                // (A kernel's fn that makes every element: handed to the host that asked.)
+                if let Some(k) = model.kernels.iter().position(|k| k.run as usize == fi) {
+                    let args: Vec<String> = f.params.iter().map(|p| format!("{} as u32", self.local_name(&cx, *p))).collect();
+                    body = format!("if let Some(h) = self.kernel_hook {{ (h.0)(self, {k}u32, &[{}]); return; }}\n{body}", args.join(", "));
+                }
                 let _ = write!(
                     st,
                     "    /// `fn {}` of the model.\n{}    pub fn fn_{fname}<P: {name}Ports>(&mut self, ctx: &mut P{ps}){ret} {{\n{body}{tail}    }}\n",

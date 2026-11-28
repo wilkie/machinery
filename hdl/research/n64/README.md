@@ -156,9 +156,12 @@ to the eye). The graphics processor's own time a frame is not measured.
 2. **A kernel over a frame, on something that exists.** The VGA
    (below): the `kernel` item with what it reads and writes said and
    checked; its lines, at each line's time, the machine's own drawing;
-   its element as a shader, the frames the same; in the page. Still to
-   do: `kernels: host`, so that the page's lines are each made with the
-   memory of their moment.
+   its element as a shader, the frames the same; and made by the
+   page's graphics processor a line at a time from a log of its
+   invocations, each line with the memory of its moment, the picture
+   the machine's own in every dot. Still to do: the choice as a
+   profile's (`kernels: host`), the memory written kept on the host,
+   and `ordered`.
 3. **The VR4300 with RDRAM and the simple interfaces.** A 64-bit isa,
    the test cartridges that draw with the processor alone.
 4. **The RSP, exactly**; then **the RDP as units and a kernel in

@@ -3716,6 +3716,12 @@ bus cycles, the devices caught up to it) and the hops between runs.
     55% with the machine drawing, 23 to 38% with the kernel, with
     spikes in both (the translator's compiles).
   Not host instructions: the page's own measure, of a browser's worker.
+- 2026-11-28: the page's lines made from a log of the kernel's
+  invocations (each line with the memory of its moment; the picture
+  the machine's own drawing in every dot of four screens), in place of
+  the frame's end. The log costs the worker something: `reference` 386,
+  Lemmings' title, headless: 35% with the machine drawing, 28% with the
+  log (24% when the kernel was made once at the frame's end).
 - Not measured: the graphics processor's own time a frame.
 - Outcome: kept (ef98440), behind the page's checkbox, off by default.
 

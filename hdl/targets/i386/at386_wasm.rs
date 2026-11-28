@@ -170,8 +170,49 @@ fn counts(_: &mut System) -> String {
 /// many words of state and how many memories, the state's words, then
 /// each memory (its length, its words).
 #[cfg(feature = "kernel")]
-mod kernel_inputs {
+pub mod kernel_inputs {
     include!("kernel_inputs.rs");
+}
+
+/// The display's kernel made by the host a line at a time (SPEC 12.4):
+/// where the VGA invokes `scanline`, the invocation is kept, with the
+/// blocks of memory written since the last, and the host makes the lines
+/// later, in order, each with the memory of its moment.
+#[cfg(feature = "kernel")]
+pub mod kernel_lines {
+    use super::System;
+    use std::cell::RefCell;
+    thread_local! {
+        static LOG: RefCell<super::kernel_inputs::KernelLog> = RefCell::new(Default::default());
+    }
+    fn hook(dev: &mut machine_at386_vga::Vga, _kernel: u32, args: &[u32]) {
+        LOG.with(|l| l.borrow_mut().invoke(dev, args));
+    }
+    /// The host makes the lines (or the machine does again). The log
+    /// starts over: every block of memory goes into it anew.
+    pub fn host(sys: &mut System, on: bool) {
+        let v = &mut sys.board().vga;
+        v.kernel_lines = on;
+        v.kernel_hook = on.then_some(machine_at386_vga::VgaKernelHook(hook));
+        LOG.with(|l| {
+            let mut l = l.borrow_mut();
+            l.forget();
+            l.words.clear();
+        });
+    }
+    /// The log since last taken, after the picture's width and height.
+    pub fn take(sys: &mut System, out: &mut Vec<u32>) {
+        out.clear();
+        let (w, h) = super::shown(sys);
+        out.extend([w, h]);
+        LOG.with(|l| out.append(&mut l.borrow_mut().words));
+    }
+}
+
+/// The picture's width and height in dots, as the registers give them.
+#[cfg(feature = "kernel")]
+fn shown(sys: &mut System) -> (u32, u32) {
+    sys.with_vga(|d, c| ((d.t.shown_chars * d.fn_char_dots(c)).min(720), d.t.shown_lines.min(480)))
 }
 #[cfg(feature = "kernel")]
 pub fn kernel(sys: &mut System, out: &mut Vec<u32>) {
@@ -336,6 +377,32 @@ mod exports {
                 let mut k = k.borrow_mut();
                 if let Some(s) = c.borrow_mut().as_mut() {
                     kernel(s, &mut k);
+                }
+                k.len() as u32
+            })
+        })
+    }
+    /// The host makes the display's lines from the log of the kernel's
+    /// invocations (`kernel_lines`), or no longer.
+    #[cfg(feature = "kernel")]
+    #[no_mangle]
+    pub extern "C" fn at_kernel_lines(on: u32) {
+        SYS.with(|c| {
+            if let Some(s) = c.borrow_mut().as_mut() {
+                kernel_lines::host(s, on != 0);
+            }
+        });
+    }
+    /// The log since last taken (`kernel_lines::take`): how many words;
+    /// `at_kernel` says where.
+    #[cfg(feature = "kernel")]
+    #[no_mangle]
+    pub extern "C" fn at_kernel_log_take() -> u32 {
+        SYS.with(|c| {
+            KERNEL.with(|k| {
+                let mut k = k.borrow_mut();
+                if let Some(s) = c.borrow_mut().as_mut() {
+                    kernel_lines::take(s, &mut k);
                 }
                 k.len() as u32
             })

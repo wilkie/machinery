@@ -2730,13 +2730,33 @@ colours in planes; 256 colours twice), and measured 2026-11-28:
   screens and differs in 1,224 dots of One Must Fall's menu, where the
   picture was changing as the beam went down it.
 
-So what is still to do is the last: a host that makes the kernel's
-lines must make each with what it read when the line was shown.
-Nothing has been measured of a graphics processor's own time: the
-browser here has a software adapter.
+**A kernel made by the host, a line at a time (built, for a host that
+asks at run time).** A component with kernels has a `kernel_hook`: a
+host's fn, called where the model invokes a kernel with which kernel
+and its arguments; the elements are then not made by the machine. With
+`kernel_inputs.rs` comes `KernelLog`, what such a host keeps: before
+each invocation, every block (64 cells) of a memory the kernel reads
+that was written since it last went into the log, as it now stands;
+then the invocation, with the state the kernel reads if it has changed.
+What was written is known from the versions the `memo fn`s' bookkeeping
+already keeps of every write (section 8.3b), in every profile, so the
+log costs a comparison of one count on a line where nothing changed.
+(So a kernel's memories must be ones a `memo fn` reads, for now.) The
+host makes the log in order, each block before the lines after it:
+each line with the memory of its moment.
 
-**A kernel elsewhere (proposed).** A profile with `kernels: host` does
-not make a kernel's elements where it is invoked. It keeps the
+The PC's page does this (`bench/wasm/page/gpu.js`): blocks go to the
+graphics processor's copy of the planes, lines that follow one another
+with the same state are made as one rectangle, and the picture is kept
+from frame to frame. Measured 2026-11-28 (`bench/shader/vga.sh`): the
+picture made from two frames' log is the machine's own drawing of the
+last in every dot shown, of all four screens, One Must Fall's menu
+among them. A frame's log is some tens of words a line where nothing
+moves, and the blocks written where something does.
+
+**A kernel elsewhere, by the profile (proposed).** What a host asks
+for at run time above, a profile would say: with `kernels: host` a
+build does not make a kernel's elements where it is invoked. It keeps the
 invocation (the parameters, and the state the kernel reads, which is
 small) and hands them to the host, which makes them on its graphics
 processor from the shader above. Because what a kernel reads is said,

@@ -74,6 +74,14 @@ pub struct Kernel {
     pub state: Vec<Word>,
     /// The memories it reads, in the order of their bindings (from 2).
     pub mems: Vec<String>,
+    /// For each, which of the component's versioned memories it is (the
+    /// `memo fn`s' bookkeeping, which notes every write by blocks of 64
+    /// cells): what lets a host that makes the kernel later know which
+    /// blocks changed between two invocations. None: not versioned.
+    pub versions: Vec<Option<usize>>,
+    /// Every state it reads is versioned too: while the component's count
+    /// of versions stands, nothing the kernel reads has changed.
+    pub state_versioned: bool,
 }
 
 struct Gen<'a> {
@@ -1123,7 +1131,9 @@ pub fn kernel(prog: &Program, hir: &hir::Hir, name: &str) -> R<Kernel> {
     // (The element by a name a host need not know the kernel's for.)
     let _ = writeln!(out, "fn kernel_at(row: u32, x: u32) -> u32 {{\n    let v = fn_{}(row, x);\n    return {ret};\n}}", wident(fname));
     let _ = writeln!(out, "@compute @workgroup_size(8, 8)\nfn kernel(@builtin(global_invocation_id) g: vec3<u32>) {{\n    if (g.x >= st[0] || g.y >= st[1]) {{ return; }}\n    let v = fn_{}(g.y, g.x);\n    outp[g.y * st[0] + g.x] = {ret};\n}}", wident(fname));
-    Ok(Kernel { wgsl: out, component: comp.name.clone(), function: fname.to_string(), state: g.kwords.clone(), mems })
+    let versions = g.kmems.iter().map(|mi| model.memo.as_ref().and_then(|m| m.mems.iter().position(|x| x == mi))).collect();
+    let state_versioned = model.memo.as_ref().is_some_and(|m| g.kstate.iter().all(|(i, _)| m.states.contains(i)));
+    Ok(Kernel { wgsl: out, component: comp.name.clone(), function: fname.to_string(), state: g.kwords.clone(), mems, versions, state_versioned })
 }
 
 /// Rust for a host of the crate `crate_name` that holds the component:
@@ -1141,6 +1151,88 @@ pub fn kernel_inputs(k: &Kernel, crate_name: &str) -> String {
         let _ = writeln!(s, "        ({m:?}, dev.{}.iter().map(|v| *v as u32).collect()),", ident(m));
     }
     s.push_str("    ]\n}\n");
+    // The log of a host that makes the kernel later (SPEC 12.4): only
+    // where every memory the kernel reads is versioned.
+    if k.versions.iter().all(|v| v.is_some()) {
+        let _ = write!(s, r#"
+/// A kernel's invocations kept for a host that makes them later, each
+/// with what it read: before an invocation, every block of a memory the
+/// kernel reads that was written since it last went into the log, as it
+/// now stands. Words: `0, n, each of the n memories' length` when the log
+/// starts (or starts over); `1, memory, first cell, cells, the cells` for a
+/// block; `3, n, the state's n words, m, the m arguments` for an
+/// invocation; `4, m, the m arguments` for one whose state is the last
+/// one's. The host makes them in order.
+#[derive(Default)]
+pub struct KernelLog {{
+    pub words: Vec<u32>,
+    seen: Vec<Vec<u64>>,
+    all: Vec<u64>,
+    /// The component's count of versions when it was last looked over,
+    /// and the state then.
+    epoch: Option<u64>,
+    state: Vec<u32>,
+}}
+impl KernelLog {{
+    /// Every block is to go into the log again (the host's copy is gone).
+    pub fn forget(&mut self) {{
+        self.seen.clear();
+        self.all.clear();
+        self.epoch = None;
+        self.state.clear();
+    }}
+    /// The model invoked the kernel with `args`.
+    pub fn invoke(&mut self, dev: &{crate_name}::{c}, args: &[u32]) {{
+        if self.seen.is_empty() {{
+            self.words.extend([0, {n}{sizes}]);
+        }}
+        self.seen.resize({n}, Vec::new());
+        self.all.resize({n}, u64::MAX);
+        // (Nothing versioned was written since the last invocation: the
+        // same memory, the same state.)
+        if {versioned} && self.epoch == Some(dev.memo_epoch) {{
+            self.words.extend([4, args.len() as u32]);
+            self.words.extend(args);
+            return;
+        }}
+        self.epoch = Some(dev.memo_epoch);
+"#, n = k.mems.len(), versioned = k.state_versioned, sizes = k.mems.iter().map(|m| format!(", dev.{}.len() as u32", ident(m))).collect::<String>());
+        for (i, (m, v)) in k.mems.iter().zip(&k.versions).enumerate() {
+            let v = v.unwrap();
+            let m = ident(m);
+            let _ = write!(s, r#"        {{
+            let (versions, cells) = (&dev.memo_blocks[{v}], &dev.{m});
+            let seen = &mut self.seen[{i}];
+            if seen.len() != versions.len() || self.all[{i}] != dev.memo_all[{v}] {{
+                *seen = vec![u64::MAX; versions.len()];
+                self.all[{i}] = dev.memo_all[{v}];
+            }}
+            for b in 0..versions.len() {{
+                if seen[b] != versions[b] {{
+                    seen[b] = versions[b];
+                    let at = b * 64;
+                    let n = (cells.len() - at).min(64);
+                    self.words.extend([1, {i}, at as u32, n as u32]);
+                    self.words.extend(cells[at..at + n].iter().map(|v| *v as u32));
+                }}
+            }}
+        }}
+"#);
+        }
+        s.push_str("        let state = kernel_state(dev);
+        if state == self.state {
+            self.words.extend([4, args.len() as u32]);
+        } else {
+            self.words.extend([3, state.len() as u32]);
+            self.words.extend(&state);
+            self.words.push(args.len() as u32);
+            self.state = state;
+        }
+        self.words.extend(args);
+    }
+}
+");
+    }
     s
 }
 

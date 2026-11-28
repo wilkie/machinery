@@ -31,7 +31,7 @@ async function main({ profile, machine, disk, seconds, gpu }) {
   };
   let seen;
   if (gpu) {
-    const r = await Promise.race([window.__presenter.read().catch((e) => { problems.push(String(e)); return null; }), new Promise((d) => setTimeout(() => d(null), 8000))]);
+    const r = await Promise.race([window.__presenter.readKept().catch((e) => { problems.push(String(e)); return null; }), new Promise((d) => setTimeout(() => d(null), 8000))]);
     if (window.__presenter.said.error) problems.push(window.__presenter.said.error);
     seen = r ? count(r.data, r.width, r.height) : { width: 0, height: 0, lit: 0, colours: 0, most: ['not read back'] };
   } else {

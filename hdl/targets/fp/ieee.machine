@@ -1,0 +1,249 @@
+// IEEE 754 single and double arithmetic, as units: what a processor
+// whose floating point is the standard's needs (the MIPS family's; the
+// 486's is the x87's own, `targets/x87`). A number is its bits in a u64
+// (a single in the low 32); `w` says which, 32 or 64.
+//
+// The rounding is the x87 units' (`FpRound`: an exact result, rounded
+// once, in a format of so many bits and such exponents), and so are its
+// modes (`rc`: 0 to nearest even, 1 down, 2 up, 3 toward zero) and the
+// flags (01h invalid, 02h an operand was denormal, 04h a divide by zero,
+// 08h overflow, 10h underflow, 20h inexact).
+//
+// A NaN among the operands: the result is the default NaN, and `nan`
+// says what was met (1 a quiet NaN, 2 a signalling one, which is also
+// invalid). Payloads are not carried: a processor that carries them, or
+// treats NaNs its own way, does so around these. `legacy` is the MIPS
+// family's older reading of a NaN's top fraction bit: set, it signals
+// (the standard since 2008 has it the other way).
+//
+// Checked against a host's own arithmetic in every rounding mode
+// (`host_ieee.c` makes `ieee_cases.machine`).
+
+use fp80::{FpClass, FpRound, FpToInteger};
+
+/// A number taken apart: a finite one normalised (its significand's top
+/// bit set: value sig / 2^63 * 2^e), whether it was denormal, and for a
+/// NaN whether it signals.
+unit IeeeUnpack(x: u64, w: u8, legacy: bool) -> (class: FpClass, sign: u1, e: i32, sig: u64, denormal: bool) {
+    let single = w == 32;
+    let sign: u1 = if single { x[31] } else { x[63] };
+    let fbits: u32 = if single { 23 } else { 52 };
+    let field: u32 = if single { ((x >> 23) & 0xFF) as u32 } else { ((x >> 52) & 0x7FF) as u32 };
+    let frac: u64 = if single { x & 0x7FFFFF } else { x & 0xFFFFFFFFFFFFF };
+    let most: u32 = if single { 0xFF } else { 0x7FF };
+    let emin: i32 = if single { -126 } else { -1022 };
+    if field == 0 {
+        if frac == 0 { return (class: FpClass::Zero, sign: sign, e: 0, sig: 0, denormal: false); }
+        let c = clz(frac) as u32;
+        return (class: FpClass::Finite, sign: sign, e: emin - (fbits as i32) + 63 - (c as i32), sig: frac << c, denormal: true);
+    }
+    if field == most {
+        if frac == 0 { return (class: FpClass::Inf, sign: sign, e: 0, sig: 0, denormal: false); }
+        let top = ((frac >> (fbits - 1)) & 1) == 1;
+        return (class: if top != legacy { FpClass::QNaN } else { FpClass::SNaN }, sign: sign, e: 0, sig: frac, denormal: false);
+    }
+    return (class: FpClass::Finite, sign: sign, e: (field as i32) + emin - 1, sig: 0x8000000000000000 | (frac << (63 - fbits)), denormal: false);
+}
+
+/// `FpRound`'s result as the format's bits.
+unit IeeePack(sign: u1, e: i32, sig: u64, w: u8) -> u64 {
+    let single = w == 32;
+    let s: u64 = if single { (sign as u64) << 31 } else { (sign as u64) << 63 };
+    let emax: i32 = if single { 127 } else { 1023 };
+    let emin: i32 = if single { -126 } else { -1022 };
+    if e > emax { return s | (if single { 0x7F800000 } else { 0x7FF0000000000000 }); }
+    let frac: u64 = if single { (sig >> 40) & 0x7FFFFF } else { (sig >> 11) & 0xFFFFFFFFFFFFF };
+    let field: u64 = if sig[63] == 0 { 0 } else { (e - emin + 1) as u64 };
+    let at: u32 = if single { 23 } else { 52 };
+    return s | (field << at) | frac;
+}
+
+/// The default NaN: quiet, positive.
+unit IeeeNaN(w: u8, legacy: bool) -> u64 {
+    if legacy { return if w == 32 { 0x7FBFFFFF } else { 0x7FF7FFFFFFFFFFFF }; }
+    return if w == 32 { 0x7FC00000 } else { 0x7FF8000000000000 };
+}
+unit IeeeInf(sign: u1, w: u8) -> u64 { return IeeePack(sign, 100000, 0x8000000000000000, w); }
+unit IeeeZero(sign: u1, w: u8) -> u64 { return if w == 32 { (sign as u64) << 31 } else { (sign as u64) << 63 }; }
+unit IeeeP(w: u8) -> u8 { return if w == 32 { 24 } else { 53 }; }
+unit IeeeEmin(w: u8) -> i32 { return if w == 32 { -126 } else { -1022 }; }
+unit IeeeEmax(w: u8) -> i32 { return if w == 32 { 127 } else { 1023 }; }
+
+/// What a NaN among two operands makes of the result: none (0), a quiet
+/// one (1), a signalling one (2).
+unit IeeeNaNs(a: FpClass, b: FpClass) -> u2 {
+    if a == FpClass::SNaN || b == FpClass::SNaN { return 2; }
+    if a == FpClass::QNaN || b == FpClass::QNaN { return 1; }
+    return 0;
+}
+
+/// a + b, or a - b (`sub`).
+unit IeeeAdd(a: u64, b: u64, sub: bool, w: u8, rc: u2, legacy: bool) -> (bits: u64, flags: u8, nan: u2) {
+    let ua = IeeeUnpack(a, w, legacy);
+    let ub0 = IeeeUnpack(b, w, legacy);
+    let n = IeeeNaNs(ua.class, ub0.class);
+    if n != 0 { return (bits: IeeeNaN(w, legacy), flags: if n == 2 { 1 } else { 0 }, nan: n); }
+    let bs: u1 = if sub { ~ub0.sign } else { ub0.sign };
+    let de: u8 = if ua.denormal || ub0.denormal { 2 } else { 0 };
+    if ua.class == FpClass::Inf || ub0.class == FpClass::Inf {
+        if ua.class == FpClass::Inf && ub0.class == FpClass::Inf && ua.sign != bs { return (bits: IeeeNaN(w, legacy), flags: 1, nan: 0); }
+        return (bits: IeeeInf(if ua.class == FpClass::Inf { ua.sign } else { bs }, w), flags: de, nan: 0);
+    }
+    if ua.class == FpClass::Zero && ub0.class == FpClass::Zero {
+        return (bits: IeeeZero(if ua.sign == bs { ua.sign } else if rc == 1 { 1 } else { 0 }, w), flags: 0, nan: 0);
+    }
+    if ua.class == FpClass::Zero {
+        let r = FpRound(bs, ub0.e, (ub0.sig as u128) << 64, false, IeeeP(w), IeeeEmin(w), IeeeEmax(w), rc);
+        return (bits: IeeePack(bs, r.e, r.sig, w), flags: de | r.flags, nan: 0);
+    }
+    if ub0.class == FpClass::Zero {
+        let r = FpRound(ua.sign, ua.e, (ua.sig as u128) << 64, false, IeeeP(w), IeeeEmin(w), IeeeEmax(w), rc);
+        return (bits: IeeePack(ua.sign, r.e, r.sig, w), flags: de | r.flags, nan: 0);
+    }
+    // Both finite: the larger in magnitude first.
+    let a_big = ua.e > ub0.e || (ua.e == ub0.e && ua.sig >= ub0.sig);
+    let xs: u1 = if a_big { ua.sign } else { bs };
+    let ys: u1 = if a_big { bs } else { ua.sign };
+    let xe: i32 = if a_big { ua.e } else { ub0.e };
+    let ye: i32 = if a_big { ub0.e } else { ua.e };
+    let xsig: u64 = if a_big { ua.sig } else { ub0.sig };
+    let ysig: u64 = if a_big { ub0.sig } else { ua.sig };
+    let diff: u32 = (xe - ye) as u32;
+    let xm: u128 = (xsig as u128) << 63;
+    let ym0: u128 = (ysig as u128) << 63;
+    let ym: u128 = if diff >= 127 { 0 } else { ym0 >> diff };
+    let lost: bool = if diff >= 127 { true } else if diff == 0 { false } else { (ym0 << (128 - diff)) != 0 };
+    let sum: u128 = if xs == ys { xm + ym } else if lost { xm - ym - 1 } else { xm - ym };
+    if sum == 0 { return (bits: IeeeZero(if rc == 1 { 1 } else { 0 }, w), flags: de, nan: 0); }
+    let c = clz(sum) as u32;
+    let r = FpRound(xs, xe + 1 - (c as i32), sum << c, lost, IeeeP(w), IeeeEmin(w), IeeeEmax(w), rc);
+    return (bits: IeeePack(xs, r.e, r.sig, w), flags: de | r.flags, nan: 0);
+}
+
+/// a * b.
+unit IeeeMul(a: u64, b: u64, w: u8, rc: u2, legacy: bool) -> (bits: u64, flags: u8, nan: u2) {
+    let ua = IeeeUnpack(a, w, legacy);
+    let ub = IeeeUnpack(b, w, legacy);
+    let n = IeeeNaNs(ua.class, ub.class);
+    if n != 0 { return (bits: IeeeNaN(w, legacy), flags: if n == 2 { 1 } else { 0 }, nan: n); }
+    let s: u1 = ua.sign ^ ub.sign;
+    let de: u8 = if ua.denormal || ub.denormal { 2 } else { 0 };
+    if ua.class == FpClass::Inf || ub.class == FpClass::Inf {
+        if ua.class == FpClass::Zero || ub.class == FpClass::Zero { return (bits: IeeeNaN(w, legacy), flags: 1, nan: 0); }
+        return (bits: IeeeInf(s, w), flags: de, nan: 0);
+    }
+    if ua.class == FpClass::Zero || ub.class == FpClass::Zero { return (bits: IeeeZero(s, w), flags: de, nan: 0); }
+    let prod: u128 = (ua.sig as u128) * (ub.sig as u128);
+    let c = clz(prod) as u32;
+    let r = FpRound(s, ua.e + ub.e + 1 - (c as i32), prod << c, false, IeeeP(w), IeeeEmin(w), IeeeEmax(w), rc);
+    return (bits: IeeePack(s, r.e, r.sig, w), flags: de | r.flags, nan: 0);
+}
+
+/// a / b.
+unit IeeeDiv(a: u64, b: u64, w: u8, rc: u2, legacy: bool) -> (bits: u64, flags: u8, nan: u2) {
+    let ua = IeeeUnpack(a, w, legacy);
+    let ub = IeeeUnpack(b, w, legacy);
+    let n = IeeeNaNs(ua.class, ub.class);
+    if n != 0 { return (bits: IeeeNaN(w, legacy), flags: if n == 2 { 1 } else { 0 }, nan: n); }
+    let s: u1 = ua.sign ^ ub.sign;
+    let de: u8 = if ua.denormal || ub.denormal { 2 } else { 0 };
+    if ua.class == FpClass::Inf {
+        if ub.class == FpClass::Inf { return (bits: IeeeNaN(w, legacy), flags: 1, nan: 0); }
+        return (bits: IeeeInf(s, w), flags: de, nan: 0);
+    }
+    if ub.class == FpClass::Inf { return (bits: IeeeZero(s, w), flags: de, nan: 0); }
+    if ub.class == FpClass::Zero {
+        if ua.class == FpClass::Zero { return (bits: IeeeNaN(w, legacy), flags: 1, nan: 0); }
+        return (bits: IeeeInf(s, w), flags: 4 | de, nan: 0);
+    }
+    if ua.class == FpClass::Zero { return (bits: IeeeZero(s, w), flags: de, nan: 0); }
+    let d: u128 = ub.sig as u128;
+    let n1: u128 = (ua.sig as u128) << 64;
+    let q1: u128 = n1 / d;
+    let r1: u128 = n1 % d;
+    let n2: u128 = r1 << 64;
+    let q2: u128 = n2 / d;
+    let r2: u128 = n2 % d;
+    let q: u128 = (q1 << 62) | (q2 >> 2);
+    let sticky = (q2 & 3) != 0 || r2 != 0;
+    let c = clz(q) as u32;
+    let r = FpRound(s, ua.e - ub.e + 1 - (c as i32), q << c, sticky, IeeeP(w), IeeeEmin(w), IeeeEmax(w), rc);
+    return (bits: IeeePack(s, r.e, r.sig, w), flags: de | r.flags, nan: 0);
+}
+
+/// The square root of a.
+unit IeeeSqrt(a: u64, w: u8, rc: u2, legacy: bool) -> (bits: u64, flags: u8, nan: u2) {
+    let ua = IeeeUnpack(a, w, legacy);
+    let n = IeeeNaNs(ua.class, ua.class);
+    if n != 0 { return (bits: IeeeNaN(w, legacy), flags: if n == 2 { 1 } else { 0 }, nan: n); }
+    if ua.class == FpClass::Zero { return (bits: a, flags: 0, nan: 0); }
+    if ua.sign == 1 { return (bits: IeeeNaN(w, legacy), flags: 1, nan: 0); }
+    let de: u8 = if ua.denormal { 2 } else { 0 };
+    if ua.class == FpClass::Inf { return (bits: a, flags: 0, nan: 0); }
+    let odd = (ua.e & 1) != 0;
+    let m0: u128 = if odd { (ua.sig as u128) << 64 } else { (ua.sig as u128) << 63 };
+    let mut root: u128 = 0;
+    for i in 0..64 {
+        let t: u128 = root | ((1 as u128) << (63 - (i as u32)));
+        if t * t <= m0 { root = t; }
+    }
+    let rem: u128 = m0 - root * root;
+    let m: u128 = (root << 64) | (if rem > root { (1 as u128) << 63 } else { 0 });
+    let e: i32 = if odd { (ua.e - 1) / 2 } else { ua.e / 2 };
+    let r = FpRound(0, e, m, rem != 0, IeeeP(w), IeeeEmin(w), IeeeEmax(w), rc);
+    return (bits: IeeePack(0, r.e, r.sig, w), flags: de | r.flags, nan: 0);
+}
+
+/// A number of width `from` in width `to`: exact when widened, rounded
+/// when narrowed.
+unit IeeeConvert(a: u64, from: u8, to: u8, rc: u2, legacy: bool) -> (bits: u64, flags: u8, nan: u2) {
+    let u = IeeeUnpack(a, from, legacy);
+    if u.class == FpClass::QNaN || u.class == FpClass::SNaN { return (bits: IeeeNaN(to, legacy), flags: if u.class == FpClass::SNaN { 1 } else { 0 }, nan: if u.class == FpClass::SNaN { 2 } else { 1 }); }
+    if u.class == FpClass::Zero { return (bits: IeeeZero(u.sign, to), flags: 0, nan: 0); }
+    if u.class == FpClass::Inf { return (bits: IeeeInf(u.sign, to), flags: 0, nan: 0); }
+    let r = FpRound(u.sign, u.e, (u.sig as u128) << 64, false, IeeeP(to), IeeeEmin(to), IeeeEmax(to), rc);
+    return (bits: IeeePack(u.sign, r.e, r.sig, to), flags: (if u.denormal { 2 } else { 0 }) | r.flags, nan: 0);
+}
+
+/// A signed integer as a number of width `w`, rounded if it has more
+/// bits than the format keeps.
+unit IeeeFromInt(v: i64, w: u8, rc: u2) -> (bits: u64, flags: u8) {
+    if v == 0 { return (bits: 0, flags: 0); }
+    let neg = v < 0;
+    let mag: u64 = if neg { (0 - v) as u64 } else { v as u64 };
+    let c = clz(mag) as u32;
+    let s: u1 = if neg { 1 } else { 0 };
+    let r = FpRound(s, 63 - (c as i32), ((mag << c) as u128) << 64, false, IeeeP(w), IeeeEmin(w), IeeeEmax(w), rc);
+    return (bits: IeeePack(s, r.e, r.sig, w), flags: r.flags);
+}
+
+/// A number as a signed integer of `bits` bits (32 or 64), rounded by
+/// `rc`. What does not fit, a NaN or an infinity: invalid, and `v` is
+/// not to be used.
+unit IeeeToInt(a: u64, w: u8, bits: u8, rc: u2, legacy: bool) -> (v: i64, flags: u8) {
+    let u = IeeeUnpack(a, w, legacy);
+    if u.class == FpClass::Zero { return (v: 0, flags: 0); }
+    if u.class != FpClass::Finite { return (v: 0, flags: 1); }
+    let t = FpToInteger(u.sign, u.e, u.sig, rc);
+    let limit: u64 = (1 as u64) << ((bits as u32) - 1);
+    if t.big || t.mag > limit || (t.mag == limit && u.sign == 0) { return (v: 0, flags: 1); }
+    return (v: if u.sign == 1 { 0 - (t.mag as i64) } else { t.mag as i64 }, flags: if t.inexact { 0x20 } else { 0 });
+}
+
+/// a against b: less, equal, or unordered (a NaN among them; `nan` as
+/// above).
+unit IeeeCompare(a: u64, b: u64, w: u8, legacy: bool) -> (less: bool, equal: bool, unordered: bool, nan: u2) {
+    let ua = IeeeUnpack(a, w, legacy);
+    let ub = IeeeUnpack(b, w, legacy);
+    let n = IeeeNaNs(ua.class, ub.class);
+    if n != 0 { return (less: false, equal: false, unordered: true, nan: n); }
+    let az = ua.class == FpClass::Zero;
+    let bz = ub.class == FpClass::Zero;
+    if az && bz { return (less: false, equal: true, unordered: false, nan: 0); }
+    // (As magnitudes: the bits without the sign are ordered as the numbers are.)
+    let am: u64 = if w == 32 { a & 0x7FFFFFFF } else { a & 0x7FFFFFFFFFFFFFFF };
+    let bm: u64 = if w == 32 { b & 0x7FFFFFFF } else { b & 0x7FFFFFFFFFFFFFFF };
+    if ua.sign != ub.sign { return (less: ua.sign == 1, equal: false, unordered: false, nan: 0); }
+    if am == bm { return (less: false, equal: true, unordered: false, nan: 0); }
+    return (less: (am < bm) != (ua.sign == 1), equal: false, unordered: false, nan: 0);
+}

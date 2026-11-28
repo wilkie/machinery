@@ -21,6 +21,7 @@
 
 use vr4300::{VR4300};
 use rsp::{RSP};
+use rdp::{RdpExtend, RdpClamp, RdpCombine};
 
 /// The one address space.
 enum Space : u1 { Mem, None }
@@ -277,8 +278,21 @@ component N64Sp {
 /// quarter of a line at a time (which is what a pixel's coverage is
 /// made of), into a span for each line, and the spans are drawn.
 ///
-/// What is drawn so far: rectangles in fill mode. To come: the other
-/// modes' pixels, textures, triangles.
+/// What is drawn: rectangles and triangles in fill mode (the fill
+/// colour as it is), copy mode (a texture's dots as they are) and
+/// one-cycle mode: a dot's coverage from the edges, its shade stepped
+/// along the span, its texel (the tiles' formats, clamps, masks and
+/// mirrors; the nearest, or three of four around it weighed), the
+/// combiner, the alpha compare, depth compared and stored in its
+/// packed form, the blender, dither, and the coverage kept beside the
+/// colour. The three loads into texture memory.
+///
+/// Not here: two-cycle mode (drawn as one), perspective in texture
+/// coordinates, levels of detail, YUV textures and the colour
+/// conversion, the chroma key, noise, the shade's correction at a
+/// partly covered dot, the blender's divide as the chip makes it (a
+/// plain one stands in), and the exact way the loads fill texture
+/// memory's words.
 /// (From memory of the software rasterisers that match the hardware,
 /// angrylion's above all; checked by krom's tests.)
 component N64Dp {
@@ -352,6 +366,29 @@ component N64Dp {
         mem invalid: [u8; 4096];
         state first_line: i32 = 0;
         state last_line: i32 = 0;
+        /// Where the major edge is at each line (a whole dot), and the
+        /// eight things stepped (red, green, blue, alpha, s, t, w, z) there.
+        mem span_edge: [i32; 1024];
+        mem span_at: [i32; 8192];
+        mem cover: [u8; 1024];
+        /// The primitive's eight: at the major edge, and their steps along
+        /// a line, down the edge and down a line.
+        mem val: [i32; 8];
+        mem dx: [i32; 8];
+        mem de: [i32; 8];
+        mem dy: [i32; 8];
+        mem cur: [i32; 8];
+        state flipped: bool = false;
+        state tile_now: u32 = 0;
+        state dz_pix: i32 = 0;
+        // A dot on its way: the texel, the shade, what the combiner made,
+        // the dot, and what memory holds (red, green, blue, alpha each).
+        mem texel: [i32; 4];
+        mem shade: [i32; 4];
+        mem comb: [i32; 4];
+        mem dot: [i32; 4];
+        mem held: [i32; 4];
+        mem fetched: [i32; 4];
 
         fn status() -> u32 {
             return (if xbus { 1 } else { 0 }) | (if freeze { 2 } else { 0 }) | (if flush { 4 } else { 0 }) | 0x80
@@ -427,6 +464,12 @@ component N64Dp {
             return (sc: sc & 0x1FFF, over: over, under: under);
         }
         fn walk(flip: bool, yl: i32, ym: i32, yh: i32, xl: i32, xm: i32, xh: i32, dxldy: i32, dxmdy: i32, dxhdy: i32) {
+            flipped = flip;
+            // (The eight are taken at the quarter line nearest the major edge's
+            // dot, and set back to that dot's left edge.)
+            let offset = (dxhdy < 0) == flip;
+            let ld: i32 = if offset { 3 } else { 0 };
+            let copy = cycle_type() == 2;
             let mut left_inc: i32 = (dxmdy >> 2) & -2;
             let right_inc: i32 = (dxhdy >> 2) & -2;
             let mut xright: i32 = xh & -2;
@@ -469,6 +512,17 @@ component N64Dp {
                         if lo < minx { minx = lo; }
                         if hi > maxx { maxx = hi; }
                     }
+                    if spix == ld {
+                        span_edge[j] = ((xright >> 16) << 20) >> 20;
+                        let xfrac: i32 = (xright >> 8) & 0xFF;
+                        for q in 0..8 {
+                            let deh: i32 = de[q] & -512;
+                            let dyh: i32 = dy[q] & -512;
+                            let diff: i32 = if offset { deh - (deh >> 2) - dyh + (dyh >> 2) } else { 0 };
+                            let dxh: i32 = if copy && q >= 4 && q < 7 { 0 } else { dx[q] >> 8 };
+                            span_at[j * 8 + (q as u32)] = (((val[q] >> 9) << 9) + diff - xfrac * dxh) & -1024;
+                        }
+                    }
                     if spix == 3 {
                         span_left[j] = minx as u16;
                         span_right[j] = maxx as u16;
@@ -476,6 +530,7 @@ component N64Dp {
                         span_valid[j] = if !allinval && !allover && !allunder && field_ok { 1 } else { 0 };
                     }
                 }
+                if spix == 3 { for q in 0..8 { val[q] = val[q] + de[q]; } }
                 xleft = xleft + left_inc;
                 xright = xright + right_inc;
                 k = k + 1;
@@ -516,14 +571,524 @@ component N64Dp {
             }
         }
         fn cycle_type() -> u8 { return ((modes >> 52) & 3) as u8; }
+        fn mode(bit: u32) -> bool { return ((modes >> bit) & 1) == 1; }
         fn draw() {
-            if cycle_type() == 3 { fill_spans(); }
+            if cycle_type() == 3 { fill_spans(); } else { spans(); }
+        }
+
+        // -- coverage -----------------------------------------------------------------
+        //
+        // A dot's coverage is eight points, two on each quarter line (which
+        // two alternates): a bit each in `cover`. Each quarter line clears
+        // its two outside its edges, and at the edges' own dots keeps what
+        // lies inside by the eighth of a dot the edge is at.
+        fn cover_line(j: u32) {
+            let left: i32 = span_left[j] as i32;
+            let right: i32 = span_right[j] as i32;
+            let mut x: i32 = left;
+            while x <= right { cover[(x & 0x3FF) as u32] = 0xFF; x = x + 1; }
+            for i in 0..4 {
+                let fmask: u8 = if (i & 1) == 0 { 0xA } else { 0x5 };
+                let shift: u3 = if i < 2 { 4 } else { 0 };
+                let bits: u8 = fmask << shift;
+                let q: u32 = j * 4 + (i as u32);
+                if invalid[q] == 0 {
+                    let lsc: i32 = (if flipped { major[q] } else { minor[q] }) as i32;
+                    let rsc: i32 = (if flipped { minor[q] } else { major[q] }) as i32;
+                    let li: i32 = lsc >> 3;
+                    let ri: i32 = rsc >> 3;
+                    x = left;
+                    while x <= li && x <= right { cover[(x & 0x3FF) as u32] = cover[(x & 0x3FF) as u32] & ~bits; x = x + 1; }
+                    x = if ri < left { left } else { ri };
+                    while x <= right { cover[(x & 0x3FF) as u32] = cover[(x & 0x3FF) as u32] & ~bits; x = x + 1; }
+                    let lc: u8 = (0xF >> ((((lsc & 7) + 1) >> 1) as u3)) & fmask;
+                    let rc: u8 = ((0xF0 >> ((((rsc & 7) + 1) >> 1) as u3)) & 0xF) & fmask;
+                    if ri > li {
+                        cover[(li & 0x3FF) as u32] = cover[(li & 0x3FF) as u32] | (lc << shift);
+                        cover[(ri & 0x3FF) as u32] = cover[(ri & 0x3FF) as u32] | (rc << shift);
+                    } else if ri == li {
+                        cover[(li & 0x3FF) as u32] = cover[(li & 0x3FF) as u32] | ((lc & rc) << shift);
+                    }
+                } else {
+                    x = left;
+                    while x <= right { cover[(x & 0x3FF) as u32] = cover[(x & 0x3FF) as u32] & ~bits; x = x + 1; }
+                }
+            }
+        }
+
+        // -- texture memory -----------------------------------------------------------
+        fn tf(t: u32, lo: u32, bits: u32) -> i32 { return ((tile[(t & 7) as u3] >> lo) & (((1 as u64) << bits) - 1)) as i32; }
+        fn ts(t: u32, lo: u32) -> i32 { return ((tile_size[(t & 7) as u3] >> lo) & 0xFFF) as i32; }
+        fn tm16(i: i32) -> i32 {
+            let a: u32 = ((i as u32) & 0x7FF) << 1;
+            return (((tmem[a] as u32) << 8) | (tmem[a + 1] as u32)) as i32;
+        }
+        fn five(v: i32) -> i32 { return ((v & 31) << 3) | ((v & 31) >> 2); }
+        fn rgba16(c: i32) {
+            fetched[0] = five(c >> 11); fetched[1] = five(c >> 6); fetched[2] = five(c >> 1);
+            fetched[3] = if (c & 1) == 1 { 255 } else { 0 };
+        }
+        fn all(v: i32) { fetched[0] = v; fetched[1] = v; fetched[2] = v; fetched[3] = v; }
+        /// A palette's entry: the palette is texture memory's upper half,
+        /// an entry every fourth word.
+        fn palette(i: i32) {
+            let c = tm16(0x400 + ((i & 0xFF) << 2));
+            if mode(46) { fetched[0] = c >> 8; fetched[1] = c >> 8; fetched[2] = c >> 8; fetched[3] = c & 0xFF; }
+            else { rgba16(c); }
+        }
+        /// A tile's texel at (s, t), into `fetched`: by the tile's size and
+        /// format, an odd line's words the other way about.
+        fn fetch(tn: u32, s: i32, t: i32) {
+            let format = tf(tn, 53, 3);
+            let size = tf(tn, 51, 2);
+            let base: i32 = tf(tn, 41, 9) * t + tf(tn, 32, 9);
+            let swap: i32 = if (t & 1) == 1 { 4 } else { 0 };
+            let tlut = mode(47);
+            if size == 0 {
+                let b: i32 = tmem[((((base << 3) + (s >> 1)) ^ swap) as u32) & 0xFFF] as i32;
+                let n: i32 = if (s & 1) == 1 { b & 15 } else { b >> 4 };
+                if tlut { palette((tf(tn, 20, 4) << 4) | n); }
+                else if format == 3 { let i = n & 14; all((i << 4) | (i << 1) | (i >> 2)); fetched[3] = if (n & 1) == 1 { 255 } else { 0 }; }
+                else if format == 2 { all((tf(tn, 20, 4) << 4) | n); }
+                else { all(n | (n << 4)); }
+            } else if size == 1 {
+                let b: i32 = tmem[((((base << 3) + s) ^ swap) as u32) & 0xFFF] as i32;
+                if tlut { palette(b); }
+                else if format == 3 { all((b & 0xF0) | (b >> 4)); fetched[3] = ((b & 15) << 4) | (b & 15); }
+                else { all(b); }
+            } else if size == 2 {
+                let c = tm16(((base << 2) + s) ^ (swap >> 1));
+                if tlut { palette(c >> 8); }
+                else if format == 0 { rgba16(c); }
+                else if format == 3 { all(c >> 8); fetched[3] = c & 0xFF; }
+                else { fetched[0] = c >> 8; fetched[1] = c & 0xFF; fetched[2] = c >> 8; fetched[3] = if (c & 1) == 1 { 255 } else { 0 }; }
+            } else {
+                let i: i32 = (((base << 2) + s) ^ (swap >> 1)) & 0x3FF;
+                let lo = tm16(i);
+                let hi = tm16(i | 0x400);
+                if tlut { palette(lo >> 8); }
+                else { fetched[0] = lo >> 8; fetched[1] = lo & 0xFF; fetched[2] = hi >> 8; fetched[3] = hi & 0xFF; }
+            }
+        }
+        /// A coordinate by the tile's shift, its clamp and its mask (and mirror).
+        fn shifted(v: i32, shift: i32) -> i32 {
+            let c: i32 = (v << 16) >> 16;
+            if shift < 11 { return c >> (shift as u5); }
+            return ((c << ((16 - shift) as u5)) << 16) >> 16;
+        }
+        fn masked(v: i32, mask: i32, mirror: bool) -> i32 {
+            if mask == 0 { return v; }
+            let m: i32 = if mask > 10 { 10 } else { mask };
+            let mut c: i32 = v;
+            if mirror && ((c >> (m as u5)) & 1) == 1 { c = ~c; }
+            return c & ((1 << (m as u5)) - 1);
+        }
+        /// The texel for texture coordinates (10.5 each) of a tile, into `texel`.
+        fn texture(tn: u32, s_in: i32, t_in: i32) {
+            let mut s: i32 = shifted(s_in, tf(tn, 0, 4));
+            let mut t: i32 = shifted(t_in, tf(tn, 10, 4));
+            let maxs = (s >> 3) >= ts(tn, 12);
+            let maxt = (t >> 3) >= ts(tn, 0);
+            s = s - (ts(tn, 44) << 3);
+            t = t - (ts(tn, 32) << 3);
+            let mut sfrac: i32 = s & 31;
+            let mut tfrac: i32 = t & 31;
+            // (Clamped: by the tile's bit, or where it has no mask.)
+            if tf(tn, 9, 1) == 1 || tf(tn, 4, 4) == 0 {
+                if (s & 0x10000) != 0 { s = 0; sfrac = 0; }
+                else if maxs { s = ((ts(tn, 12) >> 2) - (ts(tn, 44) >> 2)) & 0x3FF; sfrac = 0; }
+                else { s = s >> 5; }
+            } else { s = s >> 5; }
+            if tf(tn, 19, 1) == 1 || tf(tn, 14, 4) == 0 {
+                if (t & 0x10000) != 0 { t = 0; tfrac = 0; }
+                else if maxt { t = ((ts(tn, 0) >> 2) - (ts(tn, 32) >> 2)) & 0x3FF; tfrac = 0; }
+                else { t = t >> 5; }
+            } else { t = t >> 5; }
+            let ms = tf(tn, 4, 4);
+            let mt = tf(tn, 14, 4);
+            let s0 = masked(s, ms, tf(tn, 8, 1) == 1);
+            let t0 = masked(t, mt, tf(tn, 18, 1) == 1);
+            fetch(tn, s0, t0);
+            for c in 0..4 { texel[c] = fetched[c]; }
+            // (Filtered: of the four around, the three on the coordinate's side
+            // of the diagonal.)
+            if mode(45) && mode(43) && (sfrac != 0 || tfrac != 0) {
+                let s1 = masked(s + 1, ms, tf(tn, 8, 1) == 1);
+                let t1 = masked(t + 1, mt, tf(tn, 18, 1) == 1);
+                let upper = sfrac + tfrac >= 32;
+                let corner_s = if upper { s1 } else { s0 };
+                let corner_t = if upper { t1 } else { t0 };
+                fetch(tn, corner_s, corner_t);
+                for c in 0..4 { texel[c] = fetched[c]; }
+                // (The two others: one a step in s from the corner's opposite, one in t.)
+                fetch(tn, s1, t0);
+                for c in 0..4 { comb[c] = fetched[c]; }
+                fetch(tn, s0, t1);
+                for c in 0..4 {
+                    let a: i32 = texel[c];
+                    let by_s: i32 = if upper { fetched[c] - a } else { comb[c] - a };
+                    let by_t: i32 = if upper { comb[c] - a } else { fetched[c] - a };
+                    let fs: i32 = if upper { 32 - sfrac } else { sfrac };
+                    let ft: i32 = if upper { 32 - tfrac } else { tfrac };
+                    texel[c] = a + ((fs * by_s + ft * by_t + 16) >> 5);
+                }
+            }
+        }
+
+        // -- a dot --------------------------------------------------------------------
+        fn chan(c: u32, ch: u2) -> i32 { return ((c >> (24 - 8 * (ch as u32))) & 0xFF) as i32; }
+        /// The combiner's inputs, by number: the six every place has, and
+        /// each place's own.
+        fn common(sel: i32, ch: u2) -> i32 {
+            return match sel { 0 => comb[ch], 1 => texel[ch], 2 => texel[ch], 3 => chan(prim_color, ch), 4 => shade[ch], _ => chan(env_color, ch) };
+        }
+        fn mul_in(sel: i32, ch: u2) -> i32 {
+            if sel <= 5 { return common(sel, ch); }
+            return match sel { 7 => comb[3], 8 => texel[3], 9 => texel[3], 10 => chan(prim_color, 3), 11 => shade[3], 12 => chan(env_color, 3), 13 => 0xFF, 14 => prim_lod as i32, _ => 0 };
+        }
+        fn alpha_in(sel: i32) -> i32 {
+            return match sel { 0 => comb[3], 1 => texel[3], 2 => texel[3], 3 => chan(prim_color, 3), 4 => shade[3], 5 => chan(env_color, 3), 6 => 0x100, _ => 0 };
+        }
+        fn nine(v: i32) -> u9 { return (v & 0x1FF) as u9; }
+        /// The combiner (the second cycle's settings, which one-cycle mode
+        /// goes by): (A - B) * C + D for the colour and for alpha, into
+        /// `dot`; and alpha as the blender will see it.
+        fn combine_dot() {
+            let sa = ((combine >> 37) & 15) as i32;
+            let mu = ((combine >> 32) & 31) as i32;
+            let sb = ((combine >> 24) & 15) as i32;
+            let ad = ((combine >> 6) & 7) as i32;
+            for c in 0..3 {
+                let a: i32 = if sa <= 5 { common(sa, c as u2) } else if sa == 6 { 0x100 } else { 0 };
+                let b: i32 = if sb <= 5 { common(sb, c as u2) } else { 0 };
+                let m: i32 = mul_in(mu, c as u2);
+                let d: i32 = if ad <= 5 { common(ad, c as u2) } else if ad == 6 { 0x100 } else { 0 };
+                held[c] = RdpCombine(nine(a), nine(b), nine(m), nine(d)) as i32;
+            }
+            let am = ((combine >> 18) & 7) as i32;
+            let m: i32 = if am == 0 { 0xFF } else if am == 6 { prim_lod as i32 } else if am == 7 { 0 } else { alpha_in(am) };
+            held[3] = RdpCombine(nine(alpha_in(((combine >> 21) & 7) as i32)), nine(alpha_in(((combine >> 3) & 7) as i32)), nine(m), nine(alpha_in((combine & 7) as i32))) as i32;
+            for c in 0..4 { comb[c] = held[c]; dot[c] = RdpClamp(nine(held[c])) as i32; }
+            if dot[3] == 0xFF { dot[3] = 0x100; }
+        }
+        /// Depth, 18 bits, as memory packs it into 14 (and back).
+        fn z_pack(z: i32) -> i32 {
+            let top: i32 = (z >> 11) & 0x7F;
+            let e: i32 = if top < 0x40 { 0 } else if top < 0x60 { 1 } else if top < 0x70 { 2 } else if top < 0x78 { 3 } else if top < 0x7C { 4 } else if top < 0x7E { 5 } else if top < 0x7F { 6 } else { 7 };
+            let shift: i32 = if e >= 6 { 0 } else { 6 - e };
+            return (e << 11) | ((z >> (shift as u5)) & 0x7FF);
+        }
+        fn z_unpack(v: i32) -> i32 {
+            let e: i32 = (v >> 11) & 7;
+            let shift: i32 = if e >= 6 { 0 } else { 6 - e };
+            let add: i32 = match e { 0 => 0, 1 => 0x20000, 2 => 0x30000, 3 => 0x38000, 4 => 0x3C000, 5 => 0x3E000, 6 => 0x3F000, _ => 0x3F800 };
+            return ((v & 0x7FF) << (shift as u5)) + add;
+        }
+        /// One dot of a one-cycle span: `at` its place in the picture, `mask`
+        /// its coverage's eight points, `z` its depth (18 bits).
+        fn draw_dot(x: i32, y: i32, at: u32, mask: u8, z: i32) {
+            let mut cvg: i32 = popcount(mask) as i32;
+            if cvg == 0 { return; }
+            combine_dot();
+            // (Coverage by alpha, and alpha from coverage, where asked.)
+            let scaled: i32 = (dot[3] * cvg + 4) >> 3;
+            if mode(12) { cvg = (scaled >> 5) & 15; }
+            if mode(13) { dot[3] = if mode(12) { scaled } else { cvg << 5 }; if dot[3] > 0xFF { dot[3] = 0xFF; } }
+            else if (dot[3] & 0x100) != 0 { dot[3] = 0xFF; }
+            // What memory holds, and its coverage.
+            let deep = ci_size == 3;
+            let fa: u32 = ci_addr + (if deep { at * 4 } else { at * 2 });
+            let mut memcvg: i32 = 7;
+            if deep {
+                let v = rd32(fa);
+                held[0] = (v >> 24) as i32; held[1] = ((v >> 16) & 0xFF) as i32; held[2] = ((v >> 8) & 0xFF) as i32;
+                if mode(6) { memcvg = ((v >> 5) & 7) as i32; }
+            } else {
+                let v = rd16(fa) as i32;
+                held[0] = (v >> 8) & 0xF8; held[1] = (v & 0x7C0) >> 3; held[2] = (v & 0x3E) << 2;
+                if mode(6) { memcvg = ((v & 1) << 2) | (hidden[(fa >> 1) & 0x3FFFFF] as i32); }
+            }
+            held[3] = memcvg << 5;
+            // Depth.
+            let overflow = ((memcvg + cvg) & 8) != 0;
+            let mut blend = mode(14) || (!overflow && mode(3));
+            let za: u32 = zi_addr + at * 2;
+            let dz_enc: i32 = 15 - (clz((dz_pix & 0xFFFF) as u16) as i32);
+            if mode(4) {
+                let zv: i32 = rd16(za) as i32;
+                let oz: i32 = z_unpack(zv >> 2);
+                let raw: i32 = ((zv & 3) << 2) | (hidden[(za >> 1) & 0x3FFFFF] as i32);
+                let dzmem: i32 = 1 << (raw as u5);
+                let dznew: i32 = (if dzmem > dz_pix { dzmem } else { dz_pix }) << 3;
+                let farther = (z + dznew) >= oz;
+                blend = mode(14) || (!overflow && mode(3) && farther);
+                let infront = z < oz;
+                let nearer = (z - dznew) <= oz;
+                let most = oz == 0x3FFFF;
+                let zmode = ((modes >> 10) & 3) as u8;
+                let pass = if zmode == 0 { most || (if overflow { infront } else { nearer }) }
+                    else if zmode == 1 { most || (if overflow { infront } else { nearer }) }
+                    else if zmode == 2 { infront || most }
+                    else { farther && nearer && !most };
+                if !pass { return; }
+            }
+            // The alpha compare, and whether the dot counts at all.
+            if mode(0) && dot[3] < chan(blend_color, 3) { return; }
+            if (if mode(3) { cvg == 0 } else { (mask & 0x80) == 0 }) { return; }
+            // The blender: P by A and M by B (the first cycle's choices).
+            let mut out_r: i32 = 0; let mut out_g: i32 = 0; let mut out_b: i32 = 0;
+            let p = ((modes >> 30) & 3) as u8;
+            let a_sel = ((modes >> 26) & 3) as u8;
+            let m_sel = ((modes >> 22) & 3) as u8;
+            let b_sel = ((modes >> 18) & 3) as u8;
+            let aw: i32 = if a_sel == 0 { dot[3] } else if a_sel == 1 { chan(fog_color, 3) } else if a_sel == 2 { shade[3] } else { 0 };
+            let bw: i32 = if b_sel == 0 { (~aw) & 0xFF } else if b_sel == 1 { held[3] } else if b_sel == 2 { 0xFF } else { 0 };
+            let whole = b_sel == 0 && a_sel == 0 && dot[3] >= 0xFF;
+            for c in 0..3 {
+                let pv: i32 = if p == 0 { dot[c] } else if p == 1 { held[c] } else if p == 2 { chan(blend_color, c as u2) } else { chan(fog_color, c as u2) };
+                let mv: i32 = if m_sel == 0 { dot[c] } else if m_sel == 1 { held[c] } else if m_sel == 2 { chan(blend_color, c as u2) } else { chan(fog_color, c as u2) };
+                let mut v: i32 = pv;
+                if mode(7) && !overflow { v = mv; }
+                else if blend && !whole {
+                    let a1: i32 = aw >> 3;
+                    let b1: i32 = (bw >> 3) + 1;
+                    let sum: i32 = pv * a1 + mv * b1;
+                    v = if mode(14) { (sum >> 5) & 0xFF } else { let d: i32 = (a1 & -4) + ((bw >> 3) & -4) + 4; let r: i32 = sum / d; if r > 255 { 255 } else { r } };
+                }
+                if c == 0 { out_r = v; } else if c == 1 { out_g = v; } else { out_b = v; }
+            }
+            // Dither: a colour's low three bits rounded up where they pass the pattern's.
+            let dsel = ((modes >> 38) & 3) as u8;
+            if dsel != 3 {
+                let magic: [u8; 16] = [0, 6, 1, 7, 4, 2, 5, 3, 3, 5, 2, 4, 7, 1, 6, 0];
+                let bayer: [u8; 16] = [0, 4, 1, 5, 4, 0, 5, 1, 3, 7, 2, 6, 7, 3, 6, 2];
+                let i: u4 = (((y & 3) << 2) | (x & 3)) as u4;
+                let d: i32 = if dsel == 0 { magic[i] as i32 } else if dsel == 1 { bayer[i] as i32 } else { 7 };
+                if (out_r & 7) > d { out_r = if out_r > 247 { 255 } else { (out_r & 0xF8) + 8 }; }
+                if (out_g & 7) > d { out_g = if out_g > 247 { 255 } else { (out_g & 0xF8) + 8 }; }
+                if (out_b & 7) > d { out_b = if out_b > 247 { 255 } else { (out_b & 0xF8) + 8 }; }
+            }
+            // The coverage kept, and the dot written.
+            let cd = ((modes >> 8) & 3) as u8;
+            let mut keep: i32 = if cd == 0 { if blend { cvg + memcvg } else { cvg - 1 } } else if cd == 1 { (cvg + memcvg) & 7 } else if cd == 2 { 7 } else { memcvg };
+            if cd == 0 { keep = if (keep & 8) != 0 { 7 } else { keep & 7 }; }
+            if deep {
+                wr32(fa, ((out_r as u32) << 24) | (((out_g & 0xFF) as u32) << 16) | (((out_b & 0xFF) as u32) << 8) | ((keep as u32) << 5));
+                hidden[(fa >> 1) & 0x3FFFFF] = if (out_g & 1) == 1 { 3 } else { 0 };
+                hidden[((fa >> 1) + 1) & 0x3FFFFF] = 0;
+            } else {
+                wr16(fa, ((((out_r & 0xF8) << 8) | ((out_g & 0xF8) << 3) | ((out_b & 0xF8) >> 2) | ((keep >> 2) & 1)) as u16));
+                hidden[(fa >> 1) & 0x3FFFFF] = (keep & 3) as u8;
+            }
+            if mode(5) {
+                wr16(za, ((z_pack(z) << 2) | (dz_enc >> 2)) as u16);
+                hidden[(za >> 1) & 0x3FFFFF] = (dz_enc & 3) as u8;
+            }
+        }
+        /// One dot of a copy-mode span: the texel as texture memory has it
+        /// (16 bits), kept out where its alpha bit is clear and the compare is on.
+        fn copy_dot(at: u32, s: i32, t: i32) {
+            let tn = tile_now;
+            let ss = shifted(s, tf(tn, 0, 4)) - (ts(tn, 44) << 3);
+            let st = shifted(t, tf(tn, 10, 4)) - (ts(tn, 32) << 3);
+            let s0 = masked(ss >> 5, tf(tn, 4, 4), tf(tn, 8, 1) == 1);
+            let t0 = masked(st >> 5, tf(tn, 14, 4), tf(tn, 18, 1) == 1);
+            fetch(tn, s0, t0);
+            if mode(0) && fetched[3] == 0 { return; }
+            let fa: u32 = ci_addr + at * 2;
+            let v: i32 = ((fetched[0] & 0xF8) << 8) | ((fetched[1] & 0xF8) << 3) | ((fetched[2] & 0xF8) >> 2) | (if fetched[3] != 0 { 1 } else { 0 });
+            wr16(fa, v as u16);
+            hidden[(fa >> 1) & 0x3FFFFF] = if (v & 1) == 1 { 3 } else { 0 };
+        }
+        /// The spans drawn, a dot at a time from the major edge's end.
+        fn spans() {
+            let copy = cycle_type() == 2;
+            let step: i32 = if flipped { 1 } else { -1 };
+            let mut y: i32 = first_line;
+            while y <= last_line {
+                let j: u32 = (y & 0x3FF) as u32;
+                if span_valid[j] == 1 {
+                    let left: i32 = span_left[j] as i32;
+                    let right: i32 = span_right[j] as i32;
+                    if !copy { cover_line(j); }
+                    let from: i32 = if flipped { left } else { right };
+                    let away: i32 = (if flipped { from - span_edge[j] } else { span_edge[j] - from }) & 0xFFF;
+                    for q in 0..8 {
+                        let d: i32 = if q == 7 { dx[q] } else if copy && q >= 4 { (dx[q] & -32) >> 2 } else { dx[q] & -32 };
+                        held[0] = if flipped { d } else { 0 - d };
+                        cur[q] = span_at[j * 8 + (q as u32)] + held[0] * away;
+                    }
+                    let mut x: i32 = from;
+                    let mut n: i32 = right - left;
+                    while n >= 0 {
+                        let at: u32 = ci_width * j + ((x & 0x3FF) as u32);
+                        if copy { copy_dot(at, cur[4] >> 16, cur[5] >> 16); }
+                        else {
+                            for c in 0..4 { shade[c] = RdpClamp(nine(cur[c] >> 16)) as i32; }
+                            texture(tile_now, cur[4] >> 16, cur[5] >> 16);
+                            let mut z: i32 = if mode(2) { (prim_z as i32) << 3 } else { (cur[7] >> 13) & 0x7FFFF };
+                            let top: i32 = (z >> 17) & 3;
+                            z = if top == 2 { 0x3FFFF } else if top == 3 { 0 } else { z & 0x3FFFF };
+                            draw_dot(x, y, at, cover[(x & 0x3FF) as u32], z);
+                        }
+                        for q in 0..8 {
+                            let d: i32 = if q == 7 { dx[q] } else if copy && q >= 4 { (dx[q] & -32) >> 2 } else { dx[q] & -32 };
+                            cur[q] = cur[q] + (if flipped { d } else { 0 - d });
+                        }
+                        x = x + step;
+                        n = n - 1;
+                    }
+                }
+                y = y + 1;
+            }
+        }
+
+        // -- the loads ----------------------------------------------------------------
+        //
+        // Texels copied from the picture the texture command named into
+        // texture memory, a tile's line at a time (an odd line's words the
+        // other way about, as `fetch` takes them back).
+        fn load_byte(dst: i32, line: i32, v: u8) {
+            let a: i32 = if (line & 1) == 1 { dst ^ 4 } else { dst };
+            tmem[(a as u32) & 0xFFF] = v;
+        }
+        fn load_tile(tn: u32, sl: i32, tl: i32, sh: i32, th: i32) {
+            let size = tf(tn, 51, 2);
+            let stride: i32 = tf(tn, 41, 9) << 3;
+            let base: i32 = tf(tn, 32, 9) << 3;
+            let mut t: i32 = tl;
+            while t <= th {
+                let row: i32 = base + (t - tl) * stride;
+                let src: u32 = ti_addr + ((t as u32) * ti_width << (ti_size as u5) >> 1);
+                let mut s: i32 = sl;
+                while s <= sh {
+                    let k: i32 = s - sl;
+                    if size == 0 { if (s & 1) == 0 || s == sl { load_byte(row + (k >> 1), t - tl, rd8(src + ((s as u32) >> 1))); } }
+                    else if size == 1 { load_byte(row + k, t - tl, rd8(src + (s as u32))); }
+                    else if size == 2 {
+                        load_byte(row + k * 2, t - tl, rd8(src + (s as u32) * 2));
+                        load_byte(row + k * 2 + 1, t - tl, rd8(src + (s as u32) * 2 + 1));
+                    } else {
+                        // (32 bits: red and green in the lower half, blue and alpha in the upper.)
+                        load_byte((row + k * 2) & 0x7FF, t - tl, rd8(src + (s as u32) * 4));
+                        load_byte((row + k * 2 + 1) & 0x7FF, t - tl, rd8(src + (s as u32) * 4 + 1));
+                        load_byte(((row + k * 2) & 0x7FF) | 0x800, t - tl, rd8(src + (s as u32) * 4 + 2));
+                        load_byte(((row + k * 2 + 1) & 0x7FF) | 0x800, t - tl, rd8(src + (s as u32) * 4 + 3));
+                    }
+                    s = s + 1;
+                }
+                t = t + 1;
+            }
+        }
+        /// A block: texels in a row from (sl, tl), into the tile's words one
+        /// after another; `dxt` (1.11) is how much of a line a word is.
+        fn load_block(tn: u32, sl: i32, tl: i32, sh: i32, dxt: i32) {
+            let size = ti_size as i32;
+            let bytes: i32 = (((sh - sl + 1) << (size as u5)) + 1) >> 1;
+            let base: i32 = tf(tn, 32, 9) << 3;
+            let src: u32 = ti_addr + ((((tl as u32) * ti_width + (sl as u32)) << (ti_size as u5)) >> 1);
+            let mut i: i32 = 0;
+            while i < bytes {
+                let line: i32 = ((i >> 3) * dxt) >> 11;
+                if size == 3 {
+                    let h: i32 = (base + ((i >> 2) << 1) + (i & 1)) & 0x7FF;
+                    load_byte(if (i & 2) == 0 { h } else { h | 0x800 }, line, rd8(src + (i as u32)));
+                } else { load_byte(base + i, line, rd8(src + (i as u32))); }
+                i = i + 1;
+            }
+        }
+        fn load_tlut(tn: u32, sl: i32, sh: i32) {
+            let base: i32 = tf(tn, 32, 9) << 3;
+            let mut i: i32 = sl;
+            while i <= sh {
+                let hi = rd8(ti_addr + (i as u32) * 2);
+                let lo = rd8(ti_addr + (i as u32) * 2 + 1);
+                for k in 0..4 {
+                    tmem[((base + (i - sl) * 8 + (k as i32) * 2) as u32) & 0xFFF] = hi;
+                    tmem[((base + (i - sl) * 8 + (k as i32) * 2 + 1) as u32) & 0xFFF] = lo;
+                }
+                i = i + 1;
+            }
         }
 
         // -- the commands -------------------------------------------------------------
         fn sx(v: u64, bits: u32) -> i32 { return (((v as u32) << (32 - bits)) as i32) >> (32 - bits); }
+        /// One of a block of four 16.16 numbers: its whole part in one word,
+        /// its fraction in another, at the same place.
+        fn quad(whole: u64, part: u64, k: u32) -> i32 {
+            return ((((whole >> (48 - 16 * k)) & 0xFFFF) << 16) | ((part >> (48 - 16 * k)) & 0xFFFF)) as i32;
+        }
+        fn clear_steps() { for q in 0..8 { val[q] = 0; dx[q] = 0; de[q] = 0; dy[q] = 0; } }
         fn command(op: u8) {
             let w = cmd[0];
+            if op >= 0x08 && op <= 0x0F {
+                // A triangle: its three edges, then (as the kind says) shade,
+                // texture and depth, each as values at the major edge's top and
+                // their three steps.
+                clear_steps();
+                let mut b: u5 = 4;
+                if op[2] == 1 {
+                    for k in 0..4 {
+                        val[k] = quad(cmd[b], cmd[b + 2], k as u32); dx[k] = quad(cmd[b + 1], cmd[b + 3], k as u32);
+                        de[k] = quad(cmd[b + 4], cmd[b + 6], k as u32); dy[k] = quad(cmd[b + 5], cmd[b + 7], k as u32);
+                    }
+                    b = b + 8;
+                }
+                if op[1] == 1 {
+                    for k in 0..3 {
+                        val[(k as u3) + 4] = quad(cmd[b], cmd[b + 2], k as u32); dx[(k as u3) + 4] = quad(cmd[b + 1], cmd[b + 3], k as u32);
+                        de[(k as u3) + 4] = quad(cmd[b + 4], cmd[b + 6], k as u32); dy[(k as u3) + 4] = quad(cmd[b + 5], cmd[b + 7], k as u32);
+                    }
+                    b = b + 8;
+                }
+                if op[0] == 1 {
+                    val[7] = (cmd[b] >> 32) as i32; dx[7] = cmd[b] as i32;
+                    de[7] = (cmd[b + 1] >> 32) as i32; dy[7] = cmd[b + 1] as i32;
+                }
+                // (How much depth changes across a dot: a power of two.)
+                let zx: i32 = (dx[7] >> 16) & 0xFFFF;
+                let zy: i32 = (dy[7] >> 16) & 0xFFFF;
+                let sum: i32 = (if (zx & 0x8000) != 0 { (~zx) & 0x7FFF } else { zx }) + (if (zy & 0x8000) != 0 { (~zy) & 0x7FFF } else { zy });
+                dz_pix = if (sum & 0xC000) != 0 { 0x8000 } else if (sum & 0xFFFF) == 0 { 1 } else if sum == 1 { 3 } else { (0x8000 >> (clz((sum & 0xFFFF) as u16) as u5)) << 1 };
+                if mode(2) { dz_pix = prim_dz as i32; }
+                tile_now = ((w >> 48) & 7) as u32;
+                walk(w[55] == 1, sx(w >> 32, 14), sx(w >> 16, 14), sx(w, 14),
+                    sx(cmd[1] >> 32, 28), sx(cmd[3] >> 32, 28), sx(cmd[2] >> 32, 28),
+                    sx(cmd[1], 30), sx(cmd[3], 30), sx(cmd[2], 30));
+                draw();
+            }
+            if op == 0x24 || op == 0x25 {
+                // A textured rectangle: s and t at its corner, and their steps
+                // (across and down; the other way about for the flipped kind).
+                clear_steps();
+                let mut yl: u32 = (w >> 32) as u32 & 0xFFF;
+                let xl: u32 = (w >> 44) as u32 & 0xFFF;
+                let yh: u32 = (w as u32) & 0xFFF;
+                let xh: u32 = ((w >> 12) as u32) & 0xFFF;
+                if cycle_type() >= 2 { yl = yl | 3; }
+                tile_now = ((w >> 24) & 7) as u32;
+                let v = cmd[1];
+                val[4] = (((v >> 48) & 0xFFFF) << 16) as i32;
+                val[5] = (((v >> 32) & 0xFFFF) << 16) as i32;
+                let ds: i32 = ((((v >> 16) & 0xFFFF) << 16) as i32) >> 5;
+                let dt: i32 = (((v & 0xFFFF) << 16) as i32) >> 5;
+                if op == 0x24 { dx[4] = ds; de[5] = dt; dy[5] = dt; }
+                else { dx[5] = dt; de[4] = ds; dy[4] = ds; }
+                dz_pix = if mode(2) { prim_dz as i32 } else { 1 };
+                let xlf: i32 = ((((xl >> 2) & 0x3FF) << 16) | ((xl & 3) << 14)) as i32;
+                let xhf: i32 = ((((xh >> 2) & 0x3FF) << 16) | ((xh & 3) << 14)) as i32;
+                walk(true, yl as i32, yl as i32, yh as i32, xlf, xlf, xhf, 0, 0, 0);
+                draw();
+            }
+            if op == 0x30 { load_tlut(((w >> 24) & 7) as u32, ((w >> 46) & 0x3FF) as i32, ((w >> 14) & 0x3FF) as i32); }
+            if op == 0x33 {
+                tile_size[((w >> 24) & 7) as u3] = w;
+                load_block(((w >> 24) & 7) as u32, ((w >> 44) & 0xFFF) as i32, ((w >> 32) & 0xFFF) as i32, ((w >> 12) & 0xFFF) as i32, (w & 0xFFF) as i32);
+            }
+            if op == 0x34 {
+                tile_size[((w >> 24) & 7) as u3] = w;
+                load_tile(((w >> 24) & 7) as u32, ((w >> 46) & 0x3FF) as i32, ((w >> 34) & 0x3FF) as i32, ((w >> 14) & 0x3FF) as i32, ((w >> 2) & 0x3FF) as i32);
+            }
             if op == 0x36 {
                 // A rectangle: its edges upright, the left one the major. In fill
                 // and copy modes its last line is whole.
@@ -532,6 +1097,8 @@ component N64Dp {
                 let yh: u32 = (w as u32) & 0xFFF;
                 let xh: u32 = ((w >> 12) as u32) & 0xFFF;
                 if cycle_type() >= 2 { yl = yl | 3; }
+                clear_steps();
+                dz_pix = if mode(2) { prim_dz as i32 } else { 1 };
                 let xlf: i32 = ((((xl >> 2) & 0x3FF) << 16) | ((xl & 3) << 14)) as i32;
                 let xhf: i32 = ((((xh >> 2) & 0x3FF) << 16) | ((xh & 3) << 14)) as i32;
                 walk(true, yl as i32, yl as i32, yh as i32, xlf, xlf, xhf, 0, 0, 0);

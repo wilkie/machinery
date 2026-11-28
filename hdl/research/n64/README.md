@@ -162,8 +162,14 @@ to the eye). The graphics processor's own time a frame is not measured.
    the machine's own in every dot. Still to do: the choice as a
    profile's (`kernels: host`), the memory written kept on the host,
    and `ordered`.
-3. **The VR4300 with RDRAM and the simple interfaces.** A 64-bit isa,
-   the test cartridges that draw with the processor alone.
+3. **The VR4300 with RDRAM and the simple interfaces.** Begun
+   (`targets/n64/vr4300.machine`): the MIPS III integer instructions,
+   branches with their delay slots, loads and stores, HI and LO, an
+   exception and its return; 110 instructions, 24 tests of its own
+   (written from the architecture's manual as remembered: no
+   independent check yet). To come: the board (RDRAM, the cartridge's
+   and the video interfaces) and a public test cartridge run on it,
+   which is the check; then the FPU, the TLB, the timer.
 4. **The RSP, exactly**; then **the RDP as units and a kernel in
    Rust**, compared frame for frame with a software rasteriser.
 5. **The kernel on the host**, `picture: equal` on a corpus.

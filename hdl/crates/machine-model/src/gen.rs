@@ -2872,55 +2872,35 @@ impl<'a> Gen<'a> {
             self.emit_tail_of(o)?;
         }
 
-        // A trie over concrete leading opcode bytes.
-        #[derive(Default)]
-        struct Node {
-            children: std::collections::BTreeMap<u8, Node>,
-            leaves: Vec<usize>,
-        }
-        fn insert(node: &mut Node, lead: &[hir::OpcodeByte], idx: usize) {
-            match lead.split_first() {
-                None => node.leaves.push(idx),
-                Some((b, rest)) => {
-                    for v in 0..=255u8 {
-                        if v & b.mask == b.value {
-                            insert(node.children.entry(v).or_default(), rest, idx);
-                        }
-                    }
-                }
-            }
-        }
-        let mut root = Node::default();
-        for (idx, i) in self.isa.instructions.iter().enumerate() {
-            let lead: Vec<hir::OpcodeByte> = i
-                .encoding
-                .iter()
-                .take_while(|s| s.is_opcode())
-                .flat_map(|s| match s {
-                    hir::EncodingStep::Opcode { bytes, .. } => bytes.clone(),
-                    _ => Vec::new(),
-                })
-                .collect();
-            insert(&mut root, &lead, idx);
-        }
+        // A tree over the leading opcode bytes: at each byte, its 256
+        // values by which instructions they may still be (values that leave
+        // the same instructions share one subtree: a byte no instruction
+        // fixes a bit of, a 32-bit instruction's middle, is one arm and not
+        // 256 subtrees).
+        let leads: Vec<Vec<hir::OpcodeByte>> = self
+            .isa
+            .instructions
+            .iter()
+            .map(|i| {
+                i.encoding
+                    .iter()
+                    .take_while(|s| s.is_opcode())
+                    .flat_map(|s| match s {
+                        hir::EncodingStep::Opcode { bytes, .. } => bytes.clone(),
+                        _ => Vec::new(),
+                    })
+                    .collect()
+            })
+            .collect();
 
-        fn emit_node(g: &Gen, node: &Node, depth: usize, undefined: &str) -> R<String> {
+        fn emit_node(g: &Gen, leads: &[Vec<hir::OpcodeByte>], live: &[usize], depth: usize, undefined: &str) -> R<String> {
             let mut out = String::new();
-            if !node.leaves.is_empty() {
+            let ended: Vec<usize> = live.iter().copied().filter(|&i| leads[i].len() == depth).collect();
+            if !ended.is_empty() {
                 // The most specific patterns win (SPEC 11.2d).
-                let fixed = |i: usize| -> u32 {
-                    g.isa.instructions[i]
-                        .encoding
-                        .iter()
-                        .take_while(|s| s.is_opcode())
-                        .map(|s| match s {
-                            hir::EncodingStep::Opcode { bytes, .. } => bytes.iter().map(|b| b.mask.count_ones()).sum::<u32>(),
-                            _ => 0,
-                        })
-                        .sum()
-                };
-                let top = node.leaves.iter().map(|&i| fixed(i)).max().unwrap_or(0);
-                let leaves: Vec<usize> = node.leaves.iter().copied().filter(|&i| fixed(i) == top).collect();
+                let fixed = |i: usize| -> u32 { leads[i].iter().map(|b| b.mask.count_ones()).sum::<u32>() };
+                let top = ended.iter().map(|&i| fixed(i)).max().unwrap_or(0);
+                let leaves: Vec<usize> = ended.iter().copied().filter(|&i| fixed(i) == top).collect();
                 out.push_str(&g.emit_leaf(&leaves, undefined)?);
                 return Ok(out);
             }
@@ -2929,16 +2909,29 @@ impl<'a> Gen<'a> {
                 out,
                 "let b{depth} = self.istream_next()?;\n{hook}match b{depth} {{"
             );
-            // Group bytes whose subtrees generate identical code.
-            let mut groups: Vec<(String, Vec<u8>)> = Vec::new();
-            for (byte, child) in &node.children {
-                let code = emit_node(g, child, depth + 1, undefined)?;
-                match groups.iter_mut().find(|(c, _)| *c == code) {
-                    Some((_, bytes)) => bytes.push(*byte),
-                    None => groups.push((code, vec![*byte])),
+            // The byte's values by the instructions they leave.
+            let mut sets: Vec<(Vec<usize>, Vec<u8>)> = Vec::new();
+            for v in 0..=255u8 {
+                let left: Vec<usize> = live.iter().copied().filter(|&i| v & leads[i][depth].mask == leads[i][depth].value).collect();
+                if left.is_empty() {
+                    continue;
+                }
+                match sets.iter_mut().find(|(l, _)| *l == left) {
+                    Some((_, bytes)) => bytes.push(v),
+                    None => sets.push((left, vec![v])),
                 }
             }
-            for (code, bytes) in groups {
+            // Group bytes whose subtrees generate identical code.
+            let mut groups: Vec<(String, Vec<u8>)> = Vec::new();
+            for (left, bytes) in sets {
+                let code = emit_node(g, leads, &left, depth + 1, undefined)?;
+                match groups.iter_mut().find(|(c, _)| *c == code) {
+                    Some((_, b)) => b.extend(bytes),
+                    None => groups.push((code, bytes)),
+                }
+            }
+            for (code, mut bytes) in groups {
+                bytes.sort();
                 let pats: Vec<String> = bytes.iter().map(|b| format!("{b:#04x}")).collect();
                 let _ = write!(out, "{} => {{\n{code}}}\n", pats.join(" | "));
             }
@@ -2946,7 +2939,8 @@ impl<'a> Gen<'a> {
             Ok(out)
         }
 
-        let body = emit_node(self, &root, 0, &undefined)?;
+        let all: Vec<usize> = (0..leads.len()).collect();
+        let body = emit_node(self, &leads, &all, 0, &undefined)?;
         let _ = write!(self.out, "    pub fn decode(&mut self) -> Result<Instr, Fault> {{\n'decode: loop {{\n{body}}}\n}}\n");
         // The same decoder, running each instruction where it is decoded
         // (`run_<instr>`): one dispatch instead of a decode and an exec.

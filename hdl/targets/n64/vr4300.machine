@@ -1,0 +1,406 @@
+// The N64's processor: the NEC VR4300, a 64-bit MIPS III (`research/n64`,
+// stage 3). The first of it: the integer instructions, the branches with
+// their delay slots, loads and stores, HI and LO, and enough of the
+// system coprocessor to take an exception and return from one.
+//
+// Not here yet: the floating-point unit (COP1 raises "coprocessor
+// unusable"), the TLB (an address is its low 29 bits, as in the two
+// unmapped kernel segments, wherever it is), address-error exceptions,
+// the timer, and any timing (the table is to come: every instruction is
+// one cycle of the pipeline but for multiplies, divides and loads'
+// interlocks, and the bus's time is the system's).
+//
+// An instruction is 32 bits, most significant byte first. A field that
+// lies across two bytes (rs, the shift amount) is two fields here, put
+// together where it is used.
+//
+// A branch takes effect after the instruction that follows it (its
+// delay slot): `DELAY` and `TARGET` hold a branch on its way, moved along
+// before each instruction (`boundary`). A "likely" branch not taken
+// skips its delay slot.
+
+isa VR4300 {
+    /// The bus's addresses: 29 bits, the 512 MB the unmapped segments reach.
+    space mem: addr u29 -> u8, big_endian;
+
+    /// The general registers; r0 reads as zero (`set` never writes it).
+    register R: [u64; 32];
+    register HI: u64;
+    register LO: u64;
+    /// The address of the instruction being fetched (within it, of the
+    /// one after).
+    register PC: u64;
+    /// A branch on its way: 1, taken by the instruction just made (the
+    /// next is its delay slot); 2, the delay slot is being made (the one
+    /// after is at `TARGET`).
+    register DELAY: u2;
+    register TARGET: u64;
+    /// The system coprocessor's registers, by number: 12 Status, 13
+    /// Cause, 14 EPC, 30 ErrorEPC among them.
+    register C0: [u64; 32];
+    /// Set by LL, cleared by an exception's return: SC stores only while
+    /// it is set.
+    register LLBIT: u1;
+
+    fault RI { vector: 10, class: Fault }
+
+    // -- the instruction stream ------------------------------------------------------
+
+    /// An address as the bus has it: the low 29 bits (the unmapped kernel
+    /// segments' rule, for every address until the TLB is described).
+    fn phys(v: u64) -> u29 { return v as u29; }
+    fn code_address() -> u29 { return phys(PC); }
+    fn next_byte() -> u8 {
+        let b = mem.read_u8(code_address());
+        PC = PC + 1;
+        return b;
+    }
+    /// Before each instruction: a branch on its way moves along.
+    fn boundary() -> bool {
+        if DELAY == 2 { PC = TARGET; DELAY = 0; }
+        else if DELAY == 1 { DELAY = 2; }
+        return false;
+    }
+    istream { space mem; address code_address; next next_byte; boundary boundary; undefined RI; }
+
+    // -- helpers ---------------------------------------------------------------------
+
+    fn set(r: u5, v: u64) { if r != 0 { R[r] = v; } }
+    /// A 32-bit result as the 64-bit registers hold one: sign-extended.
+    fn sx32(v: u32) -> u64 { return ((v as i32) as i64) as u64; }
+    fn sx16(v: u16) -> u64 { return ((v as i16) as i64) as u64; }
+    fn sx8(v: u8) -> u64 { return ((v as i8) as i64) as u64; }
+    fn rs_of(hi: u2, lo: u3) -> u5 { return ((hi as u5) << 3) | (lo as u5); }
+    fn sa_of(hi: u3, lo: u2) -> u6 { return ((hi as u6) << 2) | (lo as u6); }
+    /// A branch to `PC + 4 * offset` (PC already past the branch), after
+    /// the delay slot; `likely`: not taken, the delay slot is skipped.
+    fn branch(taken: bool, offset: u16, likely: bool) {
+        if taken { TARGET = PC + (sx16(offset) << 2); DELAY = 1; }
+        else if likely { PC = PC + 4; }
+    }
+    /// An exception: where it happened kept in EPC (the branch's address
+    /// if in a delay slot, and Cause says so), the cause's code, EXL set,
+    /// and the general vector taken. The instruction does nothing more.
+    fn exception(code: u5) {
+        if C0[12][1] == 0 {
+            let slot = DELAY == 2;
+            C0[14] = if slot { PC - 8 } else { PC - 4 };
+            C0[13] = (C0[13] & 0x7FFFFF83) | ((code as u64) << 2) | (if slot { 0x80000000 } else { 0 });
+        } else {
+            C0[13] = (C0[13] & 0xFFFFFF83) | ((code as u64) << 2);
+        }
+        C0[12] = C0[12] | 2;
+        PC = 0xFFFFFFFF80000180;
+        DELAY = 0;
+    }
+    fn load8(a: u64) -> u8 { return mem.read_u8(phys(a)); }
+    fn load16(a: u64) -> u16 { return mem.read_u16(phys(a)); }
+    fn load32(a: u64) -> u32 { return mem.read_u32(phys(a)); }
+    fn load64(a: u64) -> u64 { return mem.read_u64(phys(a)); }
+    fn store8(a: u64, v: u8) { mem.write_u8(phys(a), v); }
+    fn store16(a: u64, v: u16) { mem.write_u16(phys(a), v); }
+    fn store32(a: u64, v: u32) { mem.write_u32(phys(a), v); }
+    fn store64(a: u64, v: u64) { mem.write_u64(phys(a), v); }
+
+    // -- fields ----------------------------------------------------------------------
+
+    operand Imm16 { size 2; fields { value: u16 @ 0; } }
+    operand Imm24 { size 3; fields { value: u24 @ 0; } }
+    operand_kind rs_hi : u2 { value(n: u2) => n; }
+    operand_kind rs_lo : u3 { value(n: u3) => n; }
+    operand_kind rt : u5 { value(n: u5) => n; }
+    operand_kind rd : u5 { value(n: u5) => n; }
+    operand_kind sa_hi : u3 { value(n: u3) => n; }
+    operand_kind sa_lo : u2 { value(n: u2) => n; }
+    operand_kind tgt_hi : u2 { value(n: u2) => n; }
+    // (An operand's bytes are put together least significant first; these
+    // come most significant first.)
+    operand_kind imm16 : u16 from i: Imm16 { read => (i.value << 8) | (i.value >> 8); }
+    operand_kind imm24 : u24 from i: Imm24 { read => ((i.value & 0xFF) << 16) | (i.value & 0xFF00) | (i.value >> 16); }
+
+
+    // -- arithmetic and logic, register ---------------------------------------------
+
+    // (The 32-bit adds and subtracts that trap on overflow, and the 64-bit.)
+    instruction Add { mnemonic "add"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb100000"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); let a = R[rs] as u32; let b = R[t] as u32; let r = a + b; if ((~(a ^ b)) & (a ^ r))[31] == 1 { exception(12); return; } set(d, sx32(r)); } }
+    instruction Addu { mnemonic "addu"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb100001"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, sx32((R[rs] as u32) + (R[t] as u32))); } }
+    instruction Sub { mnemonic "sub"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb100010"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); let a = R[rs] as u32; let b = R[t] as u32; let r = a - b; if ((a ^ b) & (a ^ r))[31] == 1 { exception(12); return; } set(d, sx32(r)); } }
+    instruction Subu { mnemonic "subu"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb100011"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, sx32((R[rs] as u32) - (R[t] as u32))); } }
+    instruction Dadd { mnemonic "dadd"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb101100"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); let a = R[rs]; let b = R[t]; let r = a + b; if ((~(a ^ b)) & (a ^ r))[63] == 1 { exception(12); return; } set(d, r); } }
+    instruction Daddu { mnemonic "daddu"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb101101"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, R[rs] + R[t]); } }
+    instruction Dsub { mnemonic "dsub"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb101110"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); let a = R[rs]; let b = R[t]; let r = a - b; if ((a ^ b) & (a ^ r))[63] == 1 { exception(12); return; } set(d, r); } }
+    instruction Dsubu { mnemonic "dsubu"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb101111"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, R[rs] - R[t]); } }
+    instruction And { mnemonic "and"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb100100"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, R[rs] & R[t]); } }
+    instruction Or { mnemonic "or"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb100101"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, R[rs] | R[t]); } }
+    instruction Xor { mnemonic "xor"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb100110"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, R[rs] ^ R[t]); } }
+    instruction Nor { mnemonic "nor"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb100111"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, ~(R[rs] | R[t])); } }
+    instruction Slt { mnemonic "slt"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb101010"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, if (R[rs] as i64) < (R[t] as i64) { 1 } else { 0 }); } }
+    instruction Sltu { mnemonic "sltu"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb101011"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, if R[rs] < R[t] { 1 } else { 0 }); } }
+
+    // -- shifts (the 32-bit ones give a sign-extended 32-bit result) ----------------
+
+    instruction Sll { mnemonic "sll"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb000000"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, sx32((R[t] as u32) << (sa & 31))); } }
+    instruction Srl { mnemonic "srl"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb000010"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, sx32((R[t] as u32) >> (sa & 31))); } }
+    /// The arithmetic shift is of all 64 bits, and the low 32 are kept.
+    instruction Sra { mnemonic "sra"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb000011"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, sx32((((R[t] as i64) >> (sa & 31)) as u64) as u32)); } }
+    instruction Sllv { mnemonic "sllv"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb000100"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, sx32((R[t] as u32) << ((R[rs] & 31) as u6))); } }
+    instruction Srlv { mnemonic "srlv"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb000110"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, sx32((R[t] as u32) >> ((R[rs] & 31) as u6))); } }
+    instruction Srav { mnemonic "srav"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb000111"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, sx32((((R[t] as i64) >> ((R[rs] & 31) as u6)) as u64) as u32)); } }
+    instruction Dsllv { mnemonic "dsllv"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb010100"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, R[t] << ((R[rs] & 63) as u6)); } }
+    instruction Dsrlv { mnemonic "dsrlv"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb010110"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, R[t] >> ((R[rs] & 63) as u6)); } }
+    instruction Dsrav { mnemonic "dsrav"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb010111"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, ((R[t] as i64) >> ((R[rs] & 63) as u6)) as u64); } }
+    instruction Dsll { mnemonic "dsll"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb111000"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, R[t] << (sa & 31)); } }
+    instruction Dsrl { mnemonic "dsrl"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb111010"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, R[t] >> (sa & 31)); } }
+    instruction Dsra { mnemonic "dsra"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb111011"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, ((R[t] as i64) >> (sa & 31)) as u64); } }
+    instruction Dsll32 { mnemonic "dsll32"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb111100"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, R[t] << ((sa & 31) + 32)); } }
+    instruction Dsrl32 { mnemonic "dsrl32"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb111110"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, R[t] >> ((sa & 31) + 32)); } }
+    instruction Dsra32 { mnemonic "dsra32"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb111111"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, ((R[t] as i64) >> ((sa & 31) + 32)) as u64); } }
+
+    // -- multiply and divide, into HI and LO ----------------------------------------
+
+    instruction Mult { mnemonic "mult"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb011000"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); let p: i64 = (((R[rs] as u32) as i32) as i64) * (((R[t] as u32) as i32) as i64); LO = sx32(p as u32); HI = sx32((p >> 32) as u32); } }
+    instruction Multu { mnemonic "multu"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb011001"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); let p: u64 = ((R[rs] as u32) as u64) * ((R[t] as u32) as u64); LO = sx32(p as u32); HI = sx32((p >> 32) as u32); } }
+    /// A divide by zero traps nothing: LO is 1 or -1 by the dividend's sign and HI the dividend.
+    instruction Div { mnemonic "div"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb011010"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); let a = (R[rs] as u32) as i32; let b = (R[t] as u32) as i32; if b == 0 { LO = if a < 0 { 1 } else { 0xFFFFFFFFFFFFFFFF }; HI = sx32(a as u32); } else if a == -2147483648 && b == -1 { LO = sx32(a as u32); HI = 0; } else { LO = sx32((a / b) as u32); HI = sx32((a % b) as u32); } } }
+    instruction Divu { mnemonic "divu"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb011011"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); let a = R[rs] as u32; let b = R[t] as u32; if b == 0 { LO = 0xFFFFFFFFFFFFFFFF; HI = sx32(a); } else { LO = sx32(a / b); HI = sx32(a % b); } } }
+    instruction Dmult { mnemonic "dmult"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb011100"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); let p: i128 = ((R[rs] as i64) as i128) * ((R[t] as i64) as i128); LO = p as u64; HI = (p >> 64) as u64; } }
+    instruction Dmultu { mnemonic "dmultu"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb011101"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); let p: u128 = (R[rs] as u128) * (R[t] as u128); LO = p as u64; HI = (p >> 64) as u64; } }
+    instruction Ddiv { mnemonic "ddiv"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb011110"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); let a = R[rs] as i64; let b = R[t] as i64; if b == 0 { LO = if a < 0 { 1 } else { 0xFFFFFFFFFFFFFFFF }; HI = a as u64; } else if a == -9223372036854775808 && b == -1 { LO = a as u64; HI = 0; } else { LO = (a / b) as u64; HI = (a % b) as u64; } } }
+    instruction Ddivu { mnemonic "ddivu"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb011111"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); let a = R[rs]; let b = R[t]; if b == 0 { LO = 0xFFFFFFFFFFFFFFFF; HI = a; } else { LO = a / b; HI = a % b; } } }
+    instruction Mfhi { mnemonic "mfhi"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb010000"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, HI); } }
+    instruction Mthi { mnemonic "mthi"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb010001"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); HI = R[rs]; } }
+    instruction Mflo { mnemonic "mflo"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb010010"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, LO); } }
+    instruction Mtlo { mnemonic "mtlo"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb010011"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); LO = R[rs]; } }
+
+    // -- jumps by register, traps, and the rest of SPECIAL --------------------------
+
+    instruction Jr { mnemonic "jr"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb001000"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); TARGET = R[rs]; DELAY = 1; } }
+    instruction Jalr { mnemonic "jalr"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb001001"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); let to = R[rs]; set(d, PC + 4); TARGET = to; DELAY = 1; } }
+    instruction Syscall { mnemonic "syscall"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb001100"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); exception(8); } }
+    instruction Break { mnemonic "break"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb001101"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); exception(9); } }
+    instruction Sync { mnemonic "sync"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb001111"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b);  } }
+    instruction Tge { mnemonic "tge"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb110000"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); if (R[rs] as i64) >= (R[t] as i64) { exception(13); } } }
+    instruction Tgeu { mnemonic "tgeu"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb110001"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); if R[rs] >= R[t] { exception(13); } } }
+    instruction Tlt { mnemonic "tlt"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb110010"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); if (R[rs] as i64) < (R[t] as i64) { exception(13); } } }
+    instruction Tltu { mnemonic "tltu"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb110011"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); if R[rs] < R[t] { exception(13); } } }
+    instruction Teq { mnemonic "teq"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb110100"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); if R[rs] == R[t] { exception(13); } } }
+    instruction Tne { mnemonic "tne"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb110110"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); if R[rs] != R[t] { exception(13); } } }
+
+    // -- arithmetic and logic, immediate --------------------------------------------
+
+    instruction Addi { mnemonic "addi"; encoding { opcode ["001000ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); let a = R[rs] as u32; let b = sx16(n) as u32; let r = a + b; if ((~(a ^ b)) & (a ^ r))[31] == 1 { exception(12); return; } set(t, sx32(r)); } }
+    instruction Addiu { mnemonic "addiu"; encoding { opcode ["001001ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); set(t, sx32((R[rs] as u32) + (sx16(n) as u32))); } }
+    instruction Daddi { mnemonic "daddi"; encoding { opcode ["011000ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); let a = R[rs]; let b = sx16(n); let r = a + b; if ((~(a ^ b)) & (a ^ r))[63] == 1 { exception(12); return; } set(t, r); } }
+    instruction Daddiu { mnemonic "daddiu"; encoding { opcode ["011001ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); set(t, R[rs] + sx16(n)); } }
+    instruction Slti { mnemonic "slti"; encoding { opcode ["001010ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); set(t, if (R[rs] as i64) < (sx16(n) as i64) { 1 } else { 0 }); } }
+    instruction Sltiu { mnemonic "sltiu"; encoding { opcode ["001011ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); set(t, if R[rs] < sx16(n) { 1 } else { 0 }); } }
+    instruction Andi { mnemonic "andi"; encoding { opcode ["001100ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); set(t, R[rs] & (n as u64)); } }
+    instruction Ori { mnemonic "ori"; encoding { opcode ["001101ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); set(t, R[rs] | (n as u64)); } }
+    instruction Xori { mnemonic "xori"; encoding { opcode ["001110ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); set(t, R[rs] ^ (n as u64)); } }
+    instruction Lui { mnemonic "lui"; encoding { opcode ["001111ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); set(t, sx32((n as u32) << 16)); } }
+
+    // -- branches -------------------------------------------------------------------
+
+    instruction Beq { mnemonic "beq"; encoding { opcode ["000100ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); branch(R[rs] == R[t], n, false); } }
+    instruction Bne { mnemonic "bne"; encoding { opcode ["000101ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); branch(R[rs] != R[t], n, false); } }
+    instruction Blez { mnemonic "blez"; encoding { opcode ["000110ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); branch((R[rs] as i64) <= 0, n, false); } }
+    instruction Bgtz { mnemonic "bgtz"; encoding { opcode ["000111ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); branch((R[rs] as i64) > 0, n, false); } }
+    instruction Beql { mnemonic "beql"; encoding { opcode ["010100ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); branch(R[rs] == R[t], n, true); } }
+    instruction Bnel { mnemonic "bnel"; encoding { opcode ["010101ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); branch(R[rs] != R[t], n, true); } }
+    instruction Blezl { mnemonic "blezl"; encoding { opcode ["010110ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); branch((R[rs] as i64) <= 0, n, true); } }
+    instruction Bgtzl { mnemonic "bgtzl"; encoding { opcode ["010111ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); branch((R[rs] as i64) > 0, n, true); } }
+    instruction Bltz { mnemonic "bltz"; encoding { opcode ["000001ss", "qqq00000"] { s: rs_hi, q: rs_lo }; Imm16 } operands (s: rs_hi, q: rs_lo, n: imm16); semantics { let c = (R[rs_of(s, q)] as i64) < 0; branch(c, n, false); } }
+    instruction Bgez { mnemonic "bgez"; encoding { opcode ["000001ss", "qqq00001"] { s: rs_hi, q: rs_lo }; Imm16 } operands (s: rs_hi, q: rs_lo, n: imm16); semantics { let c = (R[rs_of(s, q)] as i64) >= 0; branch(c, n, false); } }
+    instruction Bltzl { mnemonic "bltzl"; encoding { opcode ["000001ss", "qqq00010"] { s: rs_hi, q: rs_lo }; Imm16 } operands (s: rs_hi, q: rs_lo, n: imm16); semantics { let c = (R[rs_of(s, q)] as i64) < 0; branch(c, n, true); } }
+    instruction Bgezl { mnemonic "bgezl"; encoding { opcode ["000001ss", "qqq00011"] { s: rs_hi, q: rs_lo }; Imm16 } operands (s: rs_hi, q: rs_lo, n: imm16); semantics { let c = (R[rs_of(s, q)] as i64) >= 0; branch(c, n, true); } }
+    instruction Bltzal { mnemonic "bltzal"; encoding { opcode ["000001ss", "qqq10000"] { s: rs_hi, q: rs_lo }; Imm16 } operands (s: rs_hi, q: rs_lo, n: imm16); semantics { let c = (R[rs_of(s, q)] as i64) < 0; set(31, PC + 4); branch(c, n, false); } }
+    instruction Bgezal { mnemonic "bgezal"; encoding { opcode ["000001ss", "qqq10001"] { s: rs_hi, q: rs_lo }; Imm16 } operands (s: rs_hi, q: rs_lo, n: imm16); semantics { let c = (R[rs_of(s, q)] as i64) >= 0; set(31, PC + 4); branch(c, n, false); } }
+    instruction Bltzall { mnemonic "bltzall"; encoding { opcode ["000001ss", "qqq10010"] { s: rs_hi, q: rs_lo }; Imm16 } operands (s: rs_hi, q: rs_lo, n: imm16); semantics { let c = (R[rs_of(s, q)] as i64) < 0; set(31, PC + 4); branch(c, n, true); } }
+    instruction Bgezall { mnemonic "bgezall"; encoding { opcode ["000001ss", "qqq10011"] { s: rs_hi, q: rs_lo }; Imm16 } operands (s: rs_hi, q: rs_lo, n: imm16); semantics { let c = (R[rs_of(s, q)] as i64) >= 0; set(31, PC + 4); branch(c, n, true); } }
+    /// J and JAL: the target is the instruction's 26 bits, as words, within
+    /// the 256 MB the delay slot is in.
+    instruction J { mnemonic "j"; encoding { opcode "000010jj" { j: tgt_hi }; Imm24 } operands (j: tgt_hi, n: imm24); semantics { TARGET = (PC & 0xFFFFFFFFF0000000) | ((j as u64) << 26) | ((n as u64) << 2); DELAY = 1; } }
+    instruction Jal { mnemonic "jal"; encoding { opcode "000011jj" { j: tgt_hi }; Imm24 } operands (j: tgt_hi, n: imm24); semantics { set(31, PC + 4); TARGET = (PC & 0xFFFFFFFFF0000000) | ((j as u64) << 26) | ((n as u64) << 2); DELAY = 1; } }
+
+    // -- loads and stores -----------------------------------------------------------
+
+    instruction Lb { mnemonic "lb"; encoding { opcode ["100000ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); set(t, sx8(load8(R[rs] + sx16(n)))); } }
+    instruction Lbu { mnemonic "lbu"; encoding { opcode ["100100ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); set(t, load8(R[rs] + sx16(n)) as u64); } }
+    instruction Lh { mnemonic "lh"; encoding { opcode ["100001ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); set(t, sx16(load16(R[rs] + sx16(n)))); } }
+    instruction Lhu { mnemonic "lhu"; encoding { opcode ["100101ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); set(t, load16(R[rs] + sx16(n)) as u64); } }
+    instruction Lw { mnemonic "lw"; encoding { opcode ["100011ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); set(t, sx32(load32(R[rs] + sx16(n)))); } }
+    instruction Lwu { mnemonic "lwu"; encoding { opcode ["100111ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); set(t, load32(R[rs] + sx16(n)) as u64); } }
+    instruction Ld { mnemonic "ld"; encoding { opcode ["110111ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); set(t, load64(R[rs] + sx16(n))); } }
+    instruction Sb { mnemonic "sb"; encoding { opcode ["101000ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); store8(R[rs] + sx16(n), R[t] as u8); } }
+    instruction Sh { mnemonic "sh"; encoding { opcode ["101001ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); store16(R[rs] + sx16(n), R[t] as u16); } }
+    instruction Sw { mnemonic "sw"; encoding { opcode ["101011ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); store32(R[rs] + sx16(n), R[t] as u32); } }
+    instruction Sd { mnemonic "sd"; encoding { opcode ["111111ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); store64(R[rs] + sx16(n), R[t]); } }
+    // (The unaligned halves: the bytes from the address to its word's end, or from its start.)
+    instruction Lwl { mnemonic "lwl"; encoding { opcode ["100010ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); let a = R[rs] + sx16(n); let k = ((a & 3) as u6) * 8; let w = load32(a & 0xFFFFFFFFFFFFFFFC); let m: u32 = 0xFFFFFFFF << k; set(t, sx32(((R[t] as u32) & ~m) | (w << k))); } }
+    instruction Lwr { mnemonic "lwr"; encoding { opcode ["100110ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); let a = R[rs] + sx16(n); let k = (3 - ((a & 3) as u6)) * 8; let w = load32(a & 0xFFFFFFFFFFFFFFFC); let m: u32 = 0xFFFFFFFF >> k; set(t, sx32(((R[t] as u32) & ~m) | (w >> k))); } }
+    instruction Swl { mnemonic "swl"; encoding { opcode ["101010ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); let a = R[rs] + sx16(n); let k = ((a & 3) as u6) * 8; let b = a & 0xFFFFFFFFFFFFFFFC; let w = load32(b); let m: u32 = 0xFFFFFFFF >> k; store32(b, (w & ~m) | ((R[t] as u32) >> k)); } }
+    instruction Swr { mnemonic "swr"; encoding { opcode ["101110ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); let a = R[rs] + sx16(n); let k = (3 - ((a & 3) as u6)) * 8; let b = a & 0xFFFFFFFFFFFFFFFC; let w = load32(b); let m: u32 = 0xFFFFFFFF << k; store32(b, (w & ~m) | ((R[t] as u32) << k)); } }
+    instruction Ldl { mnemonic "ldl"; encoding { opcode ["011010ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); let a = R[rs] + sx16(n); let k = ((a & 7) as u7) * 8; let w = load64(a & 0xFFFFFFFFFFFFFFF8); let m: u64 = 0xFFFFFFFFFFFFFFFF << k; set(t, (R[t] & ~m) | (w << k)); } }
+    instruction Ldr { mnemonic "ldr"; encoding { opcode ["011011ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); let a = R[rs] + sx16(n); let k = (7 - ((a & 7) as u7)) * 8; let w = load64(a & 0xFFFFFFFFFFFFFFF8); let m: u64 = 0xFFFFFFFFFFFFFFFF >> k; set(t, (R[t] & ~m) | (w >> k)); } }
+    instruction Sdl { mnemonic "sdl"; encoding { opcode ["101100ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); let a = R[rs] + sx16(n); let k = ((a & 7) as u7) * 8; let b = a & 0xFFFFFFFFFFFFFFF8; let w = load64(b); let m: u64 = 0xFFFFFFFFFFFFFFFF >> k; store64(b, (w & ~m) | (R[t] >> k)); } }
+    instruction Sdr { mnemonic "sdr"; encoding { opcode ["101101ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); let a = R[rs] + sx16(n); let k = (7 - ((a & 7) as u7)) * 8; let b = a & 0xFFFFFFFFFFFFFFF8; let w = load64(b); let m: u64 = 0xFFFFFFFFFFFFFFFF << k; store64(b, (w & ~m) | (R[t] << k)); } }
+    instruction Ll { mnemonic "ll"; encoding { opcode ["110000ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); set(t, sx32(load32(R[rs] + sx16(n)))); LLBIT = 1; } }
+    instruction Lld { mnemonic "lld"; encoding { opcode ["110100ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); set(t, load64(R[rs] + sx16(n))); LLBIT = 1; } }
+    instruction Sc { mnemonic "sc"; encoding { opcode ["111000ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); if LLBIT == 1 { store32(R[rs] + sx16(n), R[t] as u32); } set(t, LLBIT as u64); } }
+    instruction Scd { mnemonic "scd"; encoding { opcode ["111100ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); if LLBIT == 1 { store64(R[rs] + sx16(n), R[t]); } set(t, LLBIT as u64); } }
+    /// The caches are not described: nothing.
+    instruction Cache { mnemonic "cache"; encoding { opcode ["101111ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q);  } }
+
+    // -- the system coprocessor -----------------------------------------------------
+
+    instruction Mfc0 { mnemonic "mfc0"; encoding { opcode ["01000000", "000ttttt", "ddddd---", "--------"] { t: rt, d: rd } } operands (t: rt, d: rd); semantics { set(t, sx32(C0[d] as u32)); } }
+    instruction Dmfc0 { mnemonic "dmfc0"; encoding { opcode ["01000000", "001ttttt", "ddddd---", "--------"] { t: rt, d: rd } } operands (t: rt, d: rd); semantics { set(t, C0[d]); } }
+    instruction Mtc0 { mnemonic "mtc0"; encoding { opcode ["01000000", "100ttttt", "ddddd---", "--------"] { t: rt, d: rd } } operands (t: rt, d: rd); semantics { C0[d] = sx32(R[t] as u32); } }
+    instruction Dmtc0 { mnemonic "dmtc0"; encoding { opcode ["01000000", "101ttttt", "ddddd---", "--------"] { t: rt, d: rd } } operands (t: rt, d: rd); semantics { C0[d] = R[t]; } }
+    /// ERET: back to where an exception was taken (ErrorEPC if ERL), with
+    /// no delay slot.
+    instruction Eret {
+        mnemonic "eret";
+        encoding { opcode [0x42, 0x00, 0x00, 0x18]; }
+        semantics {
+            if C0[12][2] == 1 { PC = C0[30]; C0[12] = C0[12] & 0xFFFFFFFFFFFFFFFB; }
+            else { PC = C0[14]; C0[12] = C0[12] & 0xFFFFFFFFFFFFFFFD; }
+            LLBIT = 0;
+            DELAY = 0;
+        }
+    }
+    /// The floating-point unit is not described: its instructions raise
+    /// "coprocessor unusable", for coprocessor 1.
+    instruction Cop1 { mnemonic "cop1"; encoding { opcode ["010001--", "--------", "--------", "--------"]; } semantics { exception(11); C0[13] = (C0[13] & 0xFFFFFFFFCFFFFFFF) | 0x10000000; } }
+}
+
+
+test "addu: 5 + 7 into r1" on VR4300 {
+    given { PC = 0x80001000; R[2] = 5; R[3] = 7; }
+    run bytes [0x00, 0x43, 0x08, 0x21];
+    expect { R[1] == 12; PC == 0x80001004; }
+}
+test "addu wraps at 32 bits and sign-extends" on VR4300 {
+    given { PC = 0x80001000; R[2] = 0x7FFFFFFF; R[3] = 1; }
+    run bytes [0x00, 0x43, 0x08, 0x21];
+    expect { R[1] == 0xFFFFFFFF80000000; }
+}
+test "add traps on overflow and leaves the register" on VR4300 {
+    given { PC = 0x80001000; R[1] = 9; R[2] = 0x7FFFFFFF; R[3] = 1; }
+    run bytes [0x00, 0x43, 0x08, 0x20];
+    expect { R[1] == 9; PC == 0xFFFFFFFF80000180; C0[14] == 0x80001000; (C0[13] >> 2) & 31 == 12; C0[12] & 2 == 2; }
+}
+test "r0 stays zero" on VR4300 {
+    given { PC = 0x80001000; R[2] = 5; R[3] = 7; }
+    run bytes [0x00, 0x43, 0x00, 0x21];
+    expect { R[0] == 0; }
+}
+test "addiu with a negative immediate" on VR4300 {
+    given { PC = 0x80001000; R[2] = 10; }
+    run bytes [0x24, 0x41, 0xFF, 0xFF];
+    expect { R[1] == 9; }
+}
+test "lui sign-extends" on VR4300 {
+    given { PC = 0x80001000;  }
+    run bytes [0x3C, 0x01, 0x80, 0x00];
+    expect { R[1] == 0xFFFFFFFF80000000; }
+}
+test "ori does not sign-extend" on VR4300 {
+    given { PC = 0x80001000; R[2] = 0; }
+    run bytes [0x34, 0x41, 0xFF, 0xFF];
+    expect { R[1] == 0xFFFF; }
+}
+test "sll by 4" on VR4300 {
+    given { PC = 0x80001000; R[2] = 0x0FFFFFFF; }
+    run bytes [0x00, 0x02, 0x09, 0x00];
+    expect { R[1] == 0xFFFFFFFFFFFFFFF0; }
+}
+test "sra keeps bits from above 32" on VR4300 {
+    given { PC = 0x80001000; R[2] = 0x0000000180000000; }
+    run bytes [0x00, 0x02, 0x08, 0x43];
+    expect { R[1] == 0xFFFFFFFFC0000000; }
+}
+test "dsll32 by 0" on VR4300 {
+    given { PC = 0x80001000; R[2] = 1; }
+    run bytes [0x00, 0x02, 0x08, 0x3C];
+    expect { R[1] == 0x100000000; }
+}
+test "slt signed" on VR4300 {
+    given { PC = 0x80001000; R[2] = 0xFFFFFFFFFFFFFFFF; R[3] = 1; }
+    run bytes [0x00, 0x43, 0x08, 0x2A];
+    expect { R[1] == 1; }
+}
+test "sltu unsigned" on VR4300 {
+    given { PC = 0x80001000; R[2] = 0xFFFFFFFFFFFFFFFF; R[3] = 1; }
+    run bytes [0x00, 0x43, 0x08, 0x2B];
+    expect { R[1] == 0; }
+}
+test "mult: -2 * 3" on VR4300 {
+    given { PC = 0x80001000; R[2] = 0xFFFFFFFFFFFFFFFE; R[3] = 3; }
+    run bytes [0x00, 0x43, 0x00, 0x18];
+    expect { LO == 0xFFFFFFFFFFFFFFFA; HI == 0xFFFFFFFFFFFFFFFF; }
+}
+test "dmultu: the high half" on VR4300 {
+    given { PC = 0x80001000; R[2] = 0xFFFFFFFFFFFFFFFF; R[3] = 2; }
+    run bytes [0x00, 0x43, 0x00, 0x1D];
+    expect { LO == 0xFFFFFFFFFFFFFFFE; HI == 1; }
+}
+test "div by zero" on VR4300 {
+    given { PC = 0x80001000; R[2] = 7; R[3] = 0; }
+    run bytes [0x00, 0x43, 0x00, 0x1A];
+    expect { LO == 0xFFFFFFFFFFFFFFFF; HI == 7; }
+}
+test "divu" on VR4300 {
+    given { PC = 0x80001000; R[2] = 17; R[3] = 5; }
+    run bytes [0x00, 0x43, 0x00, 0x1B];
+    expect { LO == 3; HI == 2; }
+}
+test "sw then the bytes, most significant first" on VR4300 {
+    given { PC = 0x80001000; R[2] = 0x80002000; R[1] = 0x11223344; }
+    run bytes [0xAC, 0x41, 0x00, 0x00];
+    expect { mem[0x2000] == 0x11; mem[0x2003] == 0x44; }
+}
+test "mtc0 and the exception's return" on VR4300 {
+    given { PC = 0x80001000; R[1] = 0x80003000; C0[12] = 2; C0[14] = 0x80003000; }
+    run bytes [0x42, 0x00, 0x00, 0x18];
+    expect { PC == 0x80003000; C0[12] == 0; }
+}
+test "syscall" on VR4300 {
+    given { PC = 0x80001000;  }
+    run bytes [0x00, 0x00, 0x00, 0x0C];
+    expect { PC == 0xFFFFFFFF80000180; (C0[13] >> 2) & 31 == 8; C0[14] == 0x80001000; }
+}
+test "cop1 is unusable" on VR4300 {
+    given { PC = 0x80001000;  }
+    run bytes [0x44, 0x80, 0x08, 0x00];
+    expect { (C0[13] >> 2) & 31 == 11; (C0[13] >> 28) & 3 == 1; }
+}
+// A branch and its delay slot: BEQ taken, the instruction after it made, then the target's.
+test "beq taken: the delay slot is made, then the target" on VR4300 {
+    given { PC = 0x80001000; R[2] = 5; R[3] = 5; R[4] = 1; }
+    run bytes [0x10, 0x43, 0x00, 0x10];
+    expect { PC == 0x80001004; }
+    run bytes [0x24, 0x84, 0x00, 0x01];
+    expect { R[4] == 2; PC == 0x80001008; }
+    run bytes [0x00, 0x00, 0x00, 0x00];
+    expect { PC == 0x80001048; }
+}
+test "beql not taken: the delay slot is skipped" on VR4300 {
+    given { PC = 0x80001000; R[2] = 5; R[3] = 6; }
+    run bytes [0x50, 0x43, 0x00, 0x10];
+    expect { PC == 0x80001008; }
+}
+test "jal links past the delay slot" on VR4300 {
+    given { PC = 0x80001000; }
+    run bytes [0x0C, 0x00, 0x08, 0x00];
+    expect { R[31] == 0x80001008; }
+    run bytes [0x00, 0x00, 0x00, 0x00];
+    run bytes [0x00, 0x00, 0x00, 0x00];
+    expect { PC == 0x80002004; }
+}
+test "an exception in a delay slot names the branch" on VR4300 {
+    given { PC = 0x80001000; R[2] = 5; R[3] = 5; }
+    run bytes [0x10, 0x43, 0x00, 0x10];
+    run bytes [0x00, 0x00, 0x00, 0x0C];
+    expect { C0[14] == 0x80001000; C0[13] & 0x80000000 == 0x80000000; PC == 0xFFFFFFFF80000180; }
+}

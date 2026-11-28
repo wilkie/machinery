@@ -3,8 +3,8 @@
 // their delay slots, loads and stores, HI and LO, and enough of the
 // system coprocessor to take an exception and return from one.
 //
-// Checked against Dillon's N64 tests (`vr4300_test.rs`): the 26 integer
-// instructions those cover, some 100,000 cases each.
+// Checked against Dillon's N64 tests on the board (`n64_test.rs`): the 26
+// integer instructions those cover, some 100,000 cases each.
 //
 // Not here yet: the floating-point unit (COP1 raises "coprocessor
 // unusable"), the TLB (an address is its low 29 bits, as in the two

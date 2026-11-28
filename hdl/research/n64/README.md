@@ -166,15 +166,19 @@ to the eye). The graphics processor's own time a frame is not measured.
    (`targets/n64/vr4300.machine`): the MIPS III integer instructions,
    branches with their delay slots, loads and stores, HI and LO, an
    exception and its return; 110 instructions, 24 tests of its own.
-   Checked 2026-11-28 against Dillon's N64 tests (26 ROMs, each one
-   instruction over some 100,000 cases, its verdict in r30;
-   `targets/n64/vr4300_test.rs`): all 26 pass, on the interpreter
-   alone with the harness standing in for the cartridge interface's
-   DMA, by which the tests fetch their cases. To come: the board
-   (RDRAM, the cartridge's and the video interfaces), so that
-   nothing stands in; then the FPU, the TLB, the timer, and tests of
-   the instructions those 26 do not cover (multiply and divide, the
-   loads and stores, branches, exceptions).
+   The board, its first (`targets/n64/n64.machine`): RDRAM, the
+   cartridge and the peripheral interface with its copy to memory, and
+   places kept as written for every other interface. Checked
+   2026-11-28 against Dillon's N64 tests (26 ROMs, each one
+   instruction over some 100,000 cases, fetched from the cartridge by
+   the interface's copy, its verdict in r30; `targets/n64/
+   n64_test.rs`): all 26 pass on the board, 55 M instructions in 2.1 s
+   natively under `reference`. A first timing table says a cycle an
+   instruction, so that time moves. To come: the video interface and
+   a picture; the interrupt interface, the timer, the TLB and the
+   FPU; tests of what those 26 do not cover (multiply and divide, the
+   loads and stores, branches, exceptions), which need the screen
+   read or a suite built from source.
 4. **The RSP, exactly**; then **the RDP as units and a kernel in
    Rust**, compared frame for frame with a software rasteriser.
 5. **The kernel on the host**, `picture: equal` on a corpus.

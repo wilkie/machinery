@@ -232,6 +232,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-26 | JIT | a wait's written fields by what they are made from (a field read first and written must be made of nothing the round writes: `add bl, al` was taken for a wait), and waits on memory alone (no bus reached: rounds counted to the devices' deadline) | the corpus (Jetpack, Lemmings, One Must Fall), `loose` 108.6, 97.6, 129.7 to 108.7, 97.8, 129.9; one wait on memory found in the three games (One Must Fall, six steps, registers only) | kept (the rule; the waits on memory gain nothing here) | f891cc4 |
 | 2026-11-26 | the machine | One Must Fall in a fight, and the 386 overclocked (`bench/wasm/build.sh PROFILE MHZ`: 66 and 100 MHz, the bus's clock kept) | under Node, `loose`, a fight: 25 MHz 5.8 times real time, 66 MHz 3.6, 100 MHz 3.0; the game slow at 25 MHz because a 386DX-25 is | measured; the page offers the clocks | |
 | 2026-11-27 | the machine | a 486 AT (`At486Vga`: the 486's instructions on the 386's, a datasheet's timing, system memory through a bus of no clocks; `build.sh PROFILE 486`) | under Node, `loose`, One Must Fall in a fight: 27.6 M guest instructions an emulated second (the 386 at 25 MHz 4.9 M, at 100 MHz 15.8 M) at 4.2 times real time | measured; the page offers the machine | 23e69f9 |
+| 2026-11-27 | the JIT | registers speculated on only if widely read (the hooks, or an eighth of the instructions): the x87's eight were, once the 486DX had them | One Must Fall on the 486DX, `loose`, 300 M guest instructions of a fight: 120.2 G host instructions to 40.0 G (401 to 133 a guest instruction); in the page's worker 0.4 to 0.9 of real time to 1.00 | kept; the 386's and Z80's generated code unchanged | 4f41145 |
 
 ## Entries
 
@@ -3590,6 +3591,43 @@ bus cycles, the devices caught up to it) and the hops between runs.
   contracts on three games, the round.
 - Outcome: kept (23e69f9). No claims between the 486 AT's profiles yet:
   it has no corpus.
+
+### 2026-11-27: registers speculated on only if widely read
+
+- Why: One Must Fall on the 486DX was choppy in the page, below real
+  time. The dispatcher's counts (native `loose`, the corpus's keys):
+  of 60 M steps in the fight 17 M compiled and 38 M replayed, 200
+  compiles and 200 guards given up, every 60 M steps without end.
+  `jit_spec_places` listed twelve registers: the 386's four and FCW,
+  FSW, FEMPTY, FIP, FCS, FOP, FDP, FDS. The rule (read by a fn, written
+  by at most three instructions themselves) took them: the x87 here is
+  one escape instruction whose fns write them. The status word changes
+  with nearly every floating-point instruction, so a run compiled for
+  its value was refused at entry, and compiled again after eight
+  refusals; each write ended the run besides.
+- What (`gen/trace.rs`, `jit_spec_regs`): a register is speculated on
+  only if the istream's hooks read it, or an eighth of the
+  instructions do, themselves or through the fns they call. On the
+  486DX: CS_REAL, CR0, CR2, CR3 again.
+- Tried first and wrong: counting the instructions that write a
+  register through fns (the x87 is one instruction; CR2 and the TLB are
+  written through the fault path by 130).
+- Measured (`at386_run` with `AT386_KEYS`, the corpus's nine key
+  presses; perf instructions:u, to 1,500 M guest instructions less to
+  1,200 M: the fight): 120.2 G host instructions before, 40.0 G after
+  (401 to 133 a guest instruction). From power-on to 1,500 M: 339.7 G
+  to 192.6 G. Guards given up in the window: about 1,200 to 0; steps
+  compiled 115 M of 300 M to 250 M of 300 M. The page's worker under Node, the
+  same two minutes: 0.4 to 0.9 of real time before, 1.00 after; sound
+  or a picture over 100 ms late 210 times before, 10 after.
+- Lowering the compile threshold instead made it worse (16,384
+  entries: 12.8 s for the window; 256: 79.9 s): more of the same
+  compiles.
+- Exactness: the 386's `loose` and the Z80's `jit` generated code are
+  the same byte for byte. The 486's contracts are to be run again.
+- Still seen in the window: 64,000 runs recorded over themselves and
+  28,000 over another (the table of 16,384), 44 M steps replayed.
+- Outcome: kept (4f41145).
 
 ## Open leads
 

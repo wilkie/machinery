@@ -8,9 +8,11 @@
 // megabyte); the cartridge's ROM on the bus; the interrupt interface,
 // with the two interrupts there are yet; the video interface's
 // registers and its beam (the picture is memory's: a host reads it
-// there). What is only kept as it is
+// there); the serial interface, with the boot chip's 64 bytes of RAM
+// and what that chip does with them: the controllers' protocol, for
+// four controllers without accessories. What is only kept as it is
 // written, and read back as it was (`N64Regs`): the signal processor's
-// memory and registers, the display processor's, the audio, memory and serial interfaces', and the boot ROM's RAM. Those
+// memory and registers, the display processor's, the audio and memory interfaces'. Those
 // are places for the descriptions to come, and wrong where a program
 // reads what the hardware would have changed.
 //
@@ -77,9 +79,143 @@ component N64Regs {
     }
 }
 
+/// The serial interface, and behind it the boot chip (the PIF) as far
+/// as a running program meets it: 64 bytes of RAM at 1FC007C0h, which
+/// the interface copies to and from memory (registers 10h and 04h: the
+/// chip's address written there starts the copy; 00h is memory's), and
+/// in which the chip finds the commands to the controllers' lines and
+/// leaves their answers.
+///
+/// The RAM's last byte, bit 0 set, has the chip run the commands when
+/// the RAM is next read out. They are in a row, a line (a "channel")
+/// each: how many bytes to send and how many to take, the bytes to send,
+/// room for the answer. For the first byte: 00h passes a line by, FFh is
+/// padding, FEh ends the row. The lines are the four controller sockets
+/// and the cartridge's (its EEPROM, which is not here). A controller
+/// answers 00h and FFh (what are you) with 05h, 00h and whether it has
+/// an accessory (02h: none), and 01h with its buttons and stick; a line
+/// with nothing on it has bit 7 of the "to take" count set.
+///
+/// A host sets `buttons` (A 8000h, B 4000h, Z 2000h, Start 1000h, the
+/// pad up, down, left, right 0800h to 0100h, L 20h, R 10h, the C
+/// buttons up, down, left, right 08h to 01h), `sticks` (x in the upper
+/// byte, y in the lower, signed) and `plugged`, a bit a socket.
+///
+/// Not here: the boot ROM (the chip's 1FC00000h to 1FC007BFh reads 0),
+/// the accessories, the cartridge's EEPROM, the time a copy takes.
+component N64Si {
+    ports {
+        clock clk;
+        bus port: N64Bus::Slave;
+        bus pif: N64Bus::Slave;
+        bus dma: N64Bus::Master;
+        /// Its interrupt: raised when a copy ends, until the status is written.
+        out intr: bool;
+    }
+    model {
+        mem regs: [u8; 32];
+        mem ram: [u8; 64];
+        mem buttons: [u16; 4];
+        mem sticks: [u16; 4];
+        state plugged: u8 = 1;
+        /// A copy asked for: 1 out of the chip to memory, 2 into it.
+        state asked: u2 = 0;
+
+        fn dram() -> u32 {
+            return (((regs[1] as u32) << 16) | ((regs[2] as u32) << 8) | (regs[3] as u32)) & 0x00FFFFFF;
+        }
+
+        on port.read(space: Space, addr: u32) -> (data: u8, wait: u8) {
+            let r = (addr & 31) as u8;
+            // (The status: bit 0 a copy under way, bit 12 the interrupt.)
+            if r == 0x1B { return (data: if asked != 0 { 1 } else { 0 }, wait: 0); }
+            if r == 0x1A { return (data: if intr { 0x10 } else { 0 }, wait: 0); }
+            if r >= 0x18 { return (data: 0, wait: 0); }
+            return (data: regs[r], wait: 0);
+        }
+        on port.write(space: Space, addr: u32, data: u8) -> (wait: u8) {
+            let r = (addr & 31) as u8;
+            if r >= 0x18 && r < 0x1C {
+                if r == 0x1B { intr = false; }
+                return (wait: 0);
+            }
+            regs[r] = data;
+            if r == 0x07 { asked = 1; }
+            if r == 0x13 { asked = 2; }
+            return (wait: 0);
+        }
+        on pif.read(space: Space, addr: u32) -> (data: u8, wait: u8) {
+            let a = addr & 0xFFFFF;
+            if a >= 0x7C0 && a < 0x800 { return (data: ram[(a - 0x7C0) as u8], wait: 0); }
+            return (data: 0, wait: 0);
+        }
+        on pif.write(space: Space, addr: u32, data: u8) -> (wait: u8) {
+            let a = addr & 0xFFFFF;
+            if a >= 0x7C0 && a < 0x800 { ram[(a - 0x7C0) as u8] = data; }
+            return (wait: 0);
+        }
+
+        /// The row of commands run, the answers left in the RAM.
+        fn run_commands() {
+            let mut i: u32 = 0;
+            let mut line: u8 = 0;
+            let mut going = true;
+            while going && i < 63 && line < 5 {
+                let t = ram[i as u8];
+                if t == 0xFE { going = false; }
+                else if t == 0xFF || t == 0xFD { i = i + 1; }
+                else if t == 0 { line = line + 1; i = i + 1; }
+                else {
+                    let tx: u32 = (t & 0x3F) as u32;
+                    let rx: u32 = (ram[(i + 1) as u8] & 0x3F) as u32;
+                    let out: u32 = i + 2 + tx;
+                    if out + rx > 64 { going = false; }
+                    else {
+                        let command = ram[(i + 2) as u8];
+                        let there = line < 4 && ((plugged >> (line as u3)) & 1) == 1;
+                        if there && (command == 0x00 || command == 0xFF) && rx >= 3 {
+                            ram[out as u8] = 0x05;
+                            ram[(out + 1) as u8] = 0x00;
+                            ram[(out + 2) as u8] = 0x02;
+                        } else if there && command == 0x01 && rx >= 4 {
+                            ram[out as u8] = (buttons[line] >> 8) as u8;
+                            ram[(out + 1) as u8] = buttons[line] as u8;
+                            ram[(out + 2) as u8] = (sticks[line] >> 8) as u8;
+                            ram[(out + 3) as u8] = sticks[line] as u8;
+                        } else {
+                            ram[(i + 1) as u8] = ram[(i + 1) as u8] | 0x80;
+                        }
+                        i = out + rx;
+                        line = line + 1;
+                    }
+                }
+            }
+        }
+
+        /// The copies, made when the interface next has the bus.
+        on tick @ clk (n: u32) -> u32 {
+            if asked == 1 {
+                if ram[63][0] == 1 { run_commands(); }
+                let to = dram();
+                for i in 0..64 {
+                    dma.write(space: Space::Mem, addr: (to + (i as u32)) & 0x7FFFFF, data: ram[i as u8]);
+                }
+            }
+            if asked == 2 {
+                let from = dram();
+                for i in 0..64 {
+                    ram[i as u8] = dma.read(space: Space::Mem, addr: (from + (i as u32)) & 0x7FFFFF).data;
+                }
+            }
+            if asked != 0 { asked = 0; intr = true; }
+            return 64;
+        }
+    }
+}
+
 /// The interrupt interface: which of the console's parts ask for the
-/// processor (register 08h: bit 3 the video interface, bit 4 the
-/// peripheral one; the others' are to come), which are let through
+/// processor (register 08h: bit 1 the serial interface, bit 3 the video
+/// one, bit 4 the peripheral one; the others' are to come), which are let through
 /// (0Ch: written as pairs of bits, one to forbid and one to allow each),
 /// and the line to the processor. 04h is the chip's version.
 component N64Mi {
@@ -87,16 +223,18 @@ component N64Mi {
         bus port: N64Bus::Slave;
         in vi_int: bool;
         in pi_int: bool;
+        in si_int: bool;
         out irq: bool;
     }
     model {
         mem regs: [u8; 16];
         state mask: u8 = 0;
 
-        fn asked() -> u8 { return (if vi_int { 8 } else { 0 }) | (if pi_int { 16 } else { 0 }); }
+        fn asked() -> u8 { return (if si_int { 2 } else { 0 }) | (if vi_int { 8 } else { 0 }) | (if pi_int { 16 } else { 0 }); }
         fn settle() { irq = (asked() & mask) != 0; }
         on vi_int(value: bool) { settle(); }
         on pi_int(value: bool) { settle(); }
+        on si_int(value: bool) { settle(); }
 
         on port.read(space: Space, addr: u32) -> (data: u8, wait: u8) {
             let r = (addr & 15) as u8;
@@ -322,12 +460,12 @@ system N64 {
     component vi: N64Vi @ cpu_clk;
     component ai: N64Regs;
     component ri: N64Regs;
-    component si: N64Regs;
-    component pif: N64Regs;
+    component si: N64Si @ cpu_clk;
 
     bus bus: N64Bus @ cpu_clk {
         master cpu.bus;
         master pi.dma;
+        master si.dma;
         slave rdram.port @ mem 0x00000000..=0x007FFFFF;
         slave sp.port @ mem 0x04000000..=0x040FFFFF;
         slave dp.port @ mem 0x04100000..=0x041FFFFF;
@@ -338,11 +476,12 @@ system N64 {
         slave ri.port @ mem 0x04700000..=0x047FFFFF;
         slave si.port @ mem 0x04800000..=0x048FFFFF;
         slave pi.cart @ mem 0x10000000..=0x1FBFFFFF;
-        slave pif.port @ mem 0x1FC00000..=0x1FCFFFFF;
+        slave si.pif @ mem 0x1FC00000..=0x1FCFFFFF;
     }
 
     wire mi.vi_int = vi.intr;
     wire mi.pi_int = pi.intr;
+    wire mi.si_int = si.intr;
     wire cpu.int_line = mi.irq;
 
     /// The reference: the model as described.

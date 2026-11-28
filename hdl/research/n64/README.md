@@ -209,8 +209,24 @@ to the eye). The graphics processor's own time a frame is not measured.
    arithmetic in every rounding mode, some 35,000 cases) with the
    VR4300's own rules around them (what it calls unimplemented, its
    NaNs); those rules are from memory of the emulators that pass the
-   hardware's tests, and the collection's tests do not reach them. To
-   come: the other interfaces.
+   hardware's tests, and the collection's tests do not reach them.
+
+   The serial interface, and the boot chip behind it as a running
+   program meets it: its 64 bytes of RAM, the copies to and from
+   memory, and the controllers' protocol for four controllers without
+   accessories (`N64Si`; a host sets `buttons`, `sticks`, `plugged`).
+   Checked by the collection's input test, which draws a dot the pad
+   moves: at rest its picture is the collection's; the pad held right
+   and then up, the dots run right and then up and nowhere else; the
+   controller unplugged, nothing moves. Its test of the vertical
+   interrupt counts seconds of sixty interrupts, and at eight and a
+   half seconds shows the collection's 8. Two hello-worlds are the
+   collection's pictures a line higher (their sources put the text
+   where it is here); the test of memory's own registers is left out,
+   those not being described.
+
+   To come: the audio interface, the accessories and the cartridge's
+   EEPROM, memory's registers.
 4. **The RSP, exactly**; then **the RDP as units and a kernel in
    Rust**, compared frame for frame with a software rasteriser.
 5. **The kernel on the host**, `picture: equal` on a corpus.

@@ -15,7 +15,7 @@ all beneath it.
 import json, os, struct, sys, urllib.request, zlib
 
 TREE = "https://api.github.com/repos/PeterLemon/N64/git/trees/master?recursive=1"
-RAW = "https://raw.githubusercontent.com/PeterLemon/N64/master/CPUTest"
+RAW = "https://raw.githubusercontent.com/PeterLemon/N64/master"
 
 def get(url, first=None):
     r = urllib.request.Request(url, headers={"User-Agent": "curl"})
@@ -71,10 +71,11 @@ def tests(parts, kept):
     tree = json.loads(open(kept, "rb").read())["tree"]
     paths = {t["path"] for t in tree if t["type"] == "blob"}
     for path in sorted(paths):
-        if not path.endswith(".N64") or not any(path.startswith(f"CPUTest/{p}/") for p in parts):
+        # (A part is a directory of the processor's tests, or with a slash before it one of the collection's.)
+        if not path.endswith(".N64") or not any(path.startswith(p[1:] + "/" if p[0] == "/" else f"CPUTest/{p}/") for p in parts):
             continue
         if path[:-4] + ".png" in paths:
-            yield path[len("CPUTest/"):-4]
+            yield path[:-4]
         else:
             print(f"{path}: no picture beside it; left")
 
@@ -84,7 +85,7 @@ def main():
     os.makedirs(out, exist_ok=True)
     # (The tests' two fonts, by which the harness finds PASS and FAIL on a screen.)
     for font in ["FontGreen8x8.bin", "FontRed8x8.bin"]:
-        open(os.path.join(out, font), "wb").write(get(f"{RAW}/CPU/ADD/{font}"))
+        open(os.path.join(out, font), "wb").write(get(f"{RAW}/CPUTest/CPU/ADD/{font}"))
     for test in tests(sys.argv[2:] or ["CPU"], os.path.join(os.path.abspath(out), "..", "krom-tree", "tree.json")):
         name = os.path.basename(test)
         if os.path.exists(os.path.join(out, name + ".body")):

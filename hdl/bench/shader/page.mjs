@@ -18,6 +18,8 @@ async function main({ profile, machine, disk, seconds, gpu }) {
   const rows = [];
   for (let t = 0; t < seconds; t++) {
     await new Promise((r) => setTimeout(r, 1000));
+    // (Enter every six seconds, into whichever canvas shows: past a game's opening screens.)
+    if (t % 6 === 5) for (const type of ['keydown', 'keyup']) document.getElementById(gpu ? 'gpuscreen' : 'screen').dispatchEvent(new KeyboardEvent(type, { code: 'Enter', bubbles: true }));
     if (window.__stats) rows.push({ busy: window.__stats.busy, kernel: window.__stats.kernel, speed: window.__stats.speed, mips: window.__stats.mips, drawMs: window.__stats.drawMs });
   }
   // (The picture's colours, read back as the browser has them.)

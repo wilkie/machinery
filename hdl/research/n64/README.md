@@ -114,10 +114,15 @@ showing itself early, and it is about reads, not only writes: a line's
 kernel must be made with what it reads as it stood when the line was
 shown.
 
-Nothing here says the shader is faster. The browser these ran in has a
-software adapter (10 to 30 ms a frame; the Rust loop 3 to 6 ms). What
-it would gain on a graphics processor, and whether the page's VGA would
-be quicker for it, is to be measured on one.
+In the page (`bench/wasm/page/gpu.js`, a checkbox): the module hands
+over what the kernel reads at each frame's end and the kernel runs as a
+fragment shader over a canvas; the machine draws no lines and the
+worker converts no frame. Measured as the worker's share of time on One
+Must Fall: 68 to 72% down to 58 to 61% on the `reference` 386 in a
+browser with a graphics processor (0.23 ms a frame to hand over, the
+picture the same to the eye); 40 to 42% down to 25 to 28% on the `loose`
+486 headless. The graphics processor's own time a frame is not
+measured.
 
 ## What is uncertain
 

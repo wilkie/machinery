@@ -235,6 +235,7 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-27 | the JIT | registers speculated on only if widely read (the hooks, or an eighth of the instructions): the x87's eight were, once the 486DX had them | One Must Fall on the 486DX, `loose`, 300 M guest instructions of a fight: 120.2 G host instructions to 40.0 G (401 to 133 a guest instruction); in the page's worker 0.4 to 0.9 of real time to 1.00 | kept; the 386's and Z80's generated code unchanged | 4f41145 |
 | 2026-11-27 | wasm | a run's WebAssembly function shares its locals (a value's given back after its last read: in its block, or after the blocks and loops that read it) | One Must Fall on the 486DX, `loose`, the 365 modules of 70 emulated seconds compiled eagerly by Node 22: 2,459 ms to 713 ms, the worst 199 ms to 45 ms (18,535 locals to 6,224); the same saved state as the native program at 700 M | kept | 779865d |
 | 2026-11-27 | the page | compiles kept apart (`jit_set_gap`), a lower threshold, runs capped at 24 steps: for the page's stops | in Chromium, One Must Fall: gaps of 20,000 to 1,000,000 steps within the noise; thresholds of 4,096, 1,024, 256 worse (silence 1.2, 3.0, 2.9 s in 45 for 0.2 to 0.4); the cap: the engine's worst compile 45 ms to 18 ms, the fight 40.0 G to 41.4 G host instructions, the page's turns no shorter | not kept; `experiments/2026-11-27-compiles-kept-apart.patch` (the cap is `MACHINE_GEN_STEPS`) | - |
+| 2026-11-27 | the page, generator | the VGA's picture made by the graphics processor: the display's kernel (`Vga.dot_colour`, written as a shader by `machine shader --kernel`) run as a fragment shader from the state and planes the module hands over; the machine draws no lines and the worker converts no frame | the worker's share of time, One Must Fall: `reference` 386 in the user's browser 68 to 72% to 58 to 61% (0.23 ms a frame to hand over); `loose` 486 in headless Chromium 40 to 42% to 25 to 28% | kept, behind a checkbox; the picture is of the frame's end, not of each line's time | ef98440 |
 
 ## Entries
 
@@ -3679,6 +3680,39 @@ bus cycles, the devices caught up to it) and the hops between runs.
   WebAssembly (natively 50 ms for 64 steps): only a cheaper compile, or
   one made off the machine's thread, takes them away.
 - Outcome: the locals kept (779865d).
+
+### 2026-11-27: the VGA's picture made by the graphics processor
+
+- Why: the first use of a kernel (SPEC 12.4), and the VGA is where a
+  picture costs the machine most: its line drawing and the worker's
+  conversion of each frame were some 17% of One Must Fall's time in the
+  page under `loose` (the profile of 2026-11-27).
+- What: `Vga.dot_colour(line, x)`, the display as a function of a dot;
+  `machine shader --kernel` writes it as WGSL (`gen/shader.rs`); the
+  module hands over what it reads at each frame's end (`at_kernel_take`:
+  42 words of state, the planes, the DAC's colours); the page's `gpu.js`
+  runs it as a fragment shader over a WebGPU canvas. With it on the
+  machine draws none of its lines (`draw_every` 0) and the worker
+  converts and copies no frame.
+- Exactness: the shader's frame is the Rust's in every dot of four
+  screens (`bench/shader/vga.sh`, as a compute shader;
+  `vga_present.mjs`, as the page's presenter into a texture). It is not
+  the frame the machine draws where the picture moves: made at the
+  frame's end from the memory of that moment (272 to 1,386 dots of some
+  288,000 in three moving screens). Nothing the machine does depends on
+  it: drawing is output alone.
+- Measured, the share of the worker's time spent in its turns (the
+  page's status line), One Must Fall:
+  - `reference`, 386, the user's browser and graphics processor: 68 to
+    72% with the machine drawing, 58 to 61% with the kernel; 0.23 ms a
+    frame to hand the buffers over; the picture the same to the eye.
+  - `loose`, 486DX2, headless Chromium (a software adapter, which
+    shows no canvas: the worker's side alone), Enter every six seconds,
+    the second 35 s of 70, twice each: 42% and 40% with the machine
+    drawing, 25% and 28% with the kernel.
+  Not host instructions: the page's own measure, of a browser's worker.
+- Not measured: the graphics processor's own time a frame.
+- Outcome: kept (ef98440), behind the page's checkbox, off by default.
 
 ## Open leads
 

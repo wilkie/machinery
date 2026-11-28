@@ -9,11 +9,15 @@ export async function createEmulator(moduleBytes, { bios, vga, disk, hd }) {
   let x;
   const installed = [];
   const free = [];
-  const stats = { compiled: 0, refused: 0 };
+  // (What the translator has cost: modules made, those refused, the
+  // times all were thrown away, the bytes and milliseconds of making.)
+  const stats = { compiled: 0, refused: 0, cleared: 0, bytes: 0, ms: 0 };
   const env = {
     machine_jit_install(ptr, len) {
+      const began = performance.now();
       try {
         const bytes = new Uint8Array(x.memory.buffer, ptr, len).slice();
+        stats.bytes += len;
         const imports = { env: { memory: x.memory, table: x.__indirect_function_table } };
         const run = new WebAssembly.Instance(new WebAssembly.Module(bytes), imports).exports.run;
         let i = free.pop();
@@ -21,6 +25,7 @@ export async function createEmulator(moduleBytes, { bios, vga, disk, hd }) {
         x.__indirect_function_table.set(i, run);
         installed.push(i);
         stats.compiled++;
+        stats.ms += performance.now() - began;
         return i;
       } catch (e) {
         stats.refused++;
@@ -28,6 +33,7 @@ export async function createEmulator(moduleBytes, { bios, vga, disk, hd }) {
       }
     },
     machine_jit_clear() {
+      stats.cleared++;
       for (const i of installed) {
         x.__indirect_function_table.set(i, null);
         free.push(i);

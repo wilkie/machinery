@@ -208,9 +208,10 @@ impl Gen<'_> {
     /// The registers the JIT core compiles a run for the values of (a
     /// guard at entry checks them; a write ends the run): plain registers
     /// that the isa's fns read (the mode the memory path and the decoder's
-    /// helpers branch on), that no istream hook writes (they change every
-    /// step), and that at most three instructions write themselves (on the
-    /// 386: CR0, CR3, the debug and test registers).
+    /// helpers branch on) from the istream's hooks or from an eighth of
+    /// the instructions at least, that no istream hook writes (they change
+    /// every step), and that at most three instructions write themselves
+    /// (on the 386: CR0, CR3).
     fn jit_spec_regs(&self, pc: &[DefId], key: &[DefId]) -> Vec<DefId> {
         use std::collections::{HashMap, HashSet};
         fn root(e: &Expr) -> Option<DefId> {
@@ -279,11 +280,71 @@ impl Gen<'_> {
                 *writers.entry(d).or_default() += 1;
             }
         }
+        // How many instructions read each register, themselves or through
+        // the fns they call (and the istream's hooks, which every one
+        // runs): a run is compiled for the value of a register that most
+        // read (the mode the memory path branches on). One that a single
+        // instruction's fns read and write (the x87's status word, its
+        // tags, its last instruction and operand: all of them one escape
+        // instruction here) is that instruction's operand: compiled for
+        // its value, a run would be refused at nearly every entry and
+        // compiled again, and each write would end the run.
+        let mut fn_reads: HashMap<DefId, HashSet<DefId>> = HashMap::new();
+        let mut fn_calls: HashMap<DefId, HashSet<DefId>> = HashMap::new();
+        for (f, fb) in &self.fns {
+            let (mut r, mut c) = (HashSet::new(), HashSet::new());
+            machine_sema::hir::visit_block(&fb.body, &mut |_| {}, &mut |x| match &x.kind {
+                H::Register(d) | H::RegField(d, _) => {
+                    r.insert(*d);
+                }
+                H::FnCall(g, _) => {
+                    c.insert(*g);
+                }
+                _ => {}
+            });
+            fn_reads.insert(*f, r);
+            fn_calls.insert(*f, c);
+        }
+        let reach = |from: Vec<DefId>, mine: &mut HashSet<DefId>| {
+            let (mut todo, mut seen): (Vec<DefId>, HashSet<DefId>) = (from, HashSet::new());
+            while let Some(f) = todo.pop() {
+                if !seen.insert(f) {
+                    continue;
+                }
+                mine.extend(fn_reads.get(&f).into_iter().flatten().copied());
+                todo.extend(fn_calls.get(&f).into_iter().flatten().copied());
+            }
+        };
+        let mut all: HashSet<DefId> = HashSet::new();
+        let mut hooks: Vec<DefId> = vec![ist.next];
+        hooks.extend(ist.opcode);
+        hooks.extend(ist.boundary);
+        reach(hooks, &mut all);
+        let mut readers: HashMap<DefId, usize> = HashMap::new();
+        let mut with_semantics = 0;
+        for i in &self.isa.instructions {
+            let Some(b) = &i.semantics else { continue };
+            with_semantics += 1;
+            let (mut todo, mut mine): (Vec<DefId>, HashSet<DefId>) = (Vec::new(), HashSet::new());
+            machine_sema::hir::visit_block(b, &mut |_| {}, &mut |x| match &x.kind {
+                H::Register(d) | H::RegField(d, _) => {
+                    mine.insert(*d);
+                }
+                H::FnCall(g, _) => todo.push(*g),
+                _ => {}
+            });
+            reach(todo, &mut mine);
+            for d in mine {
+                *readers.entry(d).or_default() += 1;
+            }
+        }
+        // (Read by the hooks, or by an eighth of the instructions at least.)
+        let common = |d: &DefId| all.contains(d) || readers.get(d).copied().unwrap_or(0) * 8 >= with_semantics;
         let mut out: Vec<DefId> = self
             .regs
             .iter()
             .filter(|(d, (_, r))| {
-                matches!(r.ty, Ty::UInt(_)) && read.contains(d) && !every.contains(d) && !self.isa.lazy_records.contains(d) && !pc.contains(d) && !key.contains(d) && writers.get(d).copied().unwrap_or(0) <= 3
+                matches!(r.ty, Ty::UInt(_)) && read.contains(d) && common(d) && !every.contains(d) && !self.isa.lazy_records.contains(d) && !pc.contains(d) && !key.contains(d) && writers.get(d).copied().unwrap_or(0) <= 3
             })
             .map(|(d, _)| *d)
             .collect();

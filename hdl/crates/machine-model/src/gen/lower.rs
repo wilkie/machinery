@@ -610,7 +610,7 @@ impl Gen<'_> {
             // Two constants: a select (no branch, and what follows knows
             // the value is one of the two).
             H::Ternary(c, a, b) if Self::jlit(a).is_some() && Self::jlit(b).is_some() => format!(
-                "{{ let c = {}; e.select(c, {}, {}, {}) }}",
+                "{{ let c = {}; let sa = {}; let sb = {}; e.select(c, sa, sb, {}) }}",
                 self.jexpr(cx, c)?,
                 self.jexpr(cx, a)?,
                 self.jexpr(cx, b)?,
@@ -678,7 +678,8 @@ impl Gen<'_> {
                     _ => None,
                 };
                 if let (Some((a, b)), false) = (lits, matches!(e.ty, Ty::Unit | Ty::Never)) {
-                    return Ok(format!("{{ let c = {ct}; e.select(c, {}, {}, {}) }}", self.jexpr(cx, a)?, self.jexpr(cx, b)?, n()?));
+                    // (Each arm bound first: an arm may itself emit.)
+                    return Ok(format!("{{ let c = {ct}; let sa = {}; let sb = {}; e.select(c, sa, sb, {}) }}", self.jexpr(cx, a)?, self.jexpr(cx, b)?, n()?));
                 }
                 match (else_e, &e.ty) {
                     (Some(el), Ty::Unit | Ty::Never) => format!(

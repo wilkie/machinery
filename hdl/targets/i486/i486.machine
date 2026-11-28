@@ -40,18 +40,25 @@ isa I486: I386 {
     override const EFLAGS_KEPT: u32 = 0xFFD88000;
     override const EFLAGS_LOADED: u32 = 0x00277FD5;
 
-    /// Reset: the cache off (CD and NW set), ET as it always reads, and
-    /// the signature in EDX.
+    /// The cache is the processor component's: it is told when CR0 lets
+    /// lines be filled (CD clear) and when it is emptied.
+    extern fn cache_mode(fills: bool);
+    extern fn cache_flush();
+
+    /// Reset: the cache empty and off (CD and NW set), ET as it always
+    /// reads, and the signature in EDX.
     override fn reset() {
-        base_reset();
+        I386_reset();
         CR0 = 0x60000010;
         EDX = SIGNATURE;
+        cache_flush();
+        cache_mode(false);
     }
 
     /// POPFD loads AC and ID as well (that AC holds what was written is
     /// how a 486 is told from a 386, and ID how CPUID is found).
     override fn load_flags(v: u32, wide: bool) {
-        base_load_flags(v, wide);
+        I386_load_flags(v, wide);
         if wide { EFLAGS = (EFLAGS & 0xFFDBFFFF) | (v & 0x00240000); }
     }
 
@@ -117,6 +124,7 @@ isa I486: I386 {
                     if v[31] == 1 && v[0] == 0 { raise GP(0); }
                     if v[29] == 1 && v[30] == 0 { raise GP(0); }
                     CR0 = (v & 0xE005002F) | 0x10;
+                    cache_mode(CR0.CD == 0);
                 }
                 2 => { CR2 = v; }
                 _ => { load_cr3(v & 0xFFFFF018); }
@@ -247,10 +255,10 @@ isa I486: I386 {
     }
 
     /// The cache emptied, without and with its lines written back. The
-    /// cache holds nothing memory does not, so neither changes anything
-    /// but time (the processor component's).
-    instruction Invd { mnemonic "invd"; encoding { opcode [0x0F, 0x08]; } semantics { privileged(); } }
-    instruction Wbinvd { mnemonic "wbinvd"; encoding { opcode [0x0F, 0x09]; } semantics { privileged(); } }
+    /// cache holds nothing memory does not (it writes through), so
+    /// neither changes anything but time.
+    instruction Invd { mnemonic "invd"; encoding { opcode [0x0F, 0x08]; } semantics { privileged(); cache_flush(); } }
+    instruction Wbinvd { mnemonic "wbinvd"; encoding { opcode [0x0F, 0x09]; } semantics { privileged(); cache_flush(); } }
 
     /// What the processor is: the maker's name, then the signature and
     /// the features (none: no FPU on the chip).

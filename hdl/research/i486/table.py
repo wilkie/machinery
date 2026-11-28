@@ -92,7 +92,7 @@ def entry(k):
         'Test_al_imm8': '1', 'Test_ax_imm': '1',
         'Test_rm8_imm8': rm('a', 2, 1, BOTH), 'Test_rm8_imm8_alias': rm('a', 2, 1, BOTH), 'Test_rm_imm': rm('a', 2, 1, BOTH), 'Test_rm_imm_alias': rm('a', 2, 1, BOTH),
         'Test_rm8_r8': rm('a', 2, 1), 'Test_rm_r': rm('a', 2, 1),
-        'Wait': '1', 'Xchg_ax_r': '3', 'Xchg_rm8_r8': rm('a', 5, 3), 'Xchg_rm_r': rm('a', 5, 3), 'Xlat': '4',
+        'Wait': None, 'Xchg_ax_r': '3', 'Xchg_rm8_r8': rm('a', 5, 3), 'Xchg_rm_r': rm('a', 5, 3), 'Xlat': '4',
     }
     # (A rotate through the carry by a count: 8 to 30, here 8 and three clocks in four a place.)
     rc = '(op == ShiftOp::Rcl || op == ShiftOp::Rcr)'
@@ -103,6 +103,32 @@ def entry(k):
     if b in ('Shift_rm8_imm8', 'Shift_rm_imm8'):
         return f'(if {rc} {{ 8 + (((n & 0x1F) as u32) * 3) / 4 }} else {{ 2 }}) + (if dst.is_mem {{ 2 + {IDX("dst")} }} else {{ 0 }})'
     return T.get(b)
+
+def pick(var, cases, other):
+    """An if-chain on `var`: {value or tuple of values: expression}."""
+    out = ''
+    for k, v in cases.items():
+        ks = k if isinstance(k, tuple) else (k,)
+        out += 'if %s { %s } else ' % (' || '.join('%s == %d' % (var, x) for x in ks), v)
+    return out + '{ %s }' % other
+
+ARITH = lambda add, mul, com, div: pick('r', {(0, 4, 5): add, 1: mul, (2, 3): com}, div)
+ESC = 'if m.is_mem { ' + pick('e', {
+    0: ARITH(10, 11, 4, 73), 4: ARITH(10, 14, 4, 73), 2: ARITH(25, 23, 16, 85), 6: ARITH(27, 25, 18, 87),
+    1: pick('r', {0: 3, (2, 3): 7, 4: 44, 5: 4, 6: 67}, 3),
+    3: pick('r', {0: 10, (2, 3): 31}, 6),
+    5: pick('r', {0: 3, (2, 3): 8, 4: 131, 6: 154}, 3),
+}, pick('r', {0: 14, (2, 3): 31, 4: 85, 5: 14, 6: 174}, 31)) + ' } else { ' + pick('e', {
+    (0, 4, 6): ARITH(10, 16, 4, 73),
+    1: pick('r', {(0, 1): 4, (2, 3): 3,
+                  4: pick('m.index', {0: 6, 1: 3, 4: 4}, 8),
+                  5: pick('m.index', {(0, 6): 4}, 8),
+                  6: pick('m.index', {0: 200, 1: 260, 2: 235, 3: 260, 4: 18, 5: 100}, 3)},
+             pick('m.index', {0: 100, 1: 250, 2: 85, 3: 330, 4: 25, 5: 31}, 300)),
+    2: 5,
+    3: pick('m.index', {2: 7, 3: 17}, 3),
+    5: pick('r', {(4, 5): 4}, 3),
+}, 3) + ' }'
 
 out = ['''// Execution cycles of each 80486 instruction, from Intel's published
 // counts (the i486 column of the public "80x86 Integer Instruction Set
@@ -121,12 +147,14 @@ out = ['''// Execution cycles of each 80486 instruction, from Intel's published
 // a displacement with an immediate are here (the kinds' `ea`, bits 0 and
 // 1), and a clock a prefix. Not here: the clock when an address uses a
 // register the instruction before wrote, and anything of the cache.
+// The FPU's counts are the list's too; its instructions' own penalties
+// (a denormal, a NaN) are not here.
 // An access that crosses a dword costs 3 clocks.
 
-use i486::{I486};
+use i486dx::{I486DX};
 use alu::{AluOp};
 
-timing on I486 {''']
+timing on I486DX {''']
 missing = []
 for k in keys:
     e = entry(k)
@@ -156,6 +184,10 @@ out += [
     '    Smsw => if dst.is_mem { 3 } else { 2 };', '    Lmsw => 13;',
     '    Mov_r_cr => 4;', '    Mov_cr_r => if n == 0 { 16 } else { 4 };',
     '    Mov_r_dr => 10;', '    Mov_dr_r => 11;', '    Mov_r_tr => 4;', '    Mov_tr_r => 6;',
+    '    // The FPU, by the escape (`e`), the ModRM\'s middle field (`r`) and, in a register form, its last',
+    '    // (`m.index`). Where the list gives a range, its middle.',
+    '    Esc => ' + ESC + ';',
+    '    Wait => 1;',
     '    // A prefix is a clock (a repeat\'s is in its instruction\'s count).',
     '    SegOverride => 1;', '    SegOverrideFsGs => 1;', '    OperandSize => 1;', '    AddressSize => 1;', '    Lock => 1;',
     '    split => if conceded("aligned_time") { 0 } else if (address & 3) + width > 4 { 3 } else { 0 };',
@@ -164,5 +196,5 @@ out += [
     '}',
 ]
 print('\n'.join(out))
-if missing:
+if missing != ['Wait']:
     print('no count for: ' + ' '.join(missing), file=sys.stderr)

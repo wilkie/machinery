@@ -75,6 +75,33 @@ fn main() {
     if let Some(state) = a.get(6) {
         assert!(at386_run::resume(&mut sys, &read(state)), "the saved state loads");
     }
+    // (`AT386_KEYS`: STEP:CODE,... keys pressed at those steps; `AT386_EVERY`: the
+    // dispatcher's counts and the host's time each so many steps.)
+    if let Ok(keys) = std::env::var("AT386_KEYS") {
+        let every: u64 = std::env::var("AT386_EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(20_000_000);
+        let total: u64 = a[5].parse().expect("steps");
+        let mut keys: Vec<(u64, u8)> = keys.split(',').flat_map(|k| {
+            let (at, code) = k.split_once(':').expect("STEP:CODE");
+            let (at, code) = (at.parse::<u64>().unwrap(), u8::from_str_radix(code, 16).unwrap());
+            [(at, code), (at + 3_000_000, code | 0x80)]
+        }).collect();
+        keys.sort();
+        let (mut made, mut k, mut was, mut t, mut emu) = (0u64, 0, sys.trace_counts(), std::time::Instant::now(), sys.now() as u64);
+        while made < total {
+            let next = keys.get(k).map_or(u64::MAX, |x| x.0).min((made / every + 1) * every).min(total);
+            made += at386_run::run(&mut sys, next - made).max(1);
+            while k < keys.len() && keys[k].0 <= made { at386_run::key(&mut sys, keys[k].1); k += 1; }
+            if made % every == 0 {
+                let c = sys.trace_counts();
+                let d: Vec<u64> = c.iter().zip(was.iter()).map(|(a, b)| a - b).collect();
+                let now = sys.now() as u64;
+                println!("at {:>5} M: host {:>5} ms, machine time {:>12}, counts {:?}", made / 1_000_000, t.elapsed().as_millis(), now - emu, d);
+                was = c; t = std::time::Instant::now(); emu = now;
+            }
+        }
+        println!("{}", sys.trace_report(40));
+        return;
+    }
     let made = at386_run::run(&mut sys, a[5].parse().expect("steps"));
     // (The state first, then what was observed, as `run.mjs` asks for them:
     // gathering the observations is itself something the state holds.)

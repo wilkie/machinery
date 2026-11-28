@@ -465,7 +465,13 @@ impl<'a> Gen<'a> {
         Ok(match ty {
             Ty::UInt(_) | Ty::Enum(_) => {
                 let (_, _, name) = self.int_shape(ty).unwrap();
-                format!("{v}{name}")
+                // (A 128-bit value with its top bit set is kept as a
+                // negative number: its bits, as the unsigned one.)
+                if v < 0 && matches!(ty, Ty::UInt(128)) {
+                    format!("{}{name}", v as u128)
+                } else {
+                    format!("{v}{name}")
+                }
             }
             Ty::SInt(_) => {
                 let (_, _, name) = self.int_shape(ty).unwrap();

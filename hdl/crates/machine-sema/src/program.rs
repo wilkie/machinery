@@ -248,6 +248,7 @@ fn extend_isas(modules: &mut [Module], diagnostics: &mut [Diagnostics]) {
             None => Vec::new(),
         };
         let Decl::Isa(isa) = &mut modules[m].ast.decls[i] else { unreachable!() };
+        let base_name = isa.base.as_ref().map(|b| b.name.clone()).unwrap_or_default();
         isa.base = None;
         let (overrides, extends) = (std::mem::take(&mut isa.overrides), std::mem::take(&mut isa.extends));
         let own = std::mem::replace(&mut isa.items, inherited);
@@ -298,13 +299,13 @@ fn extend_isas(modules: &mut [Module], diagnostics: &mut [Diagnostics]) {
                         n += 1;
                         n - 1 == at || !same(x)
                     });
-                    // (An overridden fn stays, as `base_NAME`: what
-                    // stands in its place may call it. One only: the fn
-                    // it itself stood in place of is gone.)
+                    // (An overridden fn stays, as `BASE_NAME` by the
+                    // isa extended: what stands in its place may call
+                    // it. What it in turn stood in place of keeps the
+                    // name it has, by the isa before, which its body
+                    // calls it by.)
                     if let IsaItem::Fn(mut f) = old {
-                        let name = format!("base_{}", f.name.name);
-                        isa.items.retain(|x| !matches!(x, IsaItem::Fn(g) if g.name.name == name));
-                        f.name.name = name;
+                        f.name.name = format!("{base_name}_{}", f.name.name);
                         let at = isa.items.iter().position(same).expect("the item put there");
                         isa.items.insert(at + 1, IsaItem::Fn(f));
                     }

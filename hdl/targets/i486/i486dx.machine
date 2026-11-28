@@ -47,7 +47,7 @@ isa I486DX: I486 {
     override const SIGNATURE: u32 = 0x00000435;
 
     override fn reset() {
-        base_reset();
+        I486_reset();
         // (As the chip leaves it without its self-test: the control word
         // 0040h, every register a zero.)
         FCW = 0x0040; FSW = 0; FEMPTY = 0;
@@ -683,4 +683,41 @@ isa I486DX: I486 {
             if FSW.FES == 1 && CR0.NE == 1 { raise MF; }
         }
     }
+}
+
+// -- hardware vectors -------------------------------------------------------------------------
+//
+// The 386's own, as on the 486: what the 486 has differently fails here
+// as it does on `I486` (AC and ID in PUSHFD, POPFD and IRETD), and no
+// more: the 386's ESC vectors are of the traps a coprocessor's absence
+// and presence share.
+
+vectors "../../../simulators/test/i386/SingleStepTests/v1_ex_real_mode/*.MOO.gz" on I486DX {
+    format moo;
+    memory mem;
+    /// The capture rig has nothing on the I/O bus: reads float high.
+    open io = 0xFF;
+    /// Each trace starts at the jump to the instruction and ends at the
+    /// injected HLT's bus cycle, whose first clock belongs to no instruction.
+    harness_cycles 1;
+    reg cr0 = CR0;
+    reg cr3 = CR3;
+    reg eax = EAX;
+    reg ebx = EBX;
+    reg ecx = ECX;
+    reg edx = EDX;
+    reg esi = ESI;
+    reg edi = EDI;
+    reg ebp = EBP;
+    reg esp = ESP;
+    reg eip = EIP;
+    reg eflags = EFLAGS;
+    reg dr6 = DR6;
+    reg dr7 = DR7;
+    reg cs { load => CS = real_mode_segment(value, false); read => CS.selector; }
+    reg ds { load => DS = real_mode_segment(value, false); read => DS.selector; }
+    reg es { load => ES = real_mode_segment(value, false); read => ES.selector; }
+    reg fs { load => FS = real_mode_segment(value, false); read => FS.selector; }
+    reg gs { load => GS = real_mode_segment(value, false); read => GS.selector; }
+    reg ss { load => SS = real_mode_segment(value, true); read => SS.selector; }
 }

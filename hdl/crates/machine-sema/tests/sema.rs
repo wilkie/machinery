@@ -2413,11 +2413,11 @@ fn an_isa_extends_another() {
     assert_codes(&format!("{base}\nisa E: Nowhere {{ }}"), &["E1002"]);
     assert_codes(&format!("{base}\nisa A: B {{ }}\nisa B: A {{ }}"), &["E1013"]);
     assert_codes(&isa("override fn f() -> u8 { return 1; }"), &["E0001"]);
-    // What an override stands in place of is `base_NAME` to it: the
-    // base's only, one step back.
-    assert_codes(&ext("E", "override fn by() -> u8 { return base_by() + 1; }"), &[]);
-    assert_codes(&ext("E", "fn f() -> u8 { return base_by(); }"), &["E1000"]);
-    assert_codes(&format!("{}\nisa G: E {{ override fn by() -> u8 {{ return base_by() + 1; }} }}", ext("E", "override fn by() -> u8 { return base_by() + 1; }")), &[]);
+    // What an override stands in place of is `BASE_NAME` to it, by the
+    // isa extended; an override of an override still finds the first.
+    assert_codes(&ext("E", "override fn by() -> u8 { return T_by() + 1; }"), &[]);
+    assert_codes(&ext("E", "fn f() -> u8 { return T_by(); }"), &["E1000"]);
+    assert_codes(&format!("{}\nisa G: E {{ override fn by() -> u8 {{ return E_by() + T_by(); }} }}", ext("E", "override fn by() -> u8 { return T_by() + 1; }")), &[]);
     // An extension of an extension.
     assert_codes(&format!("{}\nisa G: E {{ override fn by() -> u8 {{ return 3; }} }}", ext("E", "override fn by() -> u8 { return 2; }")), &[]);
 }

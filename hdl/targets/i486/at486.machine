@@ -1,10 +1,13 @@
 // An AT-style 80486 board: the 386 AT's devices and buses
 // (`targets/i386/board.machine`) with a 486 in the socket
-// (`research/i486`). As yet a 486SX2-66 whose cache holds everything: an
-// access to system memory costs no bus time (a hit), and the rest goes
-// to the local bus at 33 MHz as the 386's does at 25.
+// (`research/i486`): a 486DX2-66. System memory goes through its cache
+// (8 KB, four ways, 16-byte lines): a hit costs no bus time, a miss a
+// burst that fills the line; the rest goes to the local bus at 33 MHz as
+// the 386's does at 25. Under `memory: direct` (every profile but
+// `reference`) the processor's handlers are bypassed and with them the
+// cache: every access to system memory is a hit there.
 
-use i486::{I486};
+use i486dx::{I486DX};
 use isabus::{Space, BusSize, IsaBus, IrqLines};
 use pc::{Pic8259, Pit8254, Dma8237, Mc146818, Kbc8042, Fdc765, Wd1003, PostCard};
 use vga::{Vga};
@@ -35,6 +38,16 @@ bus CacheBus486 {
             wait until ready;
         }
     }
+    /// A line filled: a burst of four transfers on the 33 MHz bus, two
+    /// clocks of it for the first and one for each other (ten of the
+    /// processor's). The dword asked for is what comes back.
+    transaction fill(space: Space, addr: u32, be: u4) -> (data: u32) {
+        Master {
+            cycle { } cycle { } cycle { } cycle { } cycle { }
+            cycle { } cycle { } cycle { } cycle { } cycle { }
+            wait until ready;
+        }
+    }
 }
 
 /// What the cache holds: system memory (below the adapters' space, and
@@ -46,7 +59,7 @@ unit Cached486(a: u32) -> bool { return a <= 0x09FFFF || (a >= 0x100000 && a <= 
 /// dword at a time; an access that crosses a dword boundary is two
 /// transfers.
 component Cpu486 {
-    isa I486;
+    isa I486DX;
     ports {
         bus local: LocalBus386::Master;
         bus cache: CacheBus486::Master;
@@ -63,6 +76,49 @@ component Cpu486 {
         state code_addr: u32 = 0;
         state code_valid: bool = false;
 
+        // The cache: 128 sets of four lines of 16 bytes. A line's tag is
+        // its address above the set (bits 31:11) and one, 0 for a line
+        // that holds nothing; each set's three bits say which way was
+        // used least lately, as the 486 keeps them.
+        state tags: [u32; 512];
+        state lru: [u8; 128];
+        /// CR0.CD clear: a miss fills a line. Set, the lines held still
+        /// answer, and nothing is filled.
+        state filling: bool = false;
+        /// Reads of system memory the cache answered, lines filled, and
+        /// reads made on the bus with the cache off (for the host to see).
+        state cache_hits: u64 = 0;
+        state cache_fills: u64 = 0;
+        state cache_off: u64 = 0;
+
+        on cache_mode(fills: bool) { filling = fills; }
+        on cache_flush() { for i in 0..512 { tags[i as u32] = 0; } }
+
+        /// Way `w` of set `s` was used.
+        fn used(s: u32, w: u32) {
+            let b = lru[s];
+            lru[s] = if w == 0 { b | 3 } else if w == 1 { (b | 1) & 0xFD } else if w == 2 { (b & 0xFE) | 4 } else { b & 0xFA };
+        }
+        /// Whether the cache holds the line of `a`; a miss fills it when
+        /// `fill` (into an empty way, else the one used least lately).
+        fn held(a: u32, fill: bool) -> bool {
+            let s = (a >> 4) & 127;
+            let tag = (a >> 11) + 1;
+            for w in 0..4 {
+                if tags[s * 4 + (w as u32)] == tag { used(s, w as u32); return true; }
+            }
+            if !fill { return false; }
+            let b = lru[s];
+            let mut way: u32 = if b[0] == 0 { (if b[1] == 0 { 0 } else { 1 }) } else { (if b[2] == 0 { 2 } else { 3 }) };
+            let mut found = false;
+            for w in 0..4 {
+                if !found && tags[s * 4 + (w as u32)] == 0 { way = w as u32; found = true; }
+            }
+            tags[s * 4 + way] = tag;
+            used(s, way);
+            return false;
+        }
+
         on intr() -> bool { return intr_line; }
         on reset_line() -> bool { return reset_pin; }
         on reset { code_valid = false; }
@@ -71,12 +127,25 @@ component Cpu486 {
         fn gate(a: u32) -> u32 { return if a20_gate { a } else { a & 0xFFEFFFFF }; }
         on mem.address(addr: u32) -> u32 { return gate(addr); }
 
+        /// A read of system memory: a hit in no time; a miss a line's
+        /// fill, or with the cache off a bus cycle like any other.
         fn bus_read(space: Space, a: u32, be: u4) -> u32 {
-            if space == Space::Mem && Cached486(a) { return cache.read(space: space, addr: a, be: be).data; }
+            if space == Space::Mem && Cached486(a) {
+                if held(a, filling) { cache_hits = cache_hits + 1; return cache.read(space: space, addr: a, be: be).data; }
+                if filling { cache_fills = cache_fills + 1; return cache.fill(space: space, addr: a, be: be).data; }
+                cache_off = cache_off + 1;
+            }
             return local.read(space: space, addr: a, be: be).data;
         }
+        /// A write of system memory goes through to the bus by the write
+        /// buffers, which cost the processor nothing here; a line held
+        /// has been used.
         fn bus_write(space: Space, a: u32, be: u4, data: u32) {
-            if space == Space::Mem && Cached486(a) { cache.write(space: space, addr: a, be: be, data: data); return; }
+            if space == Space::Mem && Cached486(a) {
+                let _ = held(a, false);
+                cache.write(space: space, addr: a, be: be, data: data);
+                return;
+            }
             local.write(space: space, addr: a, be: be, data: data);
         }
 
@@ -158,14 +227,42 @@ component Ram486 {
             if be[3] == 1 { cells[a + 3] = (data >> 24) as u8; }
         }
         on fast.read(space: Space, addr: u32, be: u4) -> (data: u32, wait: u8) { return (data: get(addr), wait: 0); }
+        on fast.fill(space: Space, addr: u32, be: u4) -> (data: u32, wait: u8) { return (data: get(addr), wait: 0); }
         on fast.write(space: Space, addr: u32, be: u4, data: u32) -> (wait: u8) { put(addr, be, data); return (wait: 0); }
         on port.read(space: Space, addr: u32, be: u4) -> (data: u32, wait: u8) { return (data: get(addr), wait: 0); }
         on port.write(space: Space, addr: u32, be: u4, data: u32) -> (wait: u8) { put(addr, be, data); return (wait: 0); }
     }
 }
 
-/// A 486 AT with a VGA: `At386Vga`'s devices with a 486SX2-66 (a 66 MHz
-/// core on a 33 MHz bus).
+/// The cells of `CacheOn486`.
+unit CacheOnRom(a: u32) -> u8 {
+    let rom: [u8; 32] = [0x55, 0xAA, 0x01, 0x0F, 0x20, 0xC0, 0x66, 0x25, 0xFF, 0xFF, 0xFF, 0x9F, 0x0F, 0x22, 0xC0, 0xCB,
+                         0x2E, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    return if (a & 0x1FF) < 32 { rom[a & 0x1F] } else { 0 };
+}
+
+/// What a 486 board's BIOS does in its setup and the free BIOS here does
+/// not: turns the processor's cache on. An option ROM of 512 bytes that
+/// the BIOS finds in its scan and calls, which clears CR0's CD and NW and
+/// returns:
+///
+///     55 AA 01              the signature, one block of 512 bytes
+///     0F 20 C0              mov eax, cr0
+///     66 25 FF FF FF 9F     and eax, 9FFFFFFFh
+///     0F 22 C0              mov cr0, eax
+///     CB                    retf
+///     2E                    (the checksum)
+component CacheOn486 {
+    ports { bus port: LocalBus386::Slave; }
+    model {
+        on port.read(space: Space, addr: u32, be: u4) -> (data: u32, wait: u8) {
+            return (data: concat(CacheOnRom(addr + 3), CacheOnRom(addr + 2), CacheOnRom(addr + 1), CacheOnRom(addr)), wait: 2);
+        }
+    }
+}
+
+/// A 486 AT with a VGA: `At386Vga`'s devices with a 486DX2-66 (a 66 MHz
+/// core on a 33 MHz bus, the FPU on the chip).
 system At486Vga {
     clock osc: 14.31818 MHz;
     clock cpu_clk: 66 MHz;
@@ -182,6 +279,7 @@ system At486Vga {
     component cpu: Cpu486 @ cpu_clk;
     component ram: Ram486;
     component rom: Rom386;
+    component cache_on: CacheOn486;
     component atbus: AtBus386;
     component pic1: Pic8259;
     component pic2: Pic8259;
@@ -207,6 +305,7 @@ system At486Vga {
         master atbus.mem;
         slave ram.port @ mem 0x000000..=0x09FFFF, mem 0x100000..=0x3FFFFF;
         slave rom.port @ mem 0xF0000..=0xFFFFF, mem 0xFFFF0000..=0xFFFFFFFF;
+        slave cache_on.port @ mem 0xD0000..=0xD01FF;
         slave atbus.local;
     }
 
@@ -258,9 +357,17 @@ system At486Vga {
     wire cpu.a20_gate = kbc.a20;
     wire cpu.reset_pin = kbc.cpu_reset;
 
-    // The 386 AT's profiles (which see for what each concedes), and its
-    // claims between them, here borne out by this machine's corpus
-    // (`corpus/omf486.corpus`).
+    // The 386 AT's profiles (which see for what each concedes; the
+    // comments beside the claims below are that machine's). The claims
+    // are this machine's, as its corpus bears them out
+    // (`corpus/omf486.corpus`: One Must Fall through a fight, stretches
+    // of 8 M instructions, some forty frames): `blocks` a frame within 5
+    // rows of `jit`'s; `lazy` within 64 cells of `blocks`'s but for up to
+    // twenty frames of a stretch (the worst 1,940 cells, 4%); `loose`
+    // within 1,024 cells of `trusting`'s but for up to twelve (the worst
+    // 20,522, half the picture: a change of screens a frame apart), and
+    // its samples the same but for one write. The looser claims are
+    // loose: a fight is timed, and these profiles give up time.
     /// The reference: the model as described (the processor's own bus
     /// behaviour, devices at every access). What "exact" is measured
     /// against (SPEC 12, "Fidelity").
@@ -286,7 +393,7 @@ system At486Vga {
         // From a state both start in, over a short stretch, it draws and
         // plays the same but for a line of a frame now and then.
         keeps of jit { picture: free; sound: free; fm: equal; ram: free; time: free;
-            local { picture: within 2 rows; sound: equal; } } }
+            local { picture: within 5 rows; sound: equal; } } }
     /// As `blocks`, with video memory as DOSBox keeps it: a write to it does
     /// not first bring the VGA's beam up to the present (lines drawn after
     /// show it, as DOSBox draws lines at its own events), registers still
@@ -300,7 +407,7 @@ system At486Vga {
         // three frames of a stretch (a screen being redrawn: a band of it
         // a frame early or late, 10% of the picture at worst).
         keeps of blocks { picture: within 24 rows shifted 1 but 4%; sound: equal; fm: equal; ram: equal; time: equal;
-            local { picture: within 64 cells shifted 1 but 3; } } }
+            local { picture: within 64 cells shifted 1 but 20; } } }
 
     /// As `lazy`, and a device is not brought up to the present before an
     /// access when it was less than 10 microseconds ago: a register is
@@ -345,7 +452,7 @@ system At486Vga {
         // `trusting`'s at most two frames away, by up to 975 cells of
         // 43,200 (2.3%).
         keeps of trusting { picture: free; sound: free; fm: free; ram: free; time: free;
-            local { picture: within 1024 cells shifted 2; sound: equal; fm: equal but 4; } } }
+            local { picture: within 1024 cells shifted 2 but 12; sound: equal but 1; fm: equal but 4; } } }
 
     observe {
         picture = vga.frame by 720 in 8 at vga.frames;

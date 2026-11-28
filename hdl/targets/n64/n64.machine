@@ -1254,21 +1254,151 @@ component N64Dp {
             write_dot(at);
             if mode(5) { store_depth(at, z); }
         }
-        /// One dot of a copy-mode span: the texel as texture memory has it
-        /// (16 bits), kept out where its alpha bit is clear and the compare is on.
-        fn copy_dot(at: u32, s: i32, t: i32) {
-            let tn = tile_now;
-            let ss = shifted(s, tf(tn, 0, 4)) - (ts(tn, 44) << 3);
-            let st = shifted(t, tf(tn, 10, 4)) - (ts(tn, 32) << 3);
-            let s0 = masked(ss >> 5, tf(tn, 4, 4), tf(tn, 8, 1) == 1);
-            let t0 = masked(st >> 5, tf(tn, 14, 4), tf(tn, 18, 1) == 1);
-            if mode(47) { palette(entry(tn, s0, t0), 0); for c in 0..4 { fetched[c] = quad[c as u32]; } } else { fetch(tn, s0, t0 & 0xFF, s0); }
-            if mode(0) && fetched[3] == 0 { return; }
-            let fa: u32 = ci_addr + at * 2;
-            let v: i32 = ((fetched[0] & 0xF8) << 8) | ((fetched[1] & 0xF8) << 3) | ((fetched[2] & 0xF8) >> 2) | (if fetched[3] != 0 { 1 } else { 0 });
-            wr16(fa, v as u16);
-            hid_set(fa >> 1, if (v & 1) == 1 { 3 } else { 0 });
+        // -- copy mode ----------------------------------------------------------------
+        //
+        // 64 bits of texture a step, written a byte at a time: four 16-bit
+        // texels, or eight bytes made of four 4- or 8-bit ones (each said
+        // twice). The step's four texels are found in texture memory as its
+        // four words fall there, by their place in a 64-bit word, the upper
+        // half standing in where an address runs past the lower.
+        fn banked(a: i32, b: i32, c: i32, d: i32, bank: i32) -> i32 {
+            if (a & 3) == bank { return a & 0x3FF; }
+            if (b & 3) == bank { return b & 0x3FF; }
+            if (c & 3) == bank { return c & 0x3FF; }
+            if (d & 3) == bank { return d & 0x3FF; }
+            return 0;
         }
+        /// A texel's byte for the picture, from the word it is in and which
+        /// nibble of the word it starts at.
+        fn copy_byte(word: i32, nibble: i32, format: i32, size: i32, tn: u32) -> i32 {
+            if size == 0 {
+                let n: i32 = (word >> (((nibble ^ 3) << 2) as u5)) & 15;
+                if format == 2 { return (tf(tn, 20, 4) << 4) | n; }
+                if format == 3 { let v: i32 = (n << 4) | n; return (v & 0xE0) | ((v & 0xE0) >> 3) | ((v & 0xC0) >> 6); }
+                return (n << 4) | n;
+            }
+            if size == 1 {
+                let hi: i32 = ((nibble ^ 3) | 1) << 2;
+                if format == 3 { let n: i32 = (word >> (hi as u5)) & 15; return (n << 4) | n; }
+                return (((word >> (hi as u5)) & 15) << 4) | ((word >> ((hi & -5) as u5)) & 15);
+            }
+            return (word >> 8) & 0xFF;
+        }
+        /// A step's 64 bits for coordinates (divided, 16 bits each), into `quad[0]` (high) and `quad[1]`.
+        fn copy_words(tn: u32, s_in: i32, t_in: i32) {
+            let format = tf(tn, 53, 3);
+            let size = tf(tn, 51, 2);
+            let tlut = mode(47);
+            let ms = tf(tn, 4, 4);
+            let s0: i32 = (shifted(s_in, tf(tn, 0, 4)) - (ts(tn, 44) << 3)) >> 5;
+            let t: i32 = masked((shifted(t_in, tf(tn, 10, 4)) - (ts(tn, 32) << 3)) >> 5, tf(tn, 14, 4), tf(tn, 18, 1) == 1);
+            let unit: u5 = if size == 1 || format == 1 { 1 } else if size >= 2 { 2 } else { 0 };
+            let base: i32 = ((((tf(tn, 41, 9) * t) & 0x1FF) + tf(tn, 32, 9)) << 4);
+            let swap: i32 = if (t & 1) == 1 { 8 } else { 0 };
+            // (Places in nibbles: the four texels', and for YUV the pair's.)
+            for k in 0..4 {
+                let sk: i32 = masked(s0 + (k as i32), ms, tf(tn, 8, 1) == 1);
+                far[k] = (sk << unit) & 0x1FFF;
+            }
+            let a: i32 = ((base + far[0]) & 0x1FFF) ^ swap;
+            let bhi: i32 = ((base + far[1]) & 0x1FFF) ^ swap;
+            let c: i32 = ((base + far[2]) & 0x1FFF) ^ swap;
+            let dhi: i32 = ((base + far[3]) & 0x1FFF) ^ swap;
+            let blow: i32 = if format == 1 { ((((base + far[0]) & 0x1FFF) + ((far[1] - far[0]) << 1)) & 0x1FFF) ^ swap } else { bhi };
+            let dlow: i32 = if format == 1 { ((((((base + far[0]) & 0x1FFF) + ((far[1] - far[0]) << 1)) & 0x1FFF) + far[3] - far[0]) & 0x1FFF) ^ swap } else { dhi };
+            for n in 0..4 { loaded[n] = tm16(banked(a >> 2, blow >> 2, c >> 2, dlow >> 2, n as i32)); }
+            let wa: i32 = loaded[((a >> 2) & 3) as u2];
+            let wb: i32 = loaded[((blow >> 2) & 3) as u2];
+            let wc: i32 = loaded[((c >> 2) & 3) as u2];
+            let wd: i32 = loaded[((dlow >> 2) & 3) as u2];
+            let mut ua: i32 = 0; let mut ub: i32 = 0; let mut uc: i32 = 0; let mut ud: i32 = 0;
+            if tlut {
+                // (Each texel's palette entry: its own word of the entry's four.)
+                ua = tm16(0x400 | (palette_index(wa, a & 3, tn) << 2));
+                ub = tm16(0x400 | (palette_index(wb, blow & 3, tn) << 2) | 1);
+                uc = tm16(0x400 | (palette_index(wc, c & 3, tn) << 2) | 2);
+                ud = tm16(0x400 | (palette_index(wd, dlow & 3, tn) << 2) | 3);
+            } else {
+                for n in 0..4 { loaded[n] = tm16(0x400 | banked(a >> 2, bhi >> 2, c >> 2, dhi >> 2, n as i32)); }
+                ua = loaded[((a >> 2) & 3) as u2]; ub = loaded[((bhi >> 2) & 3) as u2];
+                uc = loaded[((c >> 2) & 3) as u2]; ud = loaded[((dhi >> 2) & 3) as u2];
+            }
+            let size_now: i32 = if tlut { 2 } else { size };
+            let format_now: i32 = if tlut { if mode(46) { 3 } else { 0 } } else { format };
+            let large = format_now == 1 || (format_now == 0 && size_now == 3);
+            let va: i32 = if tlut { ua } else if large { wa } else if (a & 0x1000) != 0 { ua } else { wa };
+            let vb: i32 = if tlut { ub } else if large { wb } else if (blow & 0x1000) != 0 { ub } else { wb };
+            let vc: i32 = if tlut { uc } else if large { wc } else if (c & 0x1000) != 0 { uc } else { wc };
+            let vd: i32 = if tlut { ud } else if large { wd } else if (dlow & 0x1000) != 0 { ud } else { wd };
+            quad[1] = (vc << 16) | vd;
+            if size_now == 2 { quad[0] = (va << 16) | vb; }
+            else {
+                quad[0] = (copy_byte(va, a & 3, format_now, size_now, tn) << 24) | (copy_byte(vb, blow & 3, format_now, size_now, tn) << 16)
+                    | (copy_byte(vc, c & 3, format_now, size_now, tn) << 8) | copy_byte(vd, dlow & 3, format_now, size_now, tn);
+            }
+        }
+        fn palette_index(word: i32, nibble: i32, tn: u32) -> i32 {
+            if tf(tn, 51, 2) == 0 { return (tf(tn, 20, 4) << 4) | ((word >> (((nibble ^ 3) << 2) as u5)) & 15); }
+            let low: i32 = ((nibble & 2) ^ 2) << 2;
+            return ((if low != 0 { (word >> 12) & 15 } else { (word >> 4) & 15 }) << 4) | ((word >> (low as u5)) & 15);
+        }
+        /// A line of a copy-mode span: eight bytes a step from the major
+        /// edge's end, each kept out where the alpha compare says (a 16-bit
+        /// texel's low bit; an 8-bit one against the blend colour's alpha, or
+        /// against noise).
+        fn copy_line(j: u32) {
+            let left: i32 = span_left[j] as i32;
+            let right: i32 = span_right[j] as i32;
+            let from: i32 = if flipped { left } else { right };
+            let to: i32 = if flipped { right } else { left };
+            let step: i32 = if flipped { 1 } else { -1 };
+            let bpp: i32 = if ci_size == 0 { 1 } else { 1 << ((ci_size - 1) as u5) };
+            let per: i32 = if ci_size == 0 { 8 } else { 16 >> (ci_size as u5) };
+            let row: i32 = (ci_width as i32) * (j as i32);
+            let mut ptr: i32 = (ci_addr as i32) + (if ci_size == 0 { row + from } else { ((row + from) << (ci_size as u5)) >> 1 });
+            let end_ptr: i32 = (ci_addr as i32) + (if ci_size == 0 { row + to } else { ((row + to) << (ci_size as u5)) >> 1 });
+            for q in 4..7 { cur[q] = span_at[j * 8 + (q as u32)]; }
+            let mut n: i32 = 0;
+            while n <= right - left {
+                divide_st(cur[4] >> 16, cur[5] >> 16, cur[6] >> 16);
+                copy_words(tile_now, held16(dv_s), held16(dv_t));
+                let drawn = ci_size == 2 || ci_size == 1;
+                let hi: u32 = if drawn { quad[0] as u32 } else { 0 };
+                let lo: u32 = if drawn { quad[1] as u32 } else { 0 };
+                let mut keep: u8 = 0xFF;
+                if mode(0) {
+                    keep = 0;
+                    if ci_size == 2 {
+                        keep = (if (hi >> 16) & 1 == 1 { 0xC0 } else { 0 }) | (if hi & 1 == 1 { 0x30 } else { 0 }) | (if (lo >> 16) & 1 == 1 { 0x0C } else { 0 }) | (if lo & 1 == 1 { 3 } else { 0 });
+                    } else if ci_size == 1 {
+                        let th: i32 = if mode(1) { random() & 0xFF } else { chan(blend_color, 3) };
+                        let t1: i32 = if mode(1) { ((th & 3) << 6) | (th >> 2) } else { th };
+                        let t2: i32 = if mode(1) { ((th & 15) << 4) | (th >> 4) } else { th };
+                        let t3: i32 = if mode(1) { ((th & 0x3F) << 2) | (th >> 6) } else { th };
+                        keep = (if ((lo >> 24) & 0xFF) as i32 >= th { 0xC0 } else { 0 }) | (if ((lo >> 16) & 0xFF) as i32 >= t1 { 0x30 } else { 0 })
+                            | (if ((lo >> 8) & 0xFF) as i32 >= t2 { 0x0C } else { 0 }) | (if (lo & 0xFF) as i32 >= t3 { 3 } else { 0 });
+                    }
+                }
+                let mut count: i32 = if flipped { end_ptr - ptr + bpp } else { ptr - end_ptr + bpp };
+                if count > 8 { count = 8; }
+                let mut k: i32 = 7;
+                let mut at: i32 = ptr;
+                while count > 0 {
+                    if ((keep >> (k as u3)) & 1) == 1 {
+                        let b: u8 = (if k >= 4 { hi >> (((k - 4) << 3) as u5) } else { lo >> ((k << 3) as u5) }) as u8;
+                        wr8(at as u32, b);
+                        if (at & 1) == 1 { hid_set((at as u32) >> 1, if (b & 1) == 1 { 3 } else { 0 }); }
+                    }
+                    k = k - 1;
+                    at = at + step;
+                    count = count - 1;
+                }
+                for q in 4..7 { cur[q] = cur[q] + inc[q]; }
+                ptr = ptr + (if flipped { 8 } else { -8 });
+                n = n + per;
+            }
+        }
+
         // -- the coordinates on their way to a texel -------------------------------------
         //
         // s, t and w as stepped are divided (s and t by w, where the mode has
@@ -1409,16 +1539,17 @@ component N64Dp {
             let step: i32 = if flipped { 1 } else { -1 };
             let lod = uses_lod();
             for q in 0..8 {
-                let d: i32 = if q == 7 { if mode(2) { 0 } else { dx[q] } } else if copy && q >= 4 { (dx[q] & -32) >> 2 } else { dx[q] & -32 };
+                let d: i32 = if q == 7 { if mode(2) { 0 } else { dx[q] } } else { dx[q] & -32 };
                 inc[q] = if flipped { d } else { 0 - d };
             }
             let mut y: i32 = first_line;
             while y <= last_line {
                 let j: u32 = (y & 0x3FF) as u32;
-                if span_valid[j] == 1 {
+                if span_valid[j] == 1 && copy { copy_line(j); }
+                else if span_valid[j] == 1 {
                     let left: i32 = span_left[j] as i32;
                     let right: i32 = span_right[j] as i32;
-                    if !copy { cover_line(j); }
+                    cover_line(j);
                     let from: i32 = if flipped { left } else { right };
                     let raw: i32 = if flipped { from - span_edge[j] } else { span_edge[j] - from };
                     let away: i32 = if raw == 0 { 0 } else { raw & 0xFFF };
@@ -1434,10 +1565,7 @@ component N64Dp {
                     tile_b = (tile_now + 1) & 7;
                     while n <= length {
                         let place: u32 = ci_width * j + ((x & 0x3FF) as u32);
-                        if copy {
-                            copy_dot(place, cur[4] >> 16, cur[5] >> 16);
-                            for q in 4..7 { cur[q] = cur[q] + inc[q]; }
-                        } else if kind == 0 {
+                        if kind == 0 {
                             let at_end = n == length;
                             let pre = n == length - 1;
                             // The next dot's coordinates: along the span, or the next line's first.

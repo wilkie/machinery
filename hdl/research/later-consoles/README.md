@@ -102,6 +102,9 @@ to describe a rasteriser that a host GPU can run. The last is a
 research question of its own (a profile whose backend is a shader) and
 the most interesting thing the machine asks.
 
+(Taken up 2026-11-27: `research/n64`, and SPEC 7.1 and 12.4. Units
+are now written as shader code and checked against the Rust.)
+
 ## Order
 
 Game Boy, NES, then the SNES when two unrelated clocks and two lazy

@@ -25,6 +25,12 @@ use machine_sema::Checked;
 
 pub use gen::GenError;
 pub use gen::BulkReport;
+pub use gen::shader::{checking as shader_checking, vectors_test as shader_vectors_test, Shader};
+
+/// The units named, and all they call, as WGSL (SPEC 7.1).
+pub fn generate_shader(checked: &Checked, units: &[String]) -> Result<Shader, GenError> {
+    gen::shader::generate(&checked.program, &checked.hir, units)
+}
 
 /// Generate the interpreter crate source for the isa named `isa_name`.
 pub fn generate_isa(checked: &Checked, isa_name: &str) -> Result<String, GenError> {

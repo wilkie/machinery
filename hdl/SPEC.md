@@ -342,6 +342,67 @@ Units are the main sharing mechanism between levels: the same `AluFlags<8>` is
 called from the ISA semantics (emulator) and from the execute unit's `rtl`
 (simulator). Generated code is one Rust function either way.
 
+### 7.1 Units as shader code
+
+A unit is a pure function of its arguments, so it can be made where a
+host has it made a million times at once: a rasteriser's pixel from its
+inputs, a scan-out filter, a colour from a palette. `machine shader`
+writes units as WGSL functions that give, bit for bit, what the
+generated Rust functions give:
+
+```
+machine shader --unit RdpPixel,Alu<8> --out <dir> <file.machine>...
+```
+
+writes `units.wgsl`: the units named (a generic unit by its instance)
+and every unit they call. The description is one; the reference runs
+the Rust, a host's graphics processor the WGSL.
+
+What is written:
+
+- integers of up to 32 bits: an unsigned one as a `u32` kept below its
+  width, a signed one as an `i32` kept sign-extended, the way the Rust
+  keeps them in their native types. Arithmetic wraps and is brought back
+  to the declared width; a shift by the width or more leaves nothing (a
+  signed right shift, the sign);
+- `bool`s; enums (their values, as `u32`s); bundles and tuples
+  (structs); arrays, tables of constants among them;
+- a unit's statements: locals, assignment (to a bit or a run of bits
+  too), `if`, `match`, `for`, `while`, `loop`, `return`. An `if` or a
+  `match` used for its value is made a statement that sets a variable.
+
+What is not: an integer wider than 32 bits (WGSL has none of 64: the
+unit is refused, with the width it needed), a union. A unit touches no
+state, so nothing else arises.
+
+Two things differ by nature and are not the unit's result: an `assert`
+is not made, and arguments a unit does not take (an index past a
+table's end, a value no enum has) stop the Rust and do not stop the
+shader.
+
+**The check.** That the two renderings agree is tested, not assumed,
+as the x87's units were against a host's FPU:
+
+```
+machine shader --unit ... --out <dir> --check <crate> [--count N] <files>
+```
+
+also writes `check.wgsl` (the units, and for each a compute entry that
+makes it over a buffer of arguments) and `shader_vectors.rs` (a Rust
+test for the crate holding the same units: it draws arguments, each at
+its least, its most and alternating bits, then N at random, and writes
+them with what the Rust gave). `bench/shader/check.sh` runs both, the
+shader in a headless browser's WebGPU on its software adapter, and
+compares every word. A value in an argument's or the result's place may
+be a bundle, a tuple or a small array: it is passed word by word.
+Random arguments find a difference that is common; one that needs a
+particular value (a rounding constant off by one changed 6 results in
+4,099) wants the unit's own `test` blocks beside it.
+
+This is the first piece of a larger design (section 12.4): pixels made
+by a host's graphics processor from the description that the reference
+makes them from.
+
 ## 8. Components
 
 ```
@@ -2588,6 +2649,98 @@ Jetpack's, in one stretch where it changes screens, differ in 3%, 5% and
 10%: a band of the new screen a frame early or late. `lazy` claims that:
 `local { picture: within 64 cells shifted 1 but 3; }`.
 
+### 12.4 Work made by the host's graphics processor (proposed)
+
+Not implemented beyond section 7.1. What a machine whose picture is
+computed a pixel at a time by programmable hardware (the N64's
+rasteriser; the PlayStation's; the SNES's mode 7 to a lesser degree)
+asks of the language, so that one description gives the exact
+simulator and the fast emulator and the two can be compared. The
+design's reasons and its order of work are in `research/n64`.
+
+**A kernel over pixels.** An instruction already says a repeat's body
+once and lets a profile make it in bulk (`repeat: bulk`, section 12). The same for a
+rasteriser: a `kernel` in a model's body names what is made for each
+element of a set, in an order, of units alone, and declares what it
+reads and writes:
+
+```
+kernel span(y: u16, x0: u16, x1: u16, s: SpanState) for x in x0..x1 ordered {
+    reads  texels, frame[y, x], depth[y, x];
+    writes frame[y, x], depth[y, x];
+    let p = RdpPixel(mode, Texel(texels, s, x), Shade(s, x), frame[y, x]);
+    if DepthPasses(s, x, depth[y, x]) { frame[y, x] = p; depth[y, x] = Depth(s, x); }
+}
+```
+
+`ordered` says that where two elements touch the same cell the later
+one sees the earlier one's write (two triangles over one pixel);
+without it they may be made in any order. The reference makes a kernel
+as a loop, element by element. A profile with `kernels: host` hands
+them to the host: collected until something must see their result,
+then made by a compute shader, the order kept where cells are shared
+(by tile, primitives in order within each: the way exact rasterisers
+on graphics processors work). The units are written by section 7.1; a
+kernel that calls a unit 7.1 refuses is made by the Rust loop, and the
+build says so.
+
+**A memory with a second home.** The N64's framebuffer is ordinary
+RAM, which programs read back and write. A `mem` that kernels write
+may live on the host:
+
+```
+mem rdram: [u8; 0x800000] { direct: ..., host: lazy };
+```
+
+`host: lazy` lets a profile keep ranges of it on the graphics
+processor while kernels are the only ones touching them. A read or a
+write by anything else brings the range back first (as a write to a
+page with recorded code ends its runs, section 12), and a kernel's
+write sends it out again. It is `derived` state in spirit (section
+8.3c): where the bytes are is the emulator's business, what they are
+is the description's. The saved state holds the bytes, wherever they
+were.
+
+**More than one processor.** A system has one processor today. The
+N64 has two, one starting and stopping the other through a register;
+both are isas, both want the translated core. A `system` names several
+`processor` components; each has its own clock and its own runs, and
+they are stepped as devices are caught up: to the next time one of
+them touches what another can see.
+
+**A program replaced by what it does, under a contract.** The second
+processor runs microcode that games load from a small set of
+libraries. An emulator that recognises one and does its work directly
+(high-level emulation) is far faster, and is a concession like any
+other (section 12.1), to be stated and checked the same way:
+
+```
+substitute Fast3D for rsp when loaded(text: 0x3A1CBAC3, data: 0xD5D68B1F) {
+    keeps of rsp { rdp_commands: equal; audio: equal; }
+    on run(task: RspTask) { ... }      // model code: the display list walked directly
+}
+profile fast { ... concede: microcode; }
+```
+
+`loaded` is what the processor's memory must hold for the substitute to
+be taken (a hash of the microcode as written into it); anything else
+runs on the described processor, in every profile. `keeps of` is what
+the substitute owes: here, the commands that reach the rasteriser and
+the samples that reach the sound interface, entry for entry. The
+corpus (section 12.3) runs both from the same saved states and
+compares, as it compares `loose` with `trusting`. A profile that goes
+further (triangles handed to the host's own rasteriser at any
+resolution, not the hardware's pixels) owes `picture: free` or a
+measure of its own, and says so: what it gives up is then a number
+measured against the described hardware, not a matter of taste.
+
+**Exact to what.** The reference for such a machine is exact in its
+instruction sets, its registers and the pixels its rasteriser makes;
+its timing to the cycle is not known in the way the 386's or the
+6502's is, and section 12.1's claims are made of what is known. A
+description would mark timing it does not vouch for, and observables
+that depend on it would then be compared `free`.
+
 ## 13. Verification
 
 Built into the language and the compiler:
@@ -2707,7 +2860,7 @@ A Rust workspace in `hdl/`:
 | `machine-derive` | decode tables, assembler/disassembler tables, timing derivation, docs |
 | `machine-verify` | test runner, conformance harness generation |
 | `machine-runtime` | library the generated code links against: clocks and scheduler, bus tracing, fault reporting, state snapshot/diff |
-| `machine-cli` | `machine build|check|fmt|test|doc` |
+| `machine-cli` | `machine build|check|fmt|test|doc|shader` (`shader`: units as WGSL, section 7.1) |
 
 Generated code is Rust source, compiled by `cargo` into a crate per
 `system` × `profile`. Native first; `wasm32` with TypeScript bindings is a

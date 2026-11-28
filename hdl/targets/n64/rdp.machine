@@ -1,0 +1,109 @@
+// The N64's rasteriser (the RDP), a pixel at a time: the first of it, as
+// units. A unit is a pure function, so these are written twice from this
+// one description: as Rust, which the reference runs, and as shader code
+// (`machine shader`, SPEC 7.1), which a host's graphics processor runs
+// for a frame's pixels at once. `bench/shader/check.sh` makes both over
+// the same arguments and compares what they give, bit for bit.
+//
+// The arithmetic is the hardware's as the software references have it
+// (the colour combiner's nine-bit inputs with their odd sign, its clamp,
+// the blender's five-bit weights): written here from memory of those
+// sources, and to be checked against them, frame for frame, when the
+// rasteriser itself is described (`research/n64`, stage 4). What is
+// proved now is that the two renderings of a unit agree, not that the
+// unit is the N64's.
+
+/// The combiner's inputs are nine bits whose top two say the sign in a
+/// way of their own: 11 is negative, the other three are not.
+unit RdpExtend(v: u9) -> i32 {
+    return if (v & 0x180) == 0x180 { (v as i32) - 512 } else { v as i32 };
+}
+
+/// And its result, nine bits, is clamped by the same two: 10 is over the
+/// top (255), 11 below the bottom (0).
+unit RdpClamp(v: u9) -> u8 {
+    return match (v >> 7) & 3 {
+        0 | 1 => v as u8,
+        2 => 0xFF,
+        _ => 0,
+    };
+}
+
+/// The colour combiner, one channel: (A - B) * C + D. C is nine bits,
+/// signed; the product keeps eight bits of fraction, and is rounded.
+unit RdpCombine(a: u9, b: u9, c: u9, d: u9) -> u9 {
+    let m: i32 = if c[8] == 1 { (c as i32) - 512 } else { c as i32 };
+    let r: i32 = (RdpExtend(a) - RdpExtend(b)) * m + (RdpExtend(d) << 8) + 0x80;
+    return ((r >> 8) & 0x1FF) as u9;
+}
+
+/// The blender with its divide forced off, one channel: the pixel by its
+/// weight and what memory holds by its own, the weights five bits (the
+/// top five of each alpha), the second one more than it says.
+unit RdpBlend(pixel: u8, pixel_weight: u8, memory: u8, memory_weight: u8) -> u8 {
+    let a: u32 = (pixel_weight >> 3) as u32;
+    let b: u32 = ((memory_weight >> 3) as u32) + 1;
+    return ((((pixel as u32) * a + (memory as u32) * b) >> 5) & 0xFF) as u8;
+}
+
+/// A colour of four channels in a word: red in the top byte, alpha in the
+/// bottom.
+bundle Rgba { r: u8, g: u8, b: u8, a: u8 }
+
+unit RdpUnpack(c: u32) -> Rgba {
+    return Rgba { r: (c >> 24) as u8, g: (c >> 16) as u8, b: (c >> 8) as u8, a: c as u8 };
+}
+unit RdpPack(c: Rgba) -> u32 {
+    return ((c.r as u32) << 24) | ((c.g as u32) << 16) | ((c.b as u32) << 8) | (c.a as u32);
+}
+
+/// How a pixel is made of a texel and the shade (a handful of the modes
+/// the combiner can be set to; the rasteriser will say them by its
+/// registers' fields).
+enum RdpMode : u2 { Texel, Shade, Modulate, Decal }
+
+/// One pixel of a one-cycle primitive in a common setting: the combiner
+/// makes the colour from the texel and the shade by `mode`, and the
+/// blender lays it over what the framebuffer holds by the colour's alpha.
+unit RdpPixel(mode: RdpMode, texel: u32, shade: u32, memory: u32) -> u32 {
+    let t = RdpUnpack(texel);
+    let s = RdpUnpack(shade);
+    let m = RdpUnpack(memory);
+    let mut c = t;
+    match mode {
+        RdpMode::Texel => {}
+        RdpMode::Shade => { c = s; }
+        RdpMode::Modulate => {
+            // (TEXEL - 0) * SHADE + 0, each channel.
+            c.r = RdpClamp(RdpCombine(t.r as u9, 0, s.r as u9, 0));
+            c.g = RdpClamp(RdpCombine(t.g as u9, 0, s.g as u9, 0));
+            c.b = RdpClamp(RdpCombine(t.b as u9, 0, s.b as u9, 0));
+            c.a = RdpClamp(RdpCombine(t.a as u9, 0, s.a as u9, 0));
+        }
+        RdpMode::Decal => {
+            // (TEXEL - SHADE) * TEXEL's alpha + SHADE: the texel over the shade.
+            c.r = RdpClamp(RdpCombine(t.r as u9, s.r as u9, t.a as u9, s.r as u9));
+            c.g = RdpClamp(RdpCombine(t.g as u9, s.g as u9, t.a as u9, s.g as u9));
+            c.b = RdpClamp(RdpCombine(t.b as u9, s.b as u9, t.a as u9, s.b as u9));
+            c.a = s.a;
+        }
+    }
+    let inv: u8 = 0xFF - c.a;
+    return RdpPack(Rgba {
+        r: RdpBlend(c.r, c.a, m.r, inv),
+        g: RdpBlend(c.g, c.a, m.g, inv),
+        b: RdpBlend(c.b, c.a, m.b, inv),
+        a: c.a,
+    });
+}
+
+test "the combiner: by a full shade nearly the texel, by none nothing; a little below nothing is nothing, far below comes round to the top" {
+    expect {
+        RdpClamp(RdpCombine(200, 0, 255, 0)) == 199;
+        RdpClamp(RdpCombine(200, 0, 0, 0)) == 0;
+        RdpClamp(RdpCombine(10, 20, 255, 0)) == 0;
+        RdpClamp(RdpCombine(0, 255, 255, 0)) == 255;
+        RdpBlend(200, 255, 100, 0) == 196;
+        RdpBlend(200, 0, 100, 255) == 100;
+    }
+}

@@ -955,3 +955,18 @@ fn z80_board_runs_on_every_core() {
         assert!(output.status.success(), "Z80 board ({profile}) failed:\n{stdout}\n{stderr}");
     }
 }
+
+/// Units as shader code (SPEC 7.1): a unit and what it calls are written
+/// as WGSL functions, and one that needs an integer WGSL has not is
+/// refused with the width.
+#[test]
+fn units_as_wgsl() {
+    let src = "unit Half(v: u8) -> u8 { return v >> 1; }\nunit Mix(a: u8, b: u8, sel: bool) -> (out: u8, carry: u1) {\n    let s: u9 = (a as u9) + (b as u9);\n    return (out: if sel { Half(s as u8) } else { s as u8 }, carry: s[8]);\n}\nunit Wide(a: u32, b: u32) -> u64 { return (a as u64) * (b as u64); }\n";
+    let checked = check_files(vec![SourceFile::new("units.machine", src.to_string())]);
+    assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
+    let sh = machine_model::generate_shader(&checked, &["Mix".to_string()]).unwrap();
+    assert!(sh.wgsl.contains("fn unit_Half(") && sh.wgsl.contains("fn unit_Mix("), "{}", sh.wgsl);
+    assert_eq!((sh.units[0].params.len(), sh.units[0].returns.len()), (3, 2));
+    let err = machine_model::generate_shader(&checked, &["Wide".to_string()]).err().expect("refused");
+    assert!(err.to_string().contains("64 bits"), "{err}");
+}

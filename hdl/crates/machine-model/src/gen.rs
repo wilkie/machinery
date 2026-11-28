@@ -17,6 +17,7 @@ pub use bulk::BulkReport;
 mod forms;
 mod jit;
 mod lower;
+pub mod shader;
 mod system;
 mod trace;
 

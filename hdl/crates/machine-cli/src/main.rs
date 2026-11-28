@@ -19,6 +19,7 @@ Usage:
   machine build --system <Name> [--profile <name>] --out <dir> <file.machine>...
   machine test --isa <Name> <file.machine>...
   machine vectors --isa <Name> [--filter 00,80.] [--max-failures N] [--quiet] [--timing | --fit] <file.machine>...
+  machine shader --unit <Name>[,<Name<8>>...] --out <dir> [--check <crate> [--count N]] <file.machine>...
   machine conform --system <Name> --profiles a[,b,...] --harness <test.rs> --test <name> [--out <dir>] [--reuse] [--record-states <dir> | --from-states <dir>] <file.machine>...
   machine conform --corpus <manifest> [--profiles a[,b,...]] [--out <dir>] [--record] [--derive]
   machine dump-ast <file.machine>
@@ -80,6 +81,7 @@ fn main() -> ExitCode {
         "test" => build(&args[1..], true),
         "vectors" => build(&args[1..], true),
         "conform" => conform(&args[1..]),
+        "shader" => shader(&args[1..]),
         "dump-ast" => dump_ast(&args[1..]),
         "help" | "--help" | "-h" => {
             print!("{USAGE}");
@@ -402,6 +404,99 @@ fn build(args: &[String], run_tests: bool) -> ExitCode {
 /// observations compared entry for entry, each profile against the one it
 /// `keeps of` (the first profile named, when it says none) and by what it
 /// says it keeps (an observable it does not name: equal).
+/// `machine shader --unit A[,B<8>...] --out <dir> [--check <crate> [--count N]] <files>`:
+/// the units as WGSL (`units.wgsl`); with `--check`, also a compute shader
+/// that makes them over a buffer of arguments (`check.wgsl`) and a Rust
+/// test for the crate of that name that holds the same units
+/// (`shader_vectors.rs`), which writes the arguments and the results the
+/// shader's are to equal.
+fn shader(args: &[String]) -> ExitCode {
+    let (mut units, mut out_dir, mut check, mut count, mut paths) = (Vec::new(), None, None, 4096usize, Vec::new());
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--unit" => units.extend(args.get(i + 1).map(|v| split_units(v)).unwrap_or_default()),
+            "--out" => out_dir = args.get(i + 1).cloned(),
+            "--check" => check = args.get(i + 1).cloned(),
+            "--count" => count = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(count),
+            a if a.starts_with('-') => {
+                eprintln!("error: unknown option `{a}`");
+                return ExitCode::from(2);
+            }
+            a => {
+                paths.push(a.to_string());
+                i += 1;
+                continue;
+            }
+        }
+        i += 2;
+    }
+    let (Some(out_dir), false, false) = (out_dir, units.is_empty(), paths.is_empty()) else {
+        eprintln!("error: `machine shader --unit <Name>[,...] --out <dir> <files>`");
+        return ExitCode::from(2);
+    };
+    let mut files = Vec::new();
+    for p in &paths {
+        match load(p) {
+            Some(f) => files.push(f),
+            None => return ExitCode::FAILURE,
+        }
+    }
+    let checked = check_files(files);
+    for (m, diags) in checked.diagnostics.iter().enumerate() {
+        let file = &checked.program.modules[m].file;
+        for d in diags.iter() {
+            eprintln!("{}", d.render_text(file));
+        }
+    }
+    if checked.has_errors() {
+        eprintln!("not generating: the program has errors");
+        return ExitCode::FAILURE;
+    }
+    let sh = match machine_model::generate_shader(&checked, &units) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let dir = std::path::Path::new(&out_dir);
+    let mut written = vec![("units.wgsl", sh.wgsl.clone())];
+    if let Some(krate) = &check {
+        written.push(("check.wgsl", machine_model::shader_checking(&sh)));
+        written.push(("shader_vectors.rs", machine_model::shader_vectors_test(&sh, krate, count)));
+    }
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        eprintln!("error: {out_dir}: {e}");
+        return ExitCode::FAILURE;
+    }
+    for (name, text) in &written {
+        if let Err(e) = std::fs::write(dir.join(name), text) {
+            eprintln!("error: {name}: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    println!("{} unit(s) written as WGSL into {out_dir} ({} lines)", sh.units.len(), sh.wgsl.lines().count());
+    ExitCode::SUCCESS
+}
+
+/// `A,B<8,16>,C`: the commas between names, not those within an instance's arguments.
+fn split_units(v: &str) -> Vec<String> {
+    let (mut out, mut cur, mut depth) = (Vec::new(), String::new(), 0);
+    for c in v.chars() {
+        match c {
+            '<' => { depth += 1; cur.push(c) }
+            '>' => { depth -= 1; cur.push(c) }
+            ',' if depth == 0 => out.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
 fn conform(args: &[String]) -> ExitCode {
     use machine_runtime::observe::Run;
     use machine_sema::hir::KeepRel;

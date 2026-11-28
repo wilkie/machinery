@@ -12,5 +12,10 @@ out="${1:-$here/../../../target/work/n64/angrylion_oracle}"
 # chosen by the address's low two bits (the shift is by whole bytes; as fetched,
 # the expression shifts by bits and then by three, which no picture bears out).
 sed -i 's/(wstate->fill_color >> ((fb \& 3) ^ 3) << 3) \& 0xff/(wstate->fill_color >> (((fb \& 3) ^ 3) << 3)) \& 0xff/' "$core/n64video/rdp/fbuffer.c"
+# And one choice: its full span loops are always used. It has shortened ones for when the
+# combiner uses no texel, or only one, which leave out the texel made a dot (or a line) ahead;
+# they part from the full loop where the combiner's first cycle feeds on what the last dot's
+# left, across the end of a line. The full loop is the model of the chip.
+sed -i 's/switch (wstate->other_modes.f.textureuselevel0)/switch (0)/; s/switch (wstate->other_modes.f.textureuselevel1)/switch (0)/' "$core/n64video/rdp/rasterizer.c"
 gcc -O2 -w -I "$core" -o "$out" "$here/angrylion_oracle.c" -lm
 echo "built $out"

@@ -87,9 +87,8 @@ int main(int argc, char **argv) {
             struct rdp_state *w = &state[0];
             int32_t mine[18] = { w->combined_color.r, w->combined_color.g, w->combined_color.b, w->combined_color.a, w->texel0_color.r, w->texel0_color.g, w->texel0_color.b, w->texel0_color.a,
                 w->texel1_color.r, w->texel1_color.g, w->texel1_color.b, w->texel1_color.a, w->memory_color.r, w->memory_color.g, w->memory_color.b, w->memory_color.a, w->lod_frac, w->noise };
-            // (Not the level's fraction, nor the two texels: where the combiner uses none of one the
-            // rasteriser does not make it, and what is left is not used.)
-            for (int k = 0; k < 18; k++) if ((k < 4 || k > 11) && k != 16 && mine[k] != left[k]) { printf("; and what is left behind parts (number %d: %x here, %x the board's)", k, mine[k], left[k]); break; }
+            // (Not the level's fraction: where no level is taken it is left as it fell, and is not used.)
+            for (int k = 0; k < 18; k++) if (k != 16 && mine[k] != left[k]) { printf("; and what is left behind parts (number %d: %x here, %x the board's)", k, mine[k], left[k]); break; }
         }
         printf("\n");
         fwrite(before, 1, part, out);

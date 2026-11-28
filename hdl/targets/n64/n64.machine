@@ -101,8 +101,7 @@ component N64Regs {
 /// system's clocks (62.5 MHz), in turns of a few dozen, so what it and
 /// the main processor see of each other is late by up to that.
 ///
-/// Not here: the display processor's registers (its coprocessor 0's
-/// other eight: they read 0), and the time a copy takes.
+/// Not here: the time a copy takes.
 component N64Sp {
     isa RSP;
     ports {
@@ -225,12 +224,26 @@ component N64Sp {
         on mem.read_u8(addr: u13) -> u8 { return own(addr as u32); }
         on mem.write_u8(addr: u13, data: u8) { own_set(addr as u32, data); }
         on cop0_read(r: u4) -> u32 {
-            if r > 7 { return 0; }
+            // (The upper eight are the display processor's, reached as the main processor reaches them.)
+            if r > 7 {
+                let a: u32 = 0x04100000 + ((((r as u32) & 7)) << 2);
+                return ((dma.read(space: Space::Mem, addr: a).data as u32) << 24) | ((dma.read(space: Space::Mem, addr: a + 1).data as u32) << 16)
+                    | ((dma.read(space: Space::Mem, addr: a + 2).data as u32) << 8) | (dma.read(space: Space::Mem, addr: a + 3).data as u32);
+            }
             let v = reg_read(r as u8);
             if r == 7 { semaphore = true; }
             return v;
         }
-        on cop0_write(r: u4, v: u32) { if r < 8 { reg_write(r as u8, v); } }
+        on cop0_write(r: u4, v: u32) {
+            if r < 8 { reg_write(r as u8, v); }
+            else {
+                let a: u32 = 0x04100000 + ((((r as u32) & 7)) << 2);
+                dma.write(space: Space::Mem, addr: a, data: (v >> 24) as u8);
+                dma.write(space: Space::Mem, addr: a + 1, data: (v >> 16) as u8);
+                dma.write(space: Space::Mem, addr: a + 2, data: (v >> 8) as u8);
+                dma.write(space: Space::Mem, addr: a + 3, data: v as u8);
+            }
+        }
         on broke() {
             halted = true;
             broken = true;
@@ -245,6 +258,328 @@ component N64Sp {
             owed = total % 3;
             let spent = step_processor(total / 3);
             return 32;
+        }
+    }
+}
+
+/// The display processor (the RDP): it is given a list of commands in
+/// memory (or, by a bit of its status, in the signal processor's data
+/// memory) and draws by them into a picture in memory: rectangles and
+/// triangles, flat, shaded, textured, with depth.
+///
+/// Its registers, at 04100000h: 00h and 04h where the list starts and
+/// ends (writing the end starts the work), 08h how far it has got, 0Ch
+/// the status (written: pairs of bits clear and set "the list is in the
+/// signal processor's memory", freeze and flush).
+///
+/// The commands are 64-bit words, the kind in bits 56-61. Most set
+/// what the drawing goes by; a primitive is walked by its edges, a
+/// quarter of a line at a time (which is what a pixel's coverage is
+/// made of), into a span for each line, and the spans are drawn.
+///
+/// What is drawn so far: rectangles in fill mode. To come: the other
+/// modes' pixels, textures, triangles.
+/// (From memory of the software rasterisers that match the hardware,
+/// angrylion's above all; checked by krom's tests.)
+component N64Dp {
+    ports {
+        clock clk;
+        bus port: N64Bus::Slave;
+        bus dma: N64Bus::Master;
+        /// Raised for a turn when a "sync full" is met: the interrupt
+        /// interface keeps it.
+        out intr: bool;
+    }
+    model {
+        state start: u32 = 0;
+        state end: u32 = 0;
+        state current: u32 = 0;
+        state xbus: bool = false;
+        state freeze: bool = false;
+        state flush: bool = false;
+        state start_valid: bool = false;
+        state word: u32 = 0;
+        state asked: bool = false;
+        state pulse: bool = false;
+        /// The command being made: up to 22 words (a triangle with shade, texture and depth).
+        mem cmd: [u64; 32];
+
+        // What the commands set.
+        state modes: u64 = 0;
+        state combine: u64 = 0;
+        state sc_xh: i32 = 0;
+        state sc_yh: i32 = 0;
+        state sc_xl: i32 = 0;
+        state sc_yl: i32 = 0;
+        state sc_field: bool = false;
+        state sc_odd: bool = false;
+        state fill_color: u32 = 0;
+        state fog_color: u32 = 0;
+        state blend_color: u32 = 0;
+        state prim_color: u32 = 0;
+        state env_color: u32 = 0;
+        state prim_lod: u32 = 0;
+        state prim_z: u32 = 0;
+        state prim_dz: u32 = 0;
+        /// The picture drawn into: its format, its dots' size (0 to 3:
+        /// 4, 8, 16, 32 bits), its width, where it is.
+        state ci_format: u8 = 0;
+        state ci_size: u8 = 0;
+        state ci_width: u32 = 0;
+        state ci_addr: u32 = 0;
+        state zi_addr: u32 = 0;
+        state ti_format: u8 = 0;
+        state ti_size: u8 = 0;
+        state ti_width: u32 = 0;
+        state ti_addr: u32 = 0;
+        /// The eight tiles, as their two commands set them.
+        mem tile: [u64; 8];
+        mem tile_size: [u64; 8];
+        /// Texture memory.
+        mem tmem: [u8; 4096];
+        /// Memory's ninth bits: two to a 16-bit word, which hold a dot's
+        /// coverage with the word's low bit.
+        mem hidden: [u8; 0x400000];
+
+        // A primitive's spans: for each line its left and right dots and
+        // whether it has any; for each quarter line the two edges (in
+        // eighths of a dot) and whether it counts.
+        mem span_left: [u16; 1024];
+        mem span_right: [u16; 1024];
+        mem span_valid: [u8; 1024];
+        mem major: [u16; 4096];
+        mem minor: [u16; 4096];
+        mem invalid: [u8; 4096];
+        state first_line: i32 = 0;
+        state last_line: i32 = 0;
+
+        fn status() -> u32 {
+            return (if xbus { 1 } else { 0 }) | (if freeze { 2 } else { 0 }) | (if flush { 4 } else { 0 }) | 0x80
+                | (if start_valid { 0x400 } else { 0 });
+        }
+        fn reg(r: u8) -> u32 {
+            return match r { 0 => start, 1 => end, 2 => current, 3 => status(), _ => 0 };
+        }
+        on port.read(space: Space, addr: u32) -> (data: u8, wait: u8) {
+            return (data: N64RegByte(reg(((addr >> 2) & 7) as u8), (addr & 3) as u8), wait: 0);
+        }
+        on port.write(space: Space, addr: u32, data: u8) -> (wait: u8) {
+            word = (word << 8) | (data as u32);
+            if (addr & 3) != 3 { return (wait: 0); }
+            let r = ((addr >> 2) & 7) as u8;
+            if r == 0 { start = word & 0xFFFFF8; start_valid = true; }
+            if r == 1 {
+                end = word & 0xFFFFF8;
+                if start_valid { current = start; start_valid = false; }
+                asked = true;
+            }
+            if r == 3 {
+                if word[0] == 1 { xbus = false; }
+                if word[1] == 1 { xbus = true; }
+                if word[2] == 1 { freeze = false; asked = true; }
+                if word[3] == 1 { freeze = true; }
+                if word[4] == 1 { flush = false; }
+                if word[5] == 1 { flush = true; }
+            }
+            return (wait: 0);
+        }
+
+        // -- memory -------------------------------------------------------------------
+        fn rd8(a: u32) -> u8 { return dma.read(space: Space::Mem, addr: a & 0x7FFFFF).data; }
+        fn wr8(a: u32, v: u8) { dma.write(space: Space::Mem, addr: a & 0x7FFFFF, data: v); }
+        fn rd16(a: u32) -> u16 { return ((rd8(a) as u16) << 8) | (rd8(a + 1) as u16); }
+        fn rd32(a: u32) -> u32 { return ((rd16(a) as u32) << 16) | (rd16(a + 2) as u32); }
+        fn wr16(a: u32, v: u16) { wr8(a, (v >> 8) as u8); wr8(a + 1, v as u8); }
+        fn wr32(a: u32, v: u32) { wr16(a, (v >> 16) as u16); wr16(a + 2, v as u16); }
+        /// A word of the list: from memory, or from the signal processor's.
+        fn list_word(a: u32) -> u64 {
+            let mut v: u64 = 0;
+            for i in 0..8 {
+                let at: u32 = a + (i as u32);
+                let b = if xbus { dma.read(space: Space::Mem, addr: 0x04000000 | (at & 0xFFF)).data } else { rd8(at) };
+                v = (v << 8) | (b as u64);
+            }
+            return v;
+        }
+        /// A command's length in words, by its kind.
+        fn words(op: u8) -> u32 {
+            if op >= 0x08 && op <= 0x0F {
+                return 4 + (if op[2] == 1 { 8 } else { 0 }) + (if op[1] == 1 { 8 } else { 0 }) + (if op[0] == 1 { 2 } else { 0 });
+            }
+            if op == 0x24 || op == 0x25 { return 2; }
+            return 1;
+        }
+
+        // -- the edges ----------------------------------------------------------------
+        //
+        // Three edges, y from yh to yl in quarters of a line: the major one
+        // (from xh by dxhdy) the whole way, the others from xm (to ym) and
+        // then from xl. `flip`: the major edge is the left. The x are
+        // 16.16; each quarter line's are kept in eighths of a dot, with a
+        // bit for anything below that, and held to the scissor.
+        fn edge(x: i32, clipxl: i32, clipxh: i32) -> (sc: i32, over: bool, under: bool) {
+            let sticky: i32 = if ((x >> 1) & 0x1FFF) > 0 { 1 } else { 0 };
+            let mut sc: i32 = ((x >> 13) & 0x1FFE) | sticky;
+            let under = (x & 0x8000000) != 0 || (sc < clipxh && (x & 0x4000000) == 0);
+            sc = if under { clipxh } else { ((x >> 13) & 0x3FFE) | sticky };
+            let over = (sc & 0x2000) != 0 || (sc & 0x1FFF) >= clipxl;
+            if over { sc = clipxl; }
+            return (sc: sc & 0x1FFF, over: over, under: under);
+        }
+        fn walk(flip: bool, yl: i32, ym: i32, yh: i32, xl: i32, xm: i32, xh: i32, dxldy: i32, dxmdy: i32, dxhdy: i32) {
+            let mut left_inc: i32 = (dxmdy >> 2) & -2;
+            let right_inc: i32 = (dxhdy >> 2) & -2;
+            let mut xright: i32 = xh & -2;
+            let mut xleft: i32 = xm & -2;
+            let yllimit: i32 = if yl < sc_yl { yl } else { sc_yl };
+            let mut ylfar: i32 = yllimit | 3;
+            if (yl >> 2) > (ylfar >> 2) { ylfar = ylfar + 4; }
+            else if (yllimit >> 2) >= 0 && (yllimit >> 2) < 1023 { span_valid[((yllimit >> 2) + 1) as u32] = 0; }
+            let yhlimit: i32 = if yh >= sc_yh { yh } else { sc_yh };
+            let yhclose: i32 = yhlimit & -4;
+            let clipxl: i32 = sc_xl << 1;
+            let clipxh: i32 = sc_xh << 1;
+            let mut maxx: i32 = 0;
+            let mut minx: i32 = 0xFFF;
+            let mut allover = true;
+            let mut allunder = true;
+            let mut allinval = true;
+            let mut k: i32 = yh & -4;
+            while k <= ylfar {
+                if k == ym { xleft = xl & -2; left_inc = (dxldy >> 2) & -2; }
+                let spix: i32 = k & 3;
+                if k >= yhclose {
+                    let j: u32 = ((k >> 2) & 0x3FF) as u32;
+                    if spix == 0 { maxx = 0; minx = 0xFFF; allover = true; allunder = true; allinval = true; }
+                    let r = edge(xright, clipxl, clipxh);
+                    let l = edge(xleft, clipxl, clipxh);
+                    major[j * 4 + (spix as u32)] = r.sc as u16;
+                    minor[j * 4 + (spix as u32)] = l.sc as u16;
+                    allover = allover && r.over && l.over;
+                    allunder = allunder && r.under && l.under;
+                    let a: i32 = (xleft ^ 0x8000000) & 0xFFFC000;
+                    let b: i32 = (xright ^ 0x8000000) & 0xFFFC000;
+                    let crossed = if flip { a < b } else { b < a };
+                    let inv = k < yhlimit || k >= yllimit || crossed;
+                    invalid[j * 4 + (spix as u32)] = if inv { 1 } else { 0 };
+                    allinval = allinval && inv;
+                    if !inv {
+                        let lo: i32 = if flip { r.sc >> 3 } else { l.sc >> 3 };
+                        let hi: i32 = if flip { l.sc >> 3 } else { r.sc >> 3 };
+                        if lo < minx { minx = lo; }
+                        if hi > maxx { maxx = hi; }
+                    }
+                    if spix == 3 {
+                        span_left[j] = minx as u16;
+                        span_right[j] = maxx as u16;
+                        let field_ok = !sc_field || (sc_odd == ((j & 1) == 1));
+                        span_valid[j] = if !allinval && !allover && !allunder && field_ok { 1 } else { 0 };
+                    }
+                }
+                xleft = xleft + left_inc;
+                xright = xright + right_inc;
+                k = k + 1;
+            }
+            first_line = yhlimit >> 2;
+            last_line = yllimit >> 2;
+        }
+
+        // -- fill mode ----------------------------------------------------------------
+        //
+        // The fill colour written as it is, a dot's width at a time: no
+        // coverage, no blending.
+        fn fill_dot(at: u32) {
+            if ci_size == 2 {
+                let v: u16 = if (at & 1) == 1 { fill_color as u16 } else { (fill_color >> 16) as u16 };
+                wr16(ci_addr + at * 2, v);
+                hidden[((ci_addr + at * 2) >> 1) & 0x3FFFFF] = if v[0] == 1 { 3 } else { 0 };
+            } else if ci_size == 3 {
+                wr32(ci_addr + at * 4, fill_color);
+                hidden[((ci_addr + at * 4) >> 1) & 0x3FFFFF] = if fill_color[16] == 1 { 3 } else { 0 };
+                hidden[(((ci_addr + at * 4) >> 1) + 1) & 0x3FFFFF] = if fill_color[0] == 1 { 3 } else { 0 };
+            } else if ci_size == 1 {
+                wr8(ci_addr + at, (fill_color >> (((at & 3) ^ 3) << 3)) as u8);
+            }
+        }
+        fn fill_spans() {
+            let mut y: i32 = first_line;
+            while y <= last_line {
+                let j: u32 = (y & 0x3FF) as u32;
+                if span_valid[j] == 1 {
+                    let mut x: u32 = span_left[j] as u32;
+                    while x <= (span_right[j] as u32) {
+                        fill_dot(ci_width * j + x);
+                        x = x + 1;
+                    }
+                }
+                y = y + 1;
+            }
+        }
+        fn cycle_type() -> u8 { return ((modes >> 52) & 3) as u8; }
+        fn draw() {
+            if cycle_type() == 3 { fill_spans(); }
+        }
+
+        // -- the commands -------------------------------------------------------------
+        fn sx(v: u64, bits: u32) -> i32 { return (((v as u32) << (32 - bits)) as i32) >> (32 - bits); }
+        fn command(op: u8) {
+            let w = cmd[0];
+            if op == 0x36 {
+                // A rectangle: its edges upright, the left one the major. In fill
+                // and copy modes its last line is whole.
+                let mut yl: u32 = (w >> 32) as u32 & 0xFFF;
+                let xl: u32 = (w >> 44) as u32 & 0xFFF;
+                let yh: u32 = (w as u32) & 0xFFF;
+                let xh: u32 = ((w >> 12) as u32) & 0xFFF;
+                if cycle_type() >= 2 { yl = yl | 3; }
+                let xlf: i32 = ((((xl >> 2) & 0x3FF) << 16) | ((xl & 3) << 14)) as i32;
+                let xhf: i32 = ((((xh >> 2) & 0x3FF) << 16) | ((xh & 3) << 14)) as i32;
+                walk(true, yl as i32, yl as i32, yh as i32, xlf, xlf, xhf, 0, 0, 0);
+                draw();
+            }
+            if op == 0x29 { intr = true; pulse = true; }
+            if op == 0x2D {
+                sc_xh = ((w >> 44) & 0xFFF) as i32;
+                sc_yh = ((w >> 32) & 0xFFF) as i32;
+                sc_xl = ((w >> 12) & 0xFFF) as i32;
+                sc_yl = (w & 0xFFF) as i32;
+                sc_field = w[25] == 1;
+                sc_odd = w[24] == 1;
+            }
+            if op == 0x2E { prim_z = ((w >> 16) & 0xFFFF) as u32; prim_dz = (w & 0xFFFF) as u32; }
+            if op == 0x2F { modes = w; }
+            if op == 0x32 { tile_size[((w >> 24) & 7) as u3] = w; }
+            if op == 0x35 { tile[((w >> 24) & 7) as u3] = w; }
+            if op == 0x37 { fill_color = w as u32; }
+            if op == 0x38 { fog_color = w as u32; }
+            if op == 0x39 { blend_color = w as u32; }
+            if op == 0x3A { prim_color = w as u32; prim_lod = ((w >> 32) & 0xFF) as u32; }
+            if op == 0x3B { env_color = w as u32; }
+            if op == 0x3C { combine = w; }
+            if op == 0x3D { ti_format = ((w >> 53) & 7) as u8; ti_size = ((w >> 51) & 3) as u8; ti_width = (((w >> 32) & 0x3FF) as u32) + 1; ti_addr = (w as u32) & 0xFFFFFF; }
+            if op == 0x3E { zi_addr = (w as u32) & 0xFFFFFF; }
+            if op == 0x3F { ci_format = ((w >> 53) & 7) as u8; ci_size = ((w >> 51) & 3) as u8; ci_width = (((w >> 32) & 0x3FF) as u32) + 1; ci_addr = (w as u32) & 0xFFFFFF; }
+        }
+
+        on tick @ clk (n: u32) -> u32 {
+            if pulse { intr = false; pulse = false; }
+            if asked {
+                asked = false;
+                let mut going = !freeze;
+                while going && current < end {
+                    let op = ((list_word(current) >> 56) & 0x3F) as u8;
+                    let count = words(op);
+                    if current + count * 8 > end { going = false; }
+                    else {
+                        for i in 0..32 {
+                            if (i as u32) < count { cmd[i] = list_word(current + (i as u32) * 8); }
+                        }
+                        current = current + count * 8;
+                        command(op);
+                    }
+                }
+            }
+            return 64;
         }
     }
 }
@@ -385,7 +720,7 @@ component N64Si {
 
 /// The interrupt interface: which of the console's parts ask for the
 /// processor (register 08h: bit 0 the signal processor, bit 1 the serial interface, bit 3 the video
-/// one, bit 4 the peripheral one; the others' are to come), which are let through
+/// one, bit 4 the peripheral one, bit 5 the display processor; the audio's is to come), which are let through
 /// (0Ch: written as pairs of bits, one to forbid and one to allow each),
 /// and the line to the processor. 04h is the chip's version.
 component N64Mi {
@@ -395,18 +730,22 @@ component N64Mi {
         in pi_int: bool;
         in si_int: bool;
         in sp_int: bool;
+        in dp_int: bool;
         out irq: bool;
     }
     model {
         mem regs: [u8; 16];
         state mask: u8 = 0;
+        /// The display processor's interrupt, kept until the mode register's bit 11 is written.
+        state dp_kept: bool = false;
 
-        fn asked() -> u8 { return (if sp_int { 1 } else { 0 }) | (if si_int { 2 } else { 0 }) | (if vi_int { 8 } else { 0 }) | (if pi_int { 16 } else { 0 }); }
+        fn asked() -> u8 { return (if dp_kept { 0x20 } else { 0 }) | (if sp_int { 1 } else { 0 }) | (if si_int { 2 } else { 0 }) | (if vi_int { 8 } else { 0 }) | (if pi_int { 16 } else { 0 }); }
         fn settle() { irq = (asked() & mask) != 0; }
         on vi_int(value: bool) { settle(); }
         on pi_int(value: bool) { settle(); }
         on si_int(value: bool) { settle(); }
         on sp_int(value: bool) { settle(); }
+        on dp_int(value: bool) { if value { dp_kept = true; } settle(); }
 
         on port.read(space: Space, addr: u32) -> (data: u8, wait: u8) {
             let r = (addr & 15) as u8;
@@ -422,6 +761,7 @@ component N64Mi {
         on port.write(space: Space, addr: u32, data: u8) -> (wait: u8) {
             let r = (addr & 15) as u8;
             regs[r] = data;
+            if r == 0x02 && data[3] == 1 { dp_kept = false; settle(); }
             if r == 0x0F {
                 // (Bits 2i and 2i+1 forbid and allow interrupt i.)
                 let v: u16 = ((regs[0x0E] as u16) << 8) | (data as u16);
@@ -627,7 +967,7 @@ system N64 {
     component rdram: N64Rdram;
     component pi: N64Pi @ cpu_clk;
     component sp: N64Sp @ cpu_clk;
-    component dp: N64Regs;
+    component dp: N64Dp @ cpu_clk;
     component mi: N64Mi;
     component vi: N64Vi @ cpu_clk;
     component ai: N64Regs;
@@ -639,6 +979,7 @@ system N64 {
         master pi.dma;
         master si.dma;
         master sp.dma;
+        master dp.dma;
         slave rdram.port @ mem 0x00000000..=0x007FFFFF;
         slave sp.port @ mem 0x04000000..=0x040FFFFF;
         slave dp.port @ mem 0x04100000..=0x041FFFFF;
@@ -656,6 +997,7 @@ system N64 {
     wire mi.pi_int = pi.intr;
     wire mi.si_int = si.intr;
     wire mi.sp_int = sp.intr;
+    wire mi.dp_int = dp.intr;
     wire cpu.int_line = mi.irq;
 
     /// The reference: the model as described.

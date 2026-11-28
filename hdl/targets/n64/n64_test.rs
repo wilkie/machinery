@@ -67,15 +67,15 @@ fn dillon() {
 }
 
 /// The picture: what memory holds from where the video interface's registers say, so many dots wide,
-/// as red, green and blue bytes (32 bits a dot; 16 as five bits a gun). `height` is the lines of the
-/// picture to compare with; a frame of half as many lines (by the interface's vertical scale) is that
-/// many, and the collection's pictures show each of its lines twice.
-fn picture(sys: &mut System, height: usize) -> (usize, usize, Vec<u8>) {
+/// as red, green and blue bytes (32 bits a dot; 16 as five bits a gun): as many lines of it as the
+/// interface shows (the lines between its vertical start and end, by its vertical scale), with those
+/// two numbers. `height` is the lines of the picture it will be compared with (`shown`).
+fn picture(sys: &mut System, height: usize) -> (usize, usize, Vec<u8>, (usize, usize)) {
     let b = sys.board();
     let reg = |r: usize| u32::from_be_bytes([b.vi.regs[r], b.vi.regs[r + 1], b.vi.regs[r + 2], b.vi.regs[r + 3]]);
     let (origin, width, deep) = ((reg(4) & 0x7F_FFFF) as usize, (reg(8) & 0xFFF) as usize, reg(0) & 3 == 3);
-    let lines = ((reg(0x28) & 0x3FF).saturating_sub((reg(0x28) >> 16) & 0x3FF) / 2 * (reg(0x34) & 0xFFF) / 1024) as usize;
-    let height = if lines > 0 && lines * 2 <= height + 16 { height / 2 } else { height };
+    let (field, scale) = (((reg(0x28) & 0x3FF).saturating_sub((reg(0x28) >> 16) & 0x3FF) / 2) as usize, (reg(0x34) & 0xFFF) as usize);
+    let height = height.max((field * scale).div_ceil(1024));
     let mut out = Vec::with_capacity(width * height * 3);
     for i in 0..width * height {
         let at = (origin + i * if deep { 4 } else { 2 }) & 0x7F_FFFF;
@@ -86,7 +86,20 @@ fn picture(sys: &mut System, height: usize) -> (usize, usize, Vec<u8>) {
             out.extend([(v >> 11) as u8 & 31, (v >> 6) as u8 & 31, (v >> 1) as u8 & 31].map(|c| (c << 3) | (c >> 2)));
         }
     }
-    (width, height, out)
+    (width, height, out, (field, scale))
+}
+
+/// A picture as the collection's were taken, which is one of two ways. `stretched`: `h` lines of a
+/// window that shows the interface's field (237 lines, in most of the tests) over all its height,
+/// each line of the window the field's line it falls in (a little past its top: three eighths of a
+/// line fits every such picture), and that line's line of memory by the vertical scale. Otherwise
+/// memory's lines as they are, each twice where the frame is half the window's height.
+fn shown(got: &[u8], width: usize, lines: usize, h: usize, (field, scale): (usize, usize), stretched: bool) -> Vec<u8> {
+    let frame = field * scale / 1024;
+    (0..h).flat_map(|y| {
+        let row = if stretched && frame > 0 { (y * field * 8 + 3 * h) * scale / (8 * h * 1024) } else if frame > 0 && frame * 2 <= h + 16 { y / 2 } else { y };
+        got[row.min(lines - 1) * width * 3..][..width * 3].iter().copied()
+    }).collect()
 }
 
 #[test]
@@ -95,6 +108,10 @@ fn krom() {
     let Some(dir) = std::env::var_os("KROM_N64").map(std::path::PathBuf::from).or(dir) else { return eprintln!("no tests; skipping") };
     let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "body")).collect();
     names.sort();
+    // (`KROM_ONLY`: only the tests whose names have one of these, comma between, in them.)
+    if let Ok(only) = std::env::var("KROM_ONLY") {
+        if !only.is_empty() { names.retain(|p| only.split(',').any(|o| p.file_stem().unwrap().to_string_lossy().contains(o))); }
+    }
     let (Ok(green), Ok(red)) = (std::fs::read(dir.join("FontGreen8x8.bin")), std::fs::read(dir.join("FontRed8x8.bin"))) else { return eprintln!("no fonts; skipping") };
     let mut failed = Vec::new();
     for p in &names {
@@ -121,7 +138,7 @@ fn krom() {
         // (The test of the vertical interrupt counts seconds, sixty interrupts each, and its picture
         // was taken in the ninth.)
         sys.run_until(if name == "InterruptVI" { 796_875_000 } else { 40_000_000 }, |_| false).unwrap();
-        let (width, lines, got) = picture(&mut sys, h);
+        let (width, lines, got, window) = picture(&mut sys, h);
         let _ = w;
         // (`KROM_SHOTS`: each picture written there, as red, green and blue bytes.)
         if let Some(d) = std::env::var_os("KROM_SHOTS") {
@@ -134,15 +151,7 @@ fn krom() {
             (0..lines.saturating_sub(7)).flat_map(|y| (0..width.saturating_sub(31)).map(move |x| (x, y))).filter(|&(x, y)| word.bytes().enumerate().all(|(k, c)| (0..8).all(|gy| (0..8).all(|gx| at(x + k * 8 + gx, y + gy) == glyph(c, gx, gy))))).count()
         };
         let (passes, fails) = (count("PASS", &green), count("FAIL", &red));
-        let shown: Vec<u8> = (0..h).flat_map(|y| got[(y * lines / h) * width * 3..][..width * 3].iter().copied()).collect();
-        let differ = shown.chunks(3).zip(want[8..].chunks(3)).filter(|(a, b)| a != b).count();
-        // (Two pictures are of a frame shown a line lower than memory has it: the sources put the text
-        // where it is here.)
-        let lower = differ != 0 && shown.chunks(3).zip(want[8 + width * 3..].chunks(3)).all(|(a, b)| a == b);
-        if fails == 0 && passes == 0 && lower {
-            println!("{name}: the picture is the test's own, a line higher than the collection shows it");
-            continue;
-        }
+        let differ = [false, true].map(|st| shown(&got, width, lines, h, window, st).chunks(3).zip(want[8..].chunks(3)).filter(|(a, b)| a != b).count()).into_iter().min().unwrap();
         if disputed {
             println!("{name}: {passes} PASS, {fails} FAIL: disputed (the collection's reserved instructions are not ares's)");
             continue;
@@ -170,8 +179,8 @@ fn controller() {
     let mut rom = vec![0u8; 0x1000];
     rom.extend(body);
     let lit = |sys: &mut System| {
-        let (width, _, got) = picture(sys, 240);
-        (0..240 * width).filter(|i| got[i * 3..i * 3 + 3] == [255, 255, 255]).map(|i| (i % width, i / width)).collect::<Vec<_>>()
+        let (width, lines, got, _) = picture(sys, 240);
+        (0..lines * width).filter(|i| got[i * 3..i * 3 + 3] == [255, 255, 255]).map(|i| (i % width, i / width)).collect::<Vec<_>>()
     };
     let mut sys = boot(&rom);
     sys.run_until(20_000_000, |_| false).unwrap();

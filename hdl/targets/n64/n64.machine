@@ -5,10 +5,11 @@
 // What is described: RDRAM, 8 MB (with the expansion); the peripheral
 // interface's registers, and its copy from the cartridge to memory
 // (which is how a cartridge's program gets anything past its first
-// megabyte); the cartridge's ROM on the bus. What is only kept as it is
+// megabyte); the cartridge's ROM on the bus; the video interface's
+// registers and its beam (the picture is memory's: a host reads it
+// there). What is only kept as it is
 // written, and read back as it was (`N64Regs`): the signal processor's
-// memory and registers, the display processor's, the interrupt, video,
-// audio, memory and serial interfaces', and the boot ROM's RAM. Those
+// memory and registers, the display processor's, the interrupt, audio, memory and serial interfaces', and the boot ROM's RAM. Those
 // are places for the descriptions to come, and wrong where a program
 // reads what the hardware would have changed.
 //
@@ -67,6 +68,59 @@ component N64Regs {
         mem cells: [u8; 0x100000];
         on port.read(space: Space, addr: u32) -> (data: u8, wait: u8) { return (data: cells[addr & 0xFFFFF], wait: 0); }
         on port.write(space: Space, addr: u32, data: u8) -> (wait: u8) { cells[addr & 0xFFFFF] = data; return (wait: 0); }
+    }
+}
+
+/// The video interface, the first of it: its registers, 32 bits each,
+/// most significant byte first (00h control: the low two bits say 16 or
+/// 32 bits a dot; 04h where in memory the picture starts; 08h its width
+/// in dots; 10h the line the beam is on, in half-lines; 18h the half-
+/// lines of a field), and the beam going down the field in time. The
+/// picture itself is what memory holds from the origin: a host reads it
+/// there (`frames` counts the fields gone by). The interrupt at a line,
+/// the scaling and the filters are to come.
+component N64Vi {
+    ports {
+        clock clk;
+        bus port: N64Bus::Slave;
+    }
+    model {
+        mem regs: [u8; 64];
+        /// The half-line the beam is on, and the cycles into it.
+        state line: u32 = 0;
+        state into: u32 = 0;
+        /// Fields completed.
+        state frames: u32 = 0;
+
+        fn reg(r: u8) -> u32 {
+            return ((regs[r] as u32) << 24) | ((regs[r + 1] as u32) << 16) | ((regs[r + 2] as u32) << 8) | (regs[r + 3] as u32);
+        }
+        /// The half-lines of a field: as written, or NTSC's 525 until it is.
+        fn field() -> u32 {
+            let v = reg(0x18) & 0x3FF;
+            return if v == 0 { 525 } else { v };
+        }
+
+        on port.read(space: Space, addr: u32) -> (data: u8, wait: u8) {
+            let r = (addr & 63) as u8;
+            if r >= 0x10 && r < 0x14 { return (data: (line >> ((0x13 - r) as u32 * 8)) as u8, wait: 0); }
+            return (data: regs[r], wait: 0);
+        }
+        on port.write(space: Space, addr: u32, data: u8) -> (wait: u8) {
+            regs[(addr & 63) as u8] = data;
+            return (wait: 0);
+        }
+        /// A half-line is 2,976 of the processor's cycles (93.75 MHz, 60
+        /// fields a second of 525).
+        on tick @ clk (n: u32) -> u32 {
+            into = into + n;
+            while into >= 2976 {
+                into = into - 2976;
+                line = line + 1;
+                if line >= field() { line = 0; frames = frames + 1; }
+            }
+            return 2976 - into;
+        }
     }
 }
 
@@ -137,7 +191,7 @@ system N64 {
     component sp: N64Regs;
     component dp: N64Regs;
     component mi: N64Regs;
-    component vi: N64Regs;
+    component vi: N64Vi @ cpu_clk;
     component ai: N64Regs;
     component ri: N64Regs;
     component si: N64Regs;

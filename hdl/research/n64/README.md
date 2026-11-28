@@ -174,11 +174,20 @@ to the eye). The graphics processor's own time a frame is not measured.
    the interface's copy, its verdict in r30; `targets/n64/
    n64_test.rs`): all 26 pass on the board, 55 M instructions in 2.1 s
    natively under `reference`. A first timing table says a cycle an
-   instruction, so that time moves. To come: the video interface and
-   a picture; the interrupt interface, the timer, the TLB and the
-   FPU; tests of what those 26 do not cover (multiply and divide, the
-   loads and stores, branches, exceptions), which need the screen
-   read or a suite built from source.
+   instruction, so that time moves. Then the video interface's
+   registers and beam, and krom's CPU tests (`research/n64/krom.py`
+   fetches each test's program without the cartridge's first 4 KB,
+   where the console's boot code is, and the picture it is to show):
+   20 tests, each an instruction over a few cases with what it got and
+   PASS or FAIL written on a 640 by 480 screen. The picture memory
+   holds where the video interface says is each test's own in every
+   dot, all 20: the adds and subtracts at both widths with their
+   traps' cases, the logic, and the multiplies and divides with their
+   zero and overflow cases. To come: the interrupt interface, the
+   timer, the TLB and the FPU; the collection's tests of loads and
+   stores and of shifts (several to a directory: not yet fetched), and
+   something for branches and exceptions, which nothing public yet run
+   here covers.
 4. **The RSP, exactly**; then **the RDP as units and a kernel in
    Rust**, compared frame for frame with a software rasteriser.
 5. **The kernel on the host**, `picture: equal` on a corpus.

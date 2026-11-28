@@ -7,6 +7,11 @@
 //! No boot code is run (the console's is Nintendo's; the suite says an emulator may skip it): the
 //! megabyte after the cartridge's first 1000h is put at 1000h in memory, as the boot code would,
 //! and the processor starts at the address the header gives.
+//!
+//! And krom's CPU tests (`media/cache/krom-n64`, fetched by `research/n64/krom.py`: each test's
+//! program without the cartridge's first 4 KB, and the picture it is to show). Each tests an
+//! instruction over a few cases and writes what it got, and PASS or FAIL, on the screen: the
+//! picture the machine's memory holds where the video interface says is compared with the test's own.
 use machine_n64::system::System;
 
 fn roms() -> Option<std::path::PathBuf> {
@@ -28,7 +33,9 @@ pub fn boot(rom: &[u8]) -> System {
     let n = rom.len().min(0x101000) - 0x1000;
     b.rdram.cells[0x1000..0x1000 + n].copy_from_slice(&rom[0x1000..0x1000 + n]);
     sys.reset();
-    sys.cpu.r.PC = ((u32::from_be_bytes([rom[8], rom[9], rom[10], rom[11]]) as i32) as i64) as u64;
+    // (Where the header says; 80001000h where a cartridge came without its first 4 KB.)
+    let entry = match u32::from_be_bytes([rom[8], rom[9], rom[10], rom[11]]) { 0 => 0x8000_1000, e => e };
+    sys.cpu.r.PC = ((entry as i32) as i64) as u64;
     sys
 }
 
@@ -46,6 +53,58 @@ fn dillon() {
             u64::MAX => println!("{name}: passed ({made} instructions, {:.3} s of the machine's time)", sys.seconds()),
             0 => failed.push(format!("{name}: no verdict after {made} instructions")),
             n => failed.push(format!("{name}: case {n} failed")),
+        }
+    }
+    assert!(failed.is_empty(), "failed: {failed:#?}");
+}
+
+/// The picture: what memory holds from where the video interface's registers say, so many dots wide,
+/// as red, green and blue bytes (32 bits a dot; 16 as five bits a gun).
+fn picture(sys: &mut System, height: usize) -> (usize, Vec<u8>) {
+    let b = sys.board();
+    let reg = |r: usize| u32::from_be_bytes([b.vi.regs[r], b.vi.regs[r + 1], b.vi.regs[r + 2], b.vi.regs[r + 3]]);
+    let (origin, width, deep) = ((reg(4) & 0x7F_FFFF) as usize, (reg(8) & 0xFFF) as usize, reg(0) & 3 == 3);
+    let mut out = Vec::with_capacity(width * height * 3);
+    for i in 0..width * height {
+        let at = (origin + i * if deep { 4 } else { 2 }) & 0x7F_FFFF;
+        if deep {
+            out.extend_from_slice(&b.rdram.cells[at..at + 3]);
+        } else {
+            let v = u16::from_be_bytes([b.rdram.cells[at], b.rdram.cells[at + 1]]);
+            out.extend([(v >> 11) as u8 & 31, (v >> 6) as u8 & 31, (v >> 1) as u8 & 31].map(|c| (c << 3) | (c >> 2)));
+        }
+    }
+    (width, out)
+}
+
+#[test]
+fn krom() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().map(|a| a.join("media").join("cache").join("krom-n64")).find(|d| d.is_dir());
+    let Some(dir) = std::env::var_os("KROM_N64").map(std::path::PathBuf::from).or(dir) else { return eprintln!("no tests; skipping") };
+    let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "body")).collect();
+    names.sort();
+    let mut failed = Vec::new();
+    for p in &names {
+        let name = p.file_stem().unwrap().to_string_lossy().to_string();
+        let mut rom = vec![0u8; 0x1000];
+        rom.extend(std::fs::read(p).unwrap());
+        let want = std::fs::read(p.with_extension("rgb")).unwrap();
+        let (w, h) = (u32::from_le_bytes(want[0..4].try_into().unwrap()) as usize, u32::from_le_bytes(want[4..8].try_into().unwrap()) as usize);
+        let mut sys = boot(&rom);
+        sys.run_until(40_000_000, |_| false).unwrap();
+        let (width, got) = picture(&mut sys, h);
+        // (`KROM_SHOTS`: each picture written there, as red, green and blue bytes.)
+        if let Some(d) = std::env::var_os("KROM_SHOTS") {
+            std::fs::write(std::path::Path::new(&d).join(format!("{name}.{width}x{h}.rgb")), &got).unwrap();
+        }
+        if width != w {
+            failed.push(format!("{name}: the picture is {width} dots wide, not {w}"));
+            continue;
+        }
+        let differ = got.chunks(3).zip(want[8..].chunks(3)).filter(|(a, b)| a != b).count();
+        match differ {
+            0 => println!("{name}: the picture is the test's own, every dot of {w} by {h}"),
+            n => failed.push(format!("{name}: {n} dots of {} differ from the test's own picture", w * h)),
         }
     }
     assert!(failed.is_empty(), "failed: {failed:#?}");

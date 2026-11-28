@@ -412,10 +412,12 @@ fn build(args: &[String], run_tests: bool) -> ExitCode {
 /// shader's are to equal.
 fn shader(args: &[String]) -> ExitCode {
     let (mut units, mut out_dir, mut check, mut count, mut paths) = (Vec::new(), None, None, 4096usize, Vec::new());
+    let mut kernel: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--unit" => units.extend(args.get(i + 1).map(|v| split_units(v)).unwrap_or_default()),
+            "--kernel" => kernel = args.get(i + 1).cloned(),
             "--out" => out_dir = args.get(i + 1).cloned(),
             "--check" => check = args.get(i + 1).cloned(),
             "--count" => count = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(count),
@@ -431,7 +433,7 @@ fn shader(args: &[String]) -> ExitCode {
         }
         i += 2;
     }
-    let (Some(out_dir), false, false) = (out_dir, units.is_empty(), paths.is_empty()) else {
+    let (Some(out_dir), false, false) = (out_dir, units.is_empty() && kernel.is_none(), paths.is_empty()) else {
         eprintln!("error: `machine shader --unit <Name>[,...] --out <dir> <files>`");
         return ExitCode::from(2);
     };
@@ -452,6 +454,25 @@ fn shader(args: &[String]) -> ExitCode {
     if checked.has_errors() {
         eprintln!("not generating: the program has errors");
         return ExitCode::FAILURE;
+    }
+    // A model fn as a kernel: the compute shader, and Rust that hands a
+    // host what it reads (for the crate named by `--check`).
+    if let Some(k) = &kernel {
+        let made = match machine_model::generate_kernel(&checked, k) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let dir = std::path::Path::new(&out_dir);
+        let files = [("kernel.wgsl", made.wgsl.clone()), ("kernel_inputs.rs", machine_model::shader_kernel_inputs(&made, check.as_deref().unwrap_or("crate")))];
+        if let Err(e) = std::fs::create_dir_all(dir).and_then(|_| files.iter().try_for_each(|(n, t)| std::fs::write(dir.join(n), t))) {
+            eprintln!("error: {out_dir}: {e}");
+            return ExitCode::FAILURE;
+        }
+        println!("{k} written as a kernel into {out_dir} ({} lines; {} words of state, {} memories)", made.wgsl.lines().count(), made.state.len(), made.mems.len());
+        return ExitCode::SUCCESS;
     }
     let sh = match machine_model::generate_shader(&checked, &units) {
         Ok(s) => s,

@@ -2651,7 +2651,8 @@ Jetpack's, in one stretch where it changes screens, differ in 3%, 5% and
 
 ### 12.4 Work made by the host's graphics processor (proposed)
 
-Not implemented beyond section 7.1. What a machine whose picture is
+Built so far: units as shader code (section 7.1), and a first kernel
+(below, "What is built"). The rest is proposed. What a machine whose picture is
 computed a pixel at a time by programmable hardware (the N64's
 rasteriser; the PlayStation's; the SNES's mode 7 to a lesser degree)
 asks of the language, so that one description gives the exact
@@ -2677,12 +2678,57 @@ kernel span(y: u16, x0: u16, x1: u16, s: SpanState) for x in x0..x1 ordered {
 one sees the earlier one's write (two triangles over one pixel);
 without it they may be made in any order. The reference makes a kernel
 as a loop, element by element. A profile with `kernels: host` hands
-them to the host: collected until something must see their result,
-then made by a compute shader, the order kept where cells are shared
+them to the host: collected until something must see their result, or
+is about to change what they read, then made by a compute shader, the order kept where cells are shared
 (by tile, primitives in order within each: the way exact rasterisers
 on graphics processors work). The units are written by section 7.1; a
 kernel that calls a unit 7.1 refuses is made by the Rust loop, and the
 build says so.
+
+**What is built.** A kernel's body may already be written: a model fn
+that only reads (the component's state, its memories, other such fns,
+units) and returns a word is a function of an element, and
+
+```
+machine shader --kernel Vga.dot_colour --check <crate> --out <dir> <files>
+```
+
+writes it as a compute shader, `kernel.wgsl`: the fn and all it calls;
+the state it reads as words of a buffer (`st`, after the grid's width
+and height), each memory it reads as a buffer; and an entry that makes
+the fn for every element of the grid, its two arguments the element's
+row and its place in the row, the word it returns stored at that
+place. With it comes `kernel_inputs.rs`, Rust for a host of that crate:
+the same state's words and the memories, from the component as it
+stands. Nothing is written in the language for this yet: there is no
+`kernel` item, no `ordered`, no declared reads and writes; the fn is an
+ordinary one, and what it reads is found by writing it.
+
+The VGA is the first (`targets/pc/vga.machine`): `dot_colour(line, x)`
+is the display as a function of a dot, the DAC's colour for what
+`dot_index` finds under the beam; 42 words of state (the CRTC's timing,
+the attribute and sequencer registers the display reads, the blink
+phase, the pel mask) and two memories (the planes, the DAC's colours).
+`bench/shader/vga.sh` runs the PC to four screens (80-column text; 16
+colours in planes; 256 colours twice) and at each makes the frame twice
+from the same state and memory: by the Rust, the fn called for every
+dot, and by the shader in a headless browser's WebGPU. Measured
+2026-11-27: the two frames are the same in every dot of all four (720
+by 350 or 400; up to 248,676 dots lit in up to 135 colours).
+
+What that leaves, and shows. The frame the machine itself drew, a line
+at a time as the beam went (`render`), is the kernel's in the still
+text screen and differs from it in 272 to 1,386 dots of the three
+moving ones: a kernel made at one moment for a whole frame reads the
+memory of that moment, where the beam read each line's as it passed. So
+the collecting above is not a refinement: a line's kernel must be made
+with what it reads as it stood when the line was shown, which means
+before a write to that memory lands, or from a copy. (That the
+difference is all of this kind is likely and not shown: nothing here
+yet makes a line's kernel at the line's time.) And nothing has been
+measured of speed on a graphics processor: the browser here has a
+software adapter, where a frame takes 10 to 30 ms against the Rust
+loop's 3 to 6.
 
 **A memory with a second home.** The N64's framebuffer is ordinary
 RAM, which programs read back and write. A `mem` that kernels write

@@ -61,9 +61,32 @@ pub struct Shader {
     pub units: Vec<Written>,
 }
 
+/// A model fn written as a kernel (SPEC 12.4): a compute shader that
+/// makes it for every element of a grid, reading the component's state
+/// and memories as a host hands them over.
+pub struct Kernel {
+    pub wgsl: String,
+    pub component: String,
+    pub function: String,
+    /// The state the kernel reads, word by word, as Rust reaches each
+    /// from the component (`.seq[4]`): what the host puts in `st` after
+    /// the grid's width and height.
+    pub state: Vec<Word>,
+    /// The memories it reads, in the order of their bindings (from 2).
+    pub mems: Vec<String>,
+}
+
 struct Gen<'a> {
     prog: &'a Program,
     hir: &'a hir::Hir,
+    /// The component whose model fns are being written (a kernel), the
+    /// model fns reached, the state read (its index, where its words
+    /// start) and the memories.
+    comp: Option<&'a hir::ComponentInfo>,
+    fns: Vec<u32>,
+    kstate: Vec<(u32, usize)>,
+    kwords: Vec<Word>,
+    kmems: Vec<u32>,
     /// Tuple types met, each a struct.
     tuples: Vec<(Ty, String)>,
     bundles: BTreeMap<String, String>,
@@ -86,7 +109,7 @@ fn shr_i(a: i32, b: u32) -> i32 { return a >> min(b, 31u); }
 /// The units named (`Name`, or `Name<8>` for an instance of a generic one)
 /// and all they call, as WGSL.
 pub fn generate(prog: &Program, hir: &hir::Hir, names: &[String]) -> R<Shader> {
-    let mut g = Gen { prog, hir, tuples: Vec::new(), bundles: BTreeMap::new(), scopes: Vec::new(), temps: 0, unit: String::new() };
+    let mut g = Gen { prog, hir, comp: None, fns: Vec::new(), kstate: Vec::new(), kwords: Vec::new(), kmems: Vec::new(), tuples: Vec::new(), bundles: BTreeMap::new(), scopes: Vec::new(), temps: 0, unit: String::new() };
     let mut roots = Vec::new();
     for n in names {
         let (base, args) = match n.split_once('<') {
@@ -215,6 +238,46 @@ pub fn vectors_test(sh: &Shader, crate_name: &str, count: usize) -> String {
 }
 
 impl Gen<'_> {
+    fn model(&self) -> R<&'_ hir::ModelBody> {
+        self.comp.and_then(|c| c.model.as_ref()).ok_or_else(|| GenError::new(format!("unit `{}`: a component's state (a unit touches none): not written as shader code", self.unit)))
+    }
+
+    /// Where state `i`'s words start among those the kernel reads.
+    fn state_at(&mut self, i: u32) -> R<usize> {
+        if let Some((_, off)) = self.kstate.iter().find(|(s, _)| *s == i) {
+            return Ok(*off);
+        }
+        let st = self.model()?.states[i as usize].clone();
+        let off = self.kwords.len();
+        let mut w = Vec::new();
+        self.words(&st.ty, &format!(".{}", ident(&st.name)), "", &mut w)?;
+        self.kwords.extend(w);
+        self.kstate.push((i, off));
+        Ok(off)
+    }
+
+    /// A model fn, as a unit is written.
+    fn model_fn(&mut self, i: u32) -> R<String> {
+        let f = self.model()?.fns[i as usize].clone();
+        self.unit = format!("{}.{}", self.comp.map_or("", |c| c.name.as_str()), f.name);
+        let mut params = Vec::new();
+        for p in &f.params {
+            let t = self.wty(&f.locals[*p as usize].ty)?;
+            params.push(format!("{}: {t}", self.local(&f.locals, *p)));
+        }
+        if matches!(f.ret, Ty::Unit) {
+            return self.no("a fn that returns nothing (a kernel's fns are made for their values)");
+        }
+        let ret = self.wty(&f.ret)?;
+        self.temps = 0;
+        self.scopes.push(String::new());
+        let r = self.block_into(&f.locals, &f.body, None);
+        let body = self.scopes.pop().unwrap();
+        r?;
+        let tail = if matches!(f.body.stmts.last().map(|s| &s.kind), Some(S::Return(_))) { String::new() } else { format!("return {ret}();\n") };
+        Ok(format!("fn fn_{}({}) -> {ret} {{\n{body}{tail}}}\n", wident(&f.name), params.join(", ")))
+    }
+
     fn no<T>(&self, what: impl std::fmt::Display) -> R<T> {
         Err(GenError::new(format!("unit `{}`: {what}: not written as shader code", self.unit)))
     }
@@ -383,6 +446,47 @@ impl Gen<'_> {
                 format!("{}.{}", self.expr(l, base)?, wident(&name))
             }
             H::TupleField(base, i) => format!("{}.f{i}", self.expr(l, base)?),
+            H::State(_, i) => {
+                let off = self.state_at(*i)?;
+                let ty = self.model()?.states[*i as usize].ty.clone();
+                let (w, _) = self.made(&ty, &mut Vec::new())?;
+                let words = self.kwords.clone();
+                fill(&w, &|n| st_word(off + n, &words[off + n]))
+            }
+            H::ModelFnCall(i, args) => {
+                if !self.fns.contains(i) {
+                    self.fns.push(*i);
+                }
+                let name = format!("fn_{}", wident(&self.model()?.fns[*i as usize].name));
+                let mut a = Vec::new();
+                for x in args {
+                    a.push(self.expr(l, x)?);
+                }
+                format!("{name}({})", a.join(", "))
+            }
+            // (A memory's element, where the host keeps it; a state's, among its words.)
+            H::Index(base, idx) if matches!(base.kind, H::ModelMem(..)) => {
+                let H::ModelMem(_, mi) = base.kind else { unreachable!() };
+                if !self.kmems.contains(&mi) {
+                    self.kmems.push(mi);
+                }
+                let m = self.model()?.mems[mi as usize].clone();
+                let i = self.bits(l, idx)?;
+                let x = format!("mem_{}[{i}]", wident(&m.name));
+                match self.shape(&m.elem) {
+                    Some(_) if matches!(m.elem, Ty::Bool) => format!("({x} != 0u)"),
+                    Some((_, true)) => format!("bitcast<i32>({x})"),
+                    Some(_) => x,
+                    None => return self.no("a memory whose elements are no integers"),
+                }
+            }
+            H::Index(base, idx) if matches!((&base.kind, &base.ty), (H::State(..), Ty::Array(t, _)) if self.shape(t).is_some()) => {
+                let H::State(_, si) = base.kind else { unreachable!() };
+                let off = self.state_at(si)?;
+                let i = self.bits(l, idx)?;
+                let w = self.kwords[off].clone();
+                st_word_at(&format!("{off}u + {i}"), &w)
+            }
             H::Index(base, idx) => match &base.ty {
                 Ty::Array(..) => {
                     // (An array is indexed where it is kept: a value made on
@@ -921,6 +1025,119 @@ impl Gen<'_> {
         self.words(&u.ret, "", "", &mut returns)?;
         Ok(Written { name: self.fn_name(i), params, args, returns })
     }
+}
+
+/// A word of the state buffer, as the value it is.
+fn st_word(i: usize, w: &Word) -> String {
+    st_word_at(&format!("{i}u"), w)
+}
+fn st_word_at(i: &str, w: &Word) -> String {
+    // (The grid's width and height come first.)
+    let x = format!("st[2u + {i}]");
+    if w.boolean {
+        format!("({x} != 0u)")
+    } else if w.signed {
+        format!("bitcast<i32>({x})")
+    } else {
+        x
+    }
+}
+
+/// The model fn `Component.function` (two arguments: an element's row
+/// and its place in the row; one word returned) as a kernel: a compute
+/// shader that makes it for every element of a grid, and what a host
+/// must hand it.
+pub fn kernel(prog: &Program, hir: &hir::Hir, name: &str) -> R<Kernel> {
+    let (cn, fname) = name.split_once('.').ok_or_else(|| GenError::new("`--kernel Component.function`"))?;
+    let comp = hir.components.iter().find(|c| c.name == cn).ok_or_else(|| GenError::new(format!("no component `{cn}`")))?;
+    let model = comp.model.as_ref().ok_or_else(|| GenError::new(format!("`{cn}` has no model")))?;
+    let root = model.fns.iter().position(|f| f.name == fname).ok_or_else(|| GenError::new(format!("`{cn}` has no fn `{fname}`")))? as u32;
+    let mut g = Gen { prog, hir, comp: Some(comp), fns: vec![root], kstate: Vec::new(), kwords: Vec::new(), kmems: Vec::new(), tuples: Vec::new(), bundles: BTreeMap::new(), scopes: Vec::new(), temps: 0, unit: String::new() };
+    let f = &model.fns[root as usize];
+    let scalar = |g: &Gen, t: &Ty| g.shape(t).is_some();
+    if f.params.len() != 2 || !f.params.iter().all(|p| matches!(f.locals[*p as usize].ty, Ty::UInt(n) if n <= 32)) || !scalar(&g, &f.ret) {
+        return Err(GenError::new(format!("`{name}`: a kernel takes an element's row and its place in the row (two unsigned integers) and returns one word")));
+    }
+    // The fns reached (the list grows as they are written), then the units they call.
+    let mut fns = String::new();
+    let mut k = 0;
+    while k < g.fns.len() {
+        let i = g.fns[k];
+        fns.push_str(&g.model_fn(i)?);
+        k += 1;
+    }
+    let mut units: Vec<usize> = Vec::new();
+    let mut seen = HashSet::new();
+    fn reach(hir: &hir::Hir, b: &Block, seen: &mut HashSet<usize>, order: &mut Vec<usize>) {
+        let mut calls = Vec::new();
+        hir::visit_block(b, &mut |_| {}, &mut |x| {
+            if let H::Call(c, _) = &x.kind {
+                calls.push(c.0 as usize);
+            }
+        });
+        for c in calls {
+            if seen.insert(c) {
+                reach(hir, &hir.units[c].body, seen, order);
+                order.push(c);
+            }
+        }
+    }
+    for i in g.fns.clone() {
+        reach(hir, &model.fns[i as usize].body, &mut seen, &mut units);
+    }
+    let mut ufns = String::new();
+    for u in units {
+        ufns.push_str(&g.unit(u)?);
+    }
+    let mut out = format!("// Generated by `machine shader --kernel {name}` (SPEC 12.4). Not to be edited.\n");
+    out.push_str(PRELUDE);
+    for (ty, tn) in g.tuples.clone() {
+        let Ty::Tuple(items) = &ty else { unreachable!() };
+        let mut s = format!("struct {tn} {{\n");
+        for (k, (_, t)) in items.iter().enumerate() {
+            let _ = writeln!(s, "    f{k}: {},", g.wty(t)?);
+        }
+        s.push_str("}\n");
+        out.push_str(&s);
+    }
+    for s in g.bundles.values() {
+        out.push_str(s);
+    }
+    // (`st`: the grid's width and height, then the state's words.)
+    out.push_str("@group(0) @binding(0) var<storage, read> st: array<u32>;\n@group(0) @binding(1) var<storage, read_write> outp: array<u32>;\n");
+    let mut mems = Vec::new();
+    for (k, mi) in g.kmems.iter().enumerate() {
+        let m = &model.mems[*mi as usize];
+        let _ = writeln!(out, "@group(0) @binding({}) var<storage, read> mem_{}: array<u32>;", 2 + k, wident(&m.name));
+        mems.push(m.name.clone());
+    }
+    out.push_str(&ufns);
+    out.push_str(&fns);
+    let ret = match g.shape(&f.ret) {
+        Some(_) if matches!(f.ret, Ty::Bool) => "u32(v)",
+        Some((_, true)) => "bitcast<u32>(v)",
+        _ => "v",
+    };
+    let _ = writeln!(out, "@compute @workgroup_size(8, 8)\nfn kernel(@builtin(global_invocation_id) g: vec3<u32>) {{\n    if (g.x >= st[0] || g.y >= st[1]) {{ return; }}\n    let v = fn_{}(g.y, g.x);\n    outp[g.y * st[0] + g.x] = {ret};\n}}", wident(fname));
+    Ok(Kernel { wgsl: out, component: comp.name.clone(), function: fname.to_string(), state: g.kwords.clone(), mems })
+}
+
+/// Rust for a host of the crate `crate_name` that holds the component:
+/// the words of state the kernel reads and its memories, from the
+/// component as it stands.
+pub fn kernel_inputs(k: &Kernel, crate_name: &str) -> String {
+    let c = ident(&k.component);
+    let mut s = format!("// Generated by `machine shader --kernel {}.{}`: what the kernel reads, from the component.\n/// The state's words, in the order the shader has them (after the grid's width and height).\npub fn kernel_state(dev: &{crate_name}::{c}) -> Vec<u32> {{\n    vec![\n", k.component, k.function);
+    for w in &k.state {
+        let x = format!("dev{}", w.rust_path);
+        let _ = writeln!(s, "        {},", if w.signed { format!("({x} as i32) as u32") } else { format!("{x} as u32") });
+    }
+    let _ = write!(s, "    ]\n}}\n/// The memories, in the order of the shader's bindings (from 2).\npub fn kernel_mems(dev: &{crate_name}::{c}) -> Vec<(&'static str, Vec<u32>)> {{\n    vec![\n");
+    for m in &k.mems {
+        let _ = writeln!(s, "        ({m:?}, dev.{}.iter().map(|v| *v as u32).collect()),", ident(m));
+    }
+    s.push_str("    ]\n}\n");
+    s
 }
 
 /// `text` with each `#n;` made the n-th word.

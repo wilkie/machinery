@@ -90,6 +90,35 @@ They are written from memory of the software references and have been
 compared with nothing but each other's two renderings. That comes at
 stage 4, against a software rasteriser, frame for frame.
 
+## The VGA's display as a kernel (stage 2, begun 2026-11-27)
+
+`Vga.dot_colour(line, x)` in `targets/pc/vga.machine`: the colour of a
+dot from the registers and the planes, which the model already had as
+`dot_index` (what the DAC's comparator sees under the beam). `machine
+shader --kernel Vga.dot_colour` writes it and all it calls (four model
+fns, four units) as a compute shader of 214 lines that reads 42 words
+of state and two memories; `bench/shader/vga.sh` runs the PC to four
+screens and makes each frame by the Rust and by the shader.
+
+| Screen | Size | Dots lit, colours | Shader against Rust | The machine's own frame |
+|---|---|---|---|---|
+| 80-column text (boot) | 720 by 400 | 10,420 in 3 | every dot the same | the same |
+| Lemmings, 16 colours in planes | 720 by 350 | 90,657 in 15 | every dot the same | 801 dots differ |
+| Jetpack, 256 colours | 720 by 400 | 248,676 in 124 | every dot the same | 272 dots differ |
+| One Must Fall's menu, 256 colours | 720 by 400 | 197,756 in 135 | every dot the same | 1,386 dots differ |
+
+The last column is the frame the machine drew a line at a time as the
+beam went. It differs where the picture was moving: the kernel was made
+for the whole frame at one moment. That is the design's hard part
+showing itself early, and it is about reads, not only writes: a line's
+kernel must be made with what it reads as it stood when the line was
+shown.
+
+Nothing here says the shader is faster. The browser these ran in has a
+software adapter (10 to 30 ms a frame; the Rust loop 3 to 6 ms). What
+it would gain on a graphics processor, and whether the page's VGA would
+be quicker for it, is to be measured on one.
+
 ## What is uncertain
 
 - **Timing.** There are no captured cycle traces for this machine and
@@ -116,11 +145,12 @@ stage 4, against a software rasteriser, frame for frame.
 ## Order of work
 
 1. **Units as shader code, checked.** Done (this note).
-2. **A kernel over a frame, on something that exists.** The NES's or
-   the VGA's scan-out as a `kernel`, made by the Rust loop and by a
-   compute shader, the frames compared. Small, with known pictures; it
-   settles the kernel's syntax and the memory's second home before the
-   N64 needs them.
+2. **A kernel over a frame, on something that exists.** Begun, on the
+   VGA (below): its display as a function of a dot, made by the Rust
+   and by a compute shader, the frames the same. Still to do: the
+   `kernel` item itself with its declared reads and writes, a line's
+   kernel made with the memory of the line's time, and the frame kept
+   on the host and shown from there.
 3. **The VR4300 with RDRAM and the simple interfaces.** A 64-bit isa,
    the test cartridges that draw with the processor alone.
 4. **The RSP, exactly**; then **the RDP as units and a kernel in

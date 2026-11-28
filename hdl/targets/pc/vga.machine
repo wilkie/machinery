@@ -350,6 +350,16 @@ component Vga {
             return colour(v) & pel_mask;
         }
 
+        /// The colour of dot `x` of scanline `line`, as `frame` holds
+        /// colours: the display as a function of a dot. `render` below
+        /// is the same picture drawn a line at a time, as quickly as the
+        /// description can; this is what a host makes for every dot of a
+        /// frame at once (a kernel, SPEC 12.4: `machine shader --kernel
+        /// Vga.dot_colour`).
+        fn dot_colour(line: u32, x: u32) -> u32 {
+            return pal[dot_index(line, x)];
+        }
+
         /// Draw scanline `line` of the display area into `frame`. A `memo
         /// fn`: a line whose memory, registers and blink phase are as when
         /// it was last drawn keeps its dots.

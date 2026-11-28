@@ -2,16 +2,21 @@
 //   browser.mjs SCRIPT.js [ARG.json]  ->  what the script's `main(arg)` answers, as JSON.
 // CHROME: the browser's path. The adapter is the software one (SwiftShader): no GPU is needed.
 import { spawn } from 'node:child_process';
-import { readFileSync, mkdtempSync } from 'node:fs';
+import { readFileSync, mkdtempSync, existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-export async function inBrowser(script, arg) {
+export async function inBrowser(script, arg, files) {
   const chrome = process.env.CHROME;
   if (!chrome) throw new Error('CHROME: the path of a Chromium with WebGPU');
   // (WebGPU wants a secure context: a page from this host is one.)
-  const server = createServer((_, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<!doctype html><title>shader</title>'); });
+  // (`files`: a directory whose files the page may fetch, as /f/NAME.)
+  const server = createServer((req, res) => {
+    const name = req.url.startsWith('/f/') ? decodeURIComponent(req.url.slice(3)) : null;
+    if (name && files && !name.includes('/') && existsSync(join(files, name))) { res.writeHead(200, { 'content-type': 'application/octet-stream' }); res.end(readFileSync(join(files, name))); return; }
+    res.writeHead(name ? 404 : 200, { 'content-type': 'text/html' }); res.end('<!doctype html><title>shader</title>');
+  });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const port = 9400 + Math.floor(Math.random() * 400);
   const dir = mkdtempSync(join(tmpdir(), 'machine-shader-'));

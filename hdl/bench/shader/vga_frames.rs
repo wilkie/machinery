@@ -1,0 +1,66 @@
+//! The VGA's display as a kernel, the Rust's side (`bench/shader/vga.sh`): the PC run to a few
+//! screens, and at each what the kernel reads (its state's words and its memories, by the generated
+//! `kernel_inputs.rs`), the frame the kernel gives made here by the Rust (`fn_dot_colour` for every
+//! dot: what the reference makes), and the frame the machine drew a line at a time as the beam went
+//! (`render`), written to SCENES/<name>.bin as 32-bit words: the width, the height, how many words
+//! of state, how many memories, the state, each memory (its length, its words), the two frames.
+use at386_run::{key, machine, run};
+include!("kernel_inputs.rs");
+
+fn media(name: &str) -> Vec<u8> {
+    let dir = std::env::var("MEDIA").expect("MEDIA: the built media's directory");
+    std::fs::read(std::path::Path::new(&dir).join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+#[test]
+fn scenes() {
+    let out = std::env::var("SCENES").expect("SCENES: where to write");
+    // (A scene: its disks, the instructions to run, the keys on the way.)
+    let scenes: [(&str, &str, Option<&str>, u64, &[(u64, u8)]); 4] = [
+        ("text", "lemm.img", None, 30_000_000, &[]),
+        ("lemmings", "lemm.img", None, 400_000_000, &[]),
+        ("jetpack", "jetpack.img", None, 900_000_000, &[]),
+        ("fall", "omf.img", Some("omf_hd.img"), 600_000_000, &[(362_566_593, 0x1C), (440_906_607, 0x1C)]),
+    ];
+    for (name, disk, hd, steps, keys) in scenes {
+        let hd = hd.map(media).unwrap_or_default();
+        let mut sys = machine(&media("BIOS-bochs-legacy-at"), &media("VGABIOS-lgpl-latest"), &media(disk), &hd);
+        // (Every frame drawn: the runner's machine draws none until asked.)
+        sys.board().vga.draw_every = 1;
+        let mut made = 0u64;
+        for (at, code) in keys.iter() {
+            made += run(&mut sys, at - made);
+            key(&mut sys, *code);
+            made += run(&mut sys, 3_000_000);
+            key(&mut sys, *code | 0x80);
+        }
+        run(&mut sys, steps - made);
+        let words = sys.with_vga(|d, c| {
+            let (w, h) = (720u32, d.frame_height.clamp(1, 480));
+            let state = kernel_state(d);
+            let mems = kernel_mems(d);
+            let mut v: Vec<u32> = vec![w, h, state.len() as u32, mems.len() as u32];
+            v.extend(&state);
+            for (_, m) in &mems {
+                v.push(m.len() as u32);
+                v.extend(m);
+            }
+            let t = std::time::Instant::now();
+            for line in 0..h {
+                for x in 0..w {
+                    v.push(d.fn_dot_colour(c, line, x));
+                }
+            }
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            for line in 0..h {
+                for x in 0..w {
+                    v.push(d.frame[(line * 720 + x) as usize]);
+                }
+            }
+            println!("SCENE {name}: {w} by {h}; the Rust makes the kernel's frame in {ms:.1} ms; mode: graphics {} 256-colour {} chars {}", d.attr[16] & 1, (d.dgc >> 6) & 1, d.t.shown_chars);
+            v
+        });
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        std::fs::write(std::path::Path::new(&out).join(format!("{name}.bin")), bytes).unwrap();
+    }
+}

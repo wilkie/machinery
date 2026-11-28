@@ -25,7 +25,13 @@ use machine_sema::Checked;
 
 pub use gen::GenError;
 pub use gen::BulkReport;
-pub use gen::shader::{checking as shader_checking, vectors_test as shader_vectors_test, Shader};
+pub use gen::shader::{checking as shader_checking, kernel_inputs as shader_kernel_inputs, vectors_test as shader_vectors_test, Kernel, Shader};
+
+/// The model fn `Component.function` as a kernel: a compute shader that
+/// makes it over a grid (SPEC 12.4).
+pub fn generate_kernel(checked: &Checked, name: &str) -> Result<Kernel, GenError> {
+    gen::shader::kernel(&checked.program, &checked.hir, name)
+}
 
 /// The units named, and all they call, as WGSL (SPEC 7.1).
 pub fn generate_shader(checked: &Checked, units: &[String]) -> Result<Shader, GenError> {

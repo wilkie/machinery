@@ -354,6 +354,11 @@ component N64Dp {
         /// Memory's ninth bits: two to a 16-bit word, which hold a dot's
         /// coverage with the word's low bit.
         mem hidden: [u8; 0x400000];
+        mem hid_old: [u8; 8];
+        /// A byte whose word's other ninth bit is still to come (-1: none); and the
+        /// first line of a primitive from which a rejected dot still leaves its mark.
+        state delayed: i32 = -1;
+        state last_over: i32 = -1;
 
         // A primitive's spans: for each line its left and right dots and
         // whether it has any; for each quarter line the two edges (in
@@ -531,6 +536,7 @@ component N64Dp {
         }
         fn walk(flip: bool, yl: i32, ym: i32, yh: i32, xl: i32, xm: i32, xh: i32, dxldy: i32, dxmdy: i32, dxhdy: i32) {
             flipped = flip;
+            last_over = -1;
             // (The eight are taken at the quarter line nearest the major edge's
             // dot, and set back to that dot's left edge.)
             let offset = (dxhdy < 0) == flip;
@@ -594,6 +600,7 @@ component N64Dp {
                         span_right[j] = maxx as u16;
                         let field_ok = !sc_field || (sc_odd == ((j & 1) == 1));
                         span_valid[j] = if !allinval && !allover && !allunder && field_ok { 1 } else { 0 };
+                        if span_valid[j] == 1 && ci_size > 1 && maxx - minx >= (if ci_size == 2 { 7 } else { 3 }) { last_over = j as i32; }
                     }
                 }
                 if spix == 3 { for q in 0..8 { val[q] = val[q] + de[q]; } }
@@ -614,15 +621,15 @@ component N64Dp {
                 let i: u32 = (ci_addr >> 1) + at;
                 let v: u16 = if (i & 1) == 1 { fill_color as u16 } else { (fill_color >> 16) as u16 };
                 wr16(i << 1, v);
-                hid_set(i, if v[0] == 1 { 3 } else { 0 });
+                hid_colour(i, if v[0] == 1 { 3 } else { 0 });
             } else if ci_size == 3 {
                 let i: u32 = (ci_addr >> 2) + at;
                 wr32(i << 2, fill_color);
-                hid_set(i << 1, if fill_color[16] == 1 { 3 } else { 0 });
-                hid_set((i << 1) + 1, if fill_color[0] == 1 { 3 } else { 0 });
+                hid_colour(i << 1, if fill_color[16] == 1 { 3 } else { 0 });
+                hid_colour((i << 1) + 1, if fill_color[0] == 1 { 3 } else { 0 });
             } else if ci_size == 1 {
                 let a: u32 = ci_addr + at;
-                wr8(a, (fill_color >> (((a & 3) ^ 3) << 3)) as u8);
+                byte_write(a, (fill_color >> (((a & 3) ^ 3) << 3)) as u8);
             }
         }
         /// (Fill mode stops the processor for good where the mode also reads
@@ -630,6 +637,7 @@ component N64Dp {
         /// depth of its own; and so does a 4-bit picture.)
         fn fill_spans() {
             if ci_size == 0 { crashed = true; return; }
+            delayed = -1;
             let mut y: i32 = first_line;
             while y <= last_line {
                 let j: u32 = (y & 0x3FF) as u32;
@@ -644,6 +652,7 @@ component N64Dp {
                 }
                 y = y + 1;
             }
+            if delayed >= 0 && flipped && ci_size == 1 { hid_late(delayed); }
         }
         fn cycle_type() -> u8 { return ((modes >> 52) & 3) as u8; }
         fn mode(bit: u32) -> bool { return ((modes >> bit) & 1) == 1; }
@@ -946,15 +955,59 @@ component N64Dp {
             rseed = (((rseed as u64) * 0x343FD + 0x269EC3) & 0xFFFFFFFF) as u32;
             return ((rseed >> 16) & 0x7FFF) as i32;
         }
-        /// Memory's ninth bits for a 16-bit word: as last written by the
-        /// display processor, or, where it has not written, both as the
-        /// word's low bit (which is how they are found after the main
-        /// processor's writes).
+        // Memory's ninth bits, two to a 16-bit word (`hidden`: bit 2 says the
+        // display processor has written them; until then they are found as
+        // the word's low bit, twice, which is how the main processor's
+        // writes leave them). A colour write of 16 or 32 bits sets them
+        // outright. A byte's write sets one of the two, and the other comes
+        // late, from what the last eight words' writes (or rejected dots)
+        // would have set (`hid_old`): the chip's pipeline again, as the
+        // oracle has it.
         fn hid(i: u32, word: i32) -> i32 {
             let h = hidden[i & 0x3FFFFF];
-            return if h == 0 { if (word & 1) == 1 { 3 } else { 0 } } else { (h & 3) as i32 };
+            return if (h & 4) == 0 { if (word & 1) == 1 { 3 } else { 0 } } else { (h & 3) as i32 };
         }
         fn hid_set(i: u32, v: i32) { hidden[i & 0x3FFFFF] = ((v & 3) | 4) as u8; }
+        /// And with it remembered for the bytes that come after (colour writes only).
+        fn hid_colour(i: u32, v: i32) { hid_set(i, v); hid_old[(i & 7) as u3] = (v & 3) as u8; }
+        fn hid_late(a: i32) {
+            let w: u32 = ((a as u32) >> 1) & 0x3FFFFF;
+            hidden[w] = (hidden[w] & 0xFD) | (hid_old[(w & 7) as u3] & 2);
+        }
+        /// A byte written to the picture.
+        fn byte_write(a: u32, v: u8) {
+            let w: u32 = (a >> 1) & 0x3FFFFF;
+            let odd = (a & 1) == 1;
+            let low: bool = (rd16(a & 0xFFFFFE) & 1) == 1;
+            let clean = (hidden[w] & 4) == 0;
+            if !flipped {
+                if !odd {
+                    hidden[w] = if clean { 4 | (if low { 1 } else { 0 }) } else { hidden[w] & 0xFD };
+                    hidden[w] = hidden[w] | (hid_old[(w & 7) as u3] & 2);
+                } else {
+                    hidden[w] = if clean { 4 | (if low { 2 } else { 0 }) } else { hidden[w] & 0xFE };
+                    hidden[w] = hidden[w] | (v & 1);
+                }
+                wr8(a, v);
+                if odd { hid_old[(w & 7) as u3] = if (v & 1) == 1 { 3 } else { 0 }; }
+            } else {
+                if delayed >= 0 && delayed < (a as i32) { hid_late(delayed); delayed = -1; }
+                if odd {
+                    if delayed >= 0 { hidden[w] = 4 | (if (v & 1) == 1 { 3 } else { 0 }); }
+                    else {
+                        hidden[w] = if clean { 4 | (if low { 2 } else { 0 }) } else { hidden[w] & 0xFE };
+                        hidden[w] = hidden[w] | (v & 1);
+                    }
+                    wr8(a, v);
+                    hid_old[(w & 7) as u3] = if (v & 1) == 1 { 3 } else { 0 };
+                    delayed = -1;
+                } else {
+                    if clean { hidden[w] = 4 | (if low { 3 } else { 0 }); }
+                    wr8(a, v);
+                    delayed = (a as i32) + 1;
+                }
+            }
+        }
         /// The combiner's inputs, by number: the six every place has, and
         /// each place's own.
         fn common(sel: i32, ch: u2) -> i32 {
@@ -1258,21 +1311,47 @@ component N64Dp {
             if ci_size == 3 {
                 let i: u32 = (ci_addr >> 2) + at;
                 wr32(i << 2, (((out[0] & 0xFF) as u32) << 24) | (((out[1] & 0xFF) as u32) << 16) | (((out[2] & 0xFF) as u32) << 8) | ((keep as u32) << 5));
-                hid_set(i << 1, if (out[1] & 1) == 1 { 3 } else { 0 });
-                hid_set((i << 1) + 1, 0);
+                hid_colour(i << 1, if (out[1] & 1) == 1 { 3 } else { 0 });
+                hid_colour((i << 1) + 1, 0);
             } else if ci_size == 2 {
                 let i: u32 = (ci_addr >> 1) + at;
                 if ci_format == 0 {
                     wr16(i << 1, ((((out[0] & 0xF8) << 8) | ((out[1] & 0xF8) << 3) | ((out[2] & 0xF8) >> 2) | ((keep >> 2) & 1)) as u16));
-                    hid_set(i, keep);
+                    hid_colour(i, keep);
                 } else {
                     wr16(i << 1, ((((out[0] & 0xFF) << 8) | (keep << 5)) as u16));
-                    hid_set(i, 0);
+                    hid_colour(i, 0);
                 }
             } else if ci_size == 1 {
                 let a: u32 = ci_addr + at;
-                wr8(a, (if (a & 1) == 1 { out[1] } else { out[0] }) as u8);
+                byte_write(a, (if (a & 1) == 1 { out[1] } else { out[0] }) as u8);
             } else { wr8(ci_addr + at, 0); }
+        }
+        /// A dot that was not drawn still leaves its mark on the ninth bits to
+        /// come (from the line `last_over` on): what its write would have set.
+        fn reject_dot(at: u32, y: i32, second: bool) {
+            if y < last_over { return; }
+            let a: u32 = ci_addr + at;
+            let kind: u8 = if ci_size == 1 && (a & 1) == 0 { 0 } else { ci_size };
+            let mut g: u8 = 0;
+            if kind == 1 || kind == 3 { blend_dot(second); g = if (out[1] & 1) == 1 { 3 } else { 0 }; }
+            if kind == 1 {
+                if flipped && delayed >= 0 {
+                    if delayed < (a as i32) { hid_late(delayed); }
+                    else { let w: u32 = (a >> 1) & 0x3FFFFF; hidden[w] = (hidden[w] & 0xFD) | (g & 2); }
+                    delayed = -1;
+                }
+                hid_old[((a >> 1) & 7) as u3] = g;
+            } else if kind == 2 {
+                let cd = ((modes >> 8) & 3) as u8;
+                let mut keep: i32 = if cd == 0 { if blend_on { cvg_now + memcvg } else { cvg_now - 1 } } else if cd == 1 { (cvg_now + memcvg) & 7 } else if cd == 2 { 7 } else { memcvg };
+                if cd == 0 { keep = if (keep & 8) != 0 { 7 } else { keep & 7 }; }
+                hid_old[(((ci_addr >> 1) + at) & 7) as u3] = if ci_format == 0 { (keep & 3) as u8 } else { 0 };
+            } else if kind == 3 {
+                let i: u32 = ((ci_addr >> 2) + at) << 1;
+                hid_old[(i & 7) as u3] = g;
+                hid_old[((i + 1) & 7) as u3] = 0;
+            }
         }
         fn store_depth(at: u32, z: i32) {
             let i: u32 = (zi_addr >> 1) + at;
@@ -1292,9 +1371,9 @@ component N64Dp {
             combine_cycle(true);
             finish_dot();
             read_dot(at, false);
-            if !depth_test(at, z) { return; }
-            if mode(0) && dot[3] < (if mode(1) { random() & 0xFF } else { chan(blend_color, 3) }) { return; }
-            if (if mode(3) { cvg_now == 0 } else { (mask & 0x80) == 0 }) { return; }
+            if !depth_test(at, z) { reject_dot(at, y, false); return; }
+            if mode(0) && dot[3] < (if mode(1) { random() & 0xFF } else { chan(blend_color, 3) }) { reject_dot(at, y, false); return; }
+            if (if mode(3) { cvg_now == 0 } else { (mask & 0x80) == 0 }) { reject_dot(at, y, false); return; }
             blend_dot(false);
             write_dot(at);
             if mode(5) { store_depth(at, z); }
@@ -1431,8 +1510,7 @@ component N64Dp {
                 while count > 0 {
                     if ((keep >> (k as u3)) & 1) == 1 {
                         let b: u8 = (if k >= 4 { hi >> (((k - 4) << 3) as u5) } else { lo >> ((k << 3) as u5) }) as u8;
-                        wr8(at as u32, b);
-                        if (at & 1) == 1 { hid_set((at as u32) >> 1, if (b & 1) == 1 { 3 } else { 0 }); }
+                        byte_write(at as u32, b);
                     }
                     k = k - 1;
                     at = at + step;
@@ -1582,6 +1660,7 @@ component N64Dp {
             let kind = cycle_type();
             let copy = kind == 2;
             if copy && ci_size == 3 { crashed = true; return; }
+            delayed = -1;
             let step: i32 = if flipped { 1 } else { -1 };
             let lod = uses_lod();
             for q in 0..8 {
@@ -1676,6 +1755,7 @@ component N64Dp {
                 }
                 y = y + 1;
             }
+            if delayed >= 0 && flipped && ci_size == 1 { hid_late(delayed); }
         }
         /// One dot of a two-cycle span. The two cycles are a dot apart in the
         /// chip, and it shows: the first blend goes by what memory held at
@@ -1750,6 +1830,8 @@ component N64Dp {
                 wen = if mode(3) { cvg_now > 0 } else { (mask_now & 0x80) != 0 };
                 if wen { blend_cycle(false, true); for c in 0..3 { mixed[c] = out[c]; } }
             }
+            // (A dot rejected here still makes the first blend's green, where a ninth bit will hang on it.)
+            if !wen && y >= last_over && (ci_size == 3 || (ci_size == 1 && ((ci_addr + place) & 1) == 1)) { blend_cycle(false, true); mixed[1] = out[1]; }
             for c in 0..4 { held[c] = ahead[c]; }
             // The first cycle of the next.
             for q in 0..4 { cur[q] = cur[q] + inc[q]; }
@@ -1769,7 +1851,7 @@ component N64Dp {
                 blend_dot(true);
                 write_dot(place);
                 if mode(5) { store_depth(place, z); }
-            }
+            } else { cvg_now = keep_cvg; reject_dot(place, y, true); }
             dither(x + step, y);
             cvg_now = next_cvg;
             for q in 0..4 { cur[q] = cur[q] - inc[q]; }

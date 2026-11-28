@@ -37,6 +37,9 @@ pub fn boot(rom: &[u8]) -> System {
     // (Where the header says; 80001000h where a cartridge came without its first 4 KB.)
     let entry = match u32::from_be_bytes([rom[8], rom[9], rom[10], rom[11]]) { 0 => 0x8000_1000, e => e };
     sys.cpu.r.PC = ((entry as i32) as i64) as u64;
+    // (As the boot code leaves the system coprocessor's Status: the floating-point unit usable, its
+    // registers 64 bits each.)
+    sys.cpu.r.C0[12] = 0x3400_0000;
     sys
 }
 

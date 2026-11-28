@@ -8,8 +8,7 @@
 // krom's CPU tests, by the pictures they draw: the adds, subtracts and
 // logic again, and the multiplies and divides.
 //
-// Not here yet: the floating-point unit (COP1 raises "coprocessor
-// unusable"), 64-bit addressing, address-error exceptions, and any
+// Not here yet: 64-bit addressing, address-error exceptions, and any
 // timing (the table is to come: every instruction is
 // one cycle of the pipeline but for multiplies, divides and loads'
 // interlocks, and the bus's time is the system's).
@@ -27,6 +26,9 @@
 /// space (as EntryHi has them), each page's frame and its valid and
 /// dirty bits (as EntryLo), and whether it is for every address space.
 bundle TlbEntry { mask: u32, hi: u64, lo0: u64, lo1: u64, g: bool }
+
+use fp80::{FpClass};
+use ieee::{IeeeUnpack, IeeeNaN, IeeeAdd, IeeeMul, IeeeDiv, IeeeSqrt, IeeeConvert, IeeeFromInt, IeeeToInt, IeeeCompare};
 
 isa VR4300 {
     /// The bus's addresses: 29 bits, the 512 MB the unmapped segments reach.
@@ -64,6 +66,14 @@ isa VR4300 {
     /// The TLB: 32 entries, each a pair of pages.
     register TLB: [TlbEntry; 32];
 
+    /// The floating-point unit's registers, 64 bits each, and its control
+    /// and status register (FCR31): bits 0-1 the rounding mode, 2-6 the
+    /// flags, 7-11 the enables, 12-17 the cause (inexact, underflow,
+    /// overflow, divide by zero, invalid, unimplemented), 23 the
+    /// condition, 24 FS.
+    register FPR: [u64; 32];
+    register FCSR: u32;
+
     // The exceptions, by the code Cause gives each.
     fault Mod { vector: 1, class: Fault }
     fault TlbL { vector: 2, class: Fault }
@@ -74,6 +84,7 @@ isa VR4300 {
     fault CpU { vector: 11, class: Fault }
     fault Ov { vector: 12, class: Fault }
     fault Tr { vector: 13, class: Fault }
+    fault Fpe { vector: 15, class: Fault }
 
     /// The interrupt line (on the N64, from the interrupt interface).
     extern fn irq_line() -> bool;
@@ -203,6 +214,106 @@ isa VR4300 {
     fn store32(a: u64, v: u32) { mem.write_u32(phys(a, true), v); }
     fn store64(a: u64, v: u64) { mem.write_u64(phys(a, true), v); }
 
+    // -- the floating-point unit's rules -----------------------------------------------
+    //
+    // IEEE arithmetic (`targets/fp/ieee.machine`), with the VR4300's own
+    // ways about it: a denormal or a signalling NaN among the operands,
+    // a result that would be denormal or underflows (unless FS is set and
+    // neither underflow nor inexact is enabled, when it is flushed), and
+    // a conversion to an integer that does not fit, are "unimplemented
+    // operation", an exception always. A quiet NaN among the operands is
+    // invalid, and the default NaN where that is not enabled. (As the
+    // emulators that pass the hardware's tests have it; from memory of
+    // those, and checked here by what tests could be run.)
+
+    /// The unit is there to use (Status's CU1), or "coprocessor unusable".
+    fn fp_usable() {
+        if C0[12][29] == 0 { C0[13] = (C0[13] & 0xFFFFFFFFCFFFFFFF) | 0x10000000; raise CpU; }
+    }
+    /// An arithmetic instruction starts: usable, and the cause cleared.
+    fn fp_start() { fp_usable(); FCSR = FCSR & 0xFFFC0FFF; }
+    /// Causes (inexact 1, underflow 2, overflow 4, divide by zero 8,
+    /// invalid 10h, unimplemented 20h): an exception if one is enabled
+    /// (unimplemented always is), else flags.
+    fn fp_cause(c: u8) {
+        FCSR = FCSR | ((c as u32) << 12);
+        if (c & 0x20) != 0 || ((c as u32) & (FCSR >> 7) & 0x1F) != 0 { raise Fpe; }
+        FCSR = FCSR | (((c & 0x1F) as u32) << 2);
+    }
+    /// The rounding mode as the units number them (to nearest, toward
+    /// zero, up, down here; nearest, down, up, toward zero there).
+    fn fp_rc() -> u2 {
+        return match FCSR & 3 { 0 => 0, 1 => 3, 2 => 2, _ => 1 };
+    }
+    /// The registers by Status's FR: 32 of 64 bits, or 16 pairs (an odd
+    /// one the upper half of the even one below it).
+    fn fget64(i: u5) -> u64 { return if C0[12][26] == 1 { FPR[i] } else { FPR[i & 0x1E] }; }
+    fn fget32(i: u5) -> u32 {
+        if C0[12][26] == 1 || i[0] == 0 { return FPR[i] as u32; }
+        return (FPR[i & 0x1E] >> 32) as u32;
+    }
+    fn fset64(i: u5, v: u64) { if C0[12][26] == 1 { FPR[i] = v; } else { FPR[i & 0x1E] = v; } }
+    fn fset32(i: u5, v: u32) {
+        if C0[12][26] == 1 || i[0] == 0 { FPR[i] = (FPR[i] & 0xFFFFFFFF00000000) | (v as u64); }
+        else { FPR[i & 0x1E] = (FPR[i & 0x1E] & 0xFFFFFFFF) | ((v as u64) << 32); }
+    }
+    /// An operand of a format (`d`: double), and a result (a single's
+    /// clears the register's upper half).
+    fn fval(i: u5, d: u1) -> u64 { return if d == 1 { fget64(i) } else { fget32(i) as u64 }; }
+    fn fput(i: u5, d: u1, v: u64) {
+        if d == 1 { fset64(i, v); }
+        else if C0[12][26] == 1 { FPR[i] = v & 0xFFFFFFFF; }
+        else { FPR[i & 0x1E] = v & 0xFFFFFFFF; }
+    }
+    fn fw(d: u1) -> u8 { return if d == 1 { 64 } else { 32 }; }
+    /// An operand looked at: unimplemented if denormal or a signalling
+    /// NaN; whether it is a quiet NaN.
+    fn fp_operand(v: u64, d: u1) -> bool {
+        let u = IeeeUnpack(v, fw(d), true);
+        if u.denormal || u.class == FpClass::SNaN { fp_cause(0x20); }
+        return u.class == FpClass::QNaN;
+    }
+    /// A result with the units' flags: the causes raised, and the result
+    /// to store (a denormal flushed, where that is let).
+    fn fp_result(v: u64, flags: u8, d: u1) -> u64 {
+        let single = d == 0;
+        let field: u64 = if single { (v >> 23) & 0xFF } else { (v >> 52) & 0x7FF };
+        let frac: u64 = if single { v & 0x7FFFFF } else { v & 0xFFFFFFFFFFFFF };
+        let denormal = field == 0 && frac != 0;
+        let tiny = denormal || (flags & 0x10) != 0;
+        if tiny && (FCSR[24] == 0 || ((FCSR >> 7) & 3) != 0) { fp_cause(0x20); }
+        let mut c: u8 = 0;
+        if (flags & 0x20) != 0 { c = c | 1; }
+        if tiny { c = c | 3; }
+        if (flags & 0x08) != 0 { c = c | 4; }
+        if (flags & 0x04) != 0 { c = c | 8; }
+        if (flags & 0x01) != 0 { c = c | 0x10; }
+        let mut out = v;
+        if denormal {
+            // (Flushed: to zero, or to the least number where the mode rounds away from zero.)
+            let sign: u1 = if single { v[31] } else { v[63] };
+            let rc = fp_rc();
+            let least: u64 = if single { 0x00800000 } else { 0x0010000000000000 };
+            let s: u64 = if single { (sign as u64) << 31 } else { (sign as u64) << 63 };
+            out = if (rc == 2 && sign == 0) || (rc == 1 && sign == 1) { s | least } else { s };
+        }
+        if c != 0 { fp_cause(c); }
+        return out;
+    }
+    /// A number as an integer of `bits` bits by rounding `rc`: unimplemented
+    /// where the hardware gives up (a NaN, an infinity, a denormal, and
+    /// what does not fit: 32 bits, or for 64 the 53 a double holds).
+    fn fp_to_int(v: u64, d: u1, bits: u8, rc: u2) -> u64 {
+        let u = IeeeUnpack(v, fw(d), true);
+        if u.denormal || u.class == FpClass::QNaN || u.class == FpClass::SNaN || u.class == FpClass::Inf { fp_cause(0x20); }
+        let r = IeeeToInt(v, fw(d), 64, rc, true);
+        if (r.flags & 1) != 0 { fp_cause(0x20); }
+        if bits == 32 && (r.v > 2147483647 || r.v < -2147483648) { fp_cause(0x20); }
+        if bits == 64 && (r.v >= 9007199254740992 || r.v <= -9007199254740992) { fp_cause(0x20); }
+        if (r.flags & 0x20) != 0 { fp_cause(1); }
+        return r.v as u64;
+    }
+
     // -- fields ----------------------------------------------------------------------
 
     operand Imm16 { size 2; fields { value: u16 @ 0; } }
@@ -214,6 +325,8 @@ isa VR4300 {
     operand_kind sa_hi : u3 { value(n: u3) => n; }
     operand_kind sa_lo : u2 { value(n: u2) => n; }
     operand_kind tgt_hi : u2 { value(n: u2) => n; }
+    operand_kind fmt : u1 { value(n: u1) => n; }
+    operand_kind cond : u4 { value(n: u4) => n; }
     // (An operand's bytes are put together least significant first; these
     // come most significant first.)
     operand_kind imm16 : u16 from i: Imm16 { read => (i.value << 8) | (i.value >> 8); }
@@ -336,6 +449,10 @@ isa VR4300 {
     instruction Sh { mnemonic "sh"; encoding { opcode ["101001ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); store16(R[rs] + sx16(n), R[t] as u16); } }
     instruction Sw { mnemonic "sw"; encoding { opcode ["101011ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); store32(R[rs] + sx16(n), R[t] as u32); } }
     instruction Sd { mnemonic "sd"; encoding { opcode ["111111ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); store64(R[rs] + sx16(n), R[t]); } }
+    instruction Lwc1 { mnemonic "lwc1"; encoding { opcode ["110001ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { fp_usable(); fset32(t, load32(R[rs_of(s, q)] + sx16(n))); } }
+    instruction Ldc1 { mnemonic "ldc1"; encoding { opcode ["110101ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { fp_usable(); fset64(t, load64(R[rs_of(s, q)] + sx16(n))); } }
+    instruction Swc1 { mnemonic "swc1"; encoding { opcode ["111001ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { fp_usable(); store32(R[rs_of(s, q)] + sx16(n), fget32(t)); } }
+    instruction Sdc1 { mnemonic "sdc1"; encoding { opcode ["111101ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { fp_usable(); store64(R[rs_of(s, q)] + sx16(n), fget64(t)); } }
     // (The unaligned halves: the bytes from the address to its word's end, or from its start.)
     instruction Lwl { mnemonic "lwl"; encoding { opcode ["100010ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); let a = R[rs] + sx16(n); let k = ((a & 3) as u6) * 8; let w = load32(a & 0xFFFFFFFFFFFFFFFC); let m: u32 = 0xFFFFFFFF << k; set(t, sx32(((R[t] as u32) & ~m) | (w << k))); } }
     instruction Lwr { mnemonic "lwr"; encoding { opcode ["100110ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); let a = R[rs] + sx16(n); let k = (3 - ((a & 3) as u6)) * 8; let w = load32(a & 0xFFFFFFFFFFFFFFFC); let m: u32 = 0xFFFFFFFF >> k; set(t, sx32(((R[t] as u32) & ~m) | (w >> k))); } }
@@ -411,9 +528,74 @@ isa VR4300 {
             DELAY = 0;
         }
     }
-    /// The floating-point unit is not described: its instructions raise
-    /// "coprocessor unusable", for coprocessor 1.
-    instruction Cop1 { mnemonic "cop1"; encoding { opcode ["010001--", "--------", "--------", "--------"]; } semantics { C0[13] = (C0[13] & 0xFFFFFFFFCFFFFFFF) | 0x10000000; raise CpU; } }
+    // -- the floating-point unit ------------------------------------------------------
+
+    instruction Mfc1 { mnemonic "mfc1"; encoding { opcode ["01000100", "000ttttt", "ddddd---", "--------"] { t: rt, d: rd } } operands (t: rt, d: rd); semantics { fp_usable(); set(t, sx32(fget32(d))); } }
+    instruction Dmfc1 { mnemonic "dmfc1"; encoding { opcode ["01000100", "001ttttt", "ddddd---", "--------"] { t: rt, d: rd } } operands (t: rt, d: rd); semantics { fp_usable(); set(t, fget64(d)); } }
+    instruction Mtc1 { mnemonic "mtc1"; encoding { opcode ["01000100", "100ttttt", "ddddd---", "--------"] { t: rt, d: rd } } operands (t: rt, d: rd); semantics { fp_usable(); fset32(d, R[t] as u32); } }
+    instruction Dmtc1 { mnemonic "dmtc1"; encoding { opcode ["01000100", "101ttttt", "ddddd---", "--------"] { t: rt, d: rd } } operands (t: rt, d: rd); semantics { fp_usable(); fset64(d, R[t]); } }
+    /// The control registers: 31 the control and status, 0 the unit's
+    /// revision. A cause written with its enable (or "unimplemented") is
+    /// an exception then and there.
+    instruction Cfc1 { mnemonic "cfc1"; encoding { opcode ["01000100", "010ttttt", "ddddd---", "--------"] { t: rt, d: rd } } operands (t: rt, d: rd); semantics { fp_usable(); set(t, if d == 31 { sx32(FCSR) } else if d == 0 { 0xA00 } else { 0 }); } }
+    instruction Ctc1 {
+        mnemonic "ctc1";
+        encoding { opcode ["01000100", "110ttttt", "ddddd---", "--------"] { t: rt, d: rd } }
+        operands (t: rt, d: rd);
+        semantics {
+            fp_usable();
+            if d == 31 {
+                FCSR = (R[t] as u32) & 0x0183FFFF;
+                if FCSR[17] == 1 || ((FCSR >> 12) & (FCSR >> 7) & 0x1F) != 0 { raise Fpe; }
+            }
+        }
+    }
+    instruction Bc1f { mnemonic "bc1f"; encoding { opcode ["01000101", "00000000"]; Imm16 } operands (n: imm16); semantics { fp_usable(); branch(FCSR[23] == 0, n, false); } }
+    instruction Bc1t { mnemonic "bc1t"; encoding { opcode ["01000101", "00000001"]; Imm16 } operands (n: imm16); semantics { fp_usable(); branch(FCSR[23] == 1, n, false); } }
+    instruction Bc1fl { mnemonic "bc1fl"; encoding { opcode ["01000101", "00000010"]; Imm16 } operands (n: imm16); semantics { fp_usable(); branch(FCSR[23] == 0, n, true); } }
+    instruction Bc1tl { mnemonic "bc1tl"; encoding { opcode ["01000101", "00000011"]; Imm16 } operands (n: imm16); semantics { fp_usable(); branch(FCSR[23] == 1, n, true); } }
+    // (fs is in rd's place, ft in rt's, fd in the shift amount's; `f`: double.)
+    instruction Fadd { mnemonic "add.fmt"; encoding { opcode ["01000110", "00fttttt", "dddddaaa", "bb000000"] { f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { fp_start(); let fd = sa_of(a, b) as u5; let x = fval(d, f); let y = fval(t, f); let qx = fp_operand(x, f); let qy = fp_operand(y, f); if qx || qy { fp_cause(0x10); fput(fd, f, IeeeNaN(fw(f), true)); return; } let r = IeeeAdd(x, y, false, fw(f), fp_rc(), true); fput(fd, f, fp_result(r.bits, r.flags, f)); } }
+    instruction Fsub { mnemonic "sub.fmt"; encoding { opcode ["01000110", "00fttttt", "dddddaaa", "bb000001"] { f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { fp_start(); let fd = sa_of(a, b) as u5; let x = fval(d, f); let y = fval(t, f); let qx = fp_operand(x, f); let qy = fp_operand(y, f); if qx || qy { fp_cause(0x10); fput(fd, f, IeeeNaN(fw(f), true)); return; } let r = IeeeAdd(x, y, true, fw(f), fp_rc(), true); fput(fd, f, fp_result(r.bits, r.flags, f)); } }
+    instruction Fmul { mnemonic "mul.fmt"; encoding { opcode ["01000110", "00fttttt", "dddddaaa", "bb000010"] { f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { fp_start(); let fd = sa_of(a, b) as u5; let x = fval(d, f); let y = fval(t, f); let qx = fp_operand(x, f); let qy = fp_operand(y, f); if qx || qy { fp_cause(0x10); fput(fd, f, IeeeNaN(fw(f), true)); return; } let r = IeeeMul(x, y, fw(f), fp_rc(), true); fput(fd, f, fp_result(r.bits, r.flags, f)); } }
+    instruction Fdiv { mnemonic "div.fmt"; encoding { opcode ["01000110", "00fttttt", "dddddaaa", "bb000011"] { f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { fp_start(); let fd = sa_of(a, b) as u5; let x = fval(d, f); let y = fval(t, f); let qx = fp_operand(x, f); let qy = fp_operand(y, f); if qx || qy { fp_cause(0x10); fput(fd, f, IeeeNaN(fw(f), true)); return; } let r = IeeeDiv(x, y, fw(f), fp_rc(), true); fput(fd, f, fp_result(r.bits, r.flags, f)); } }
+    instruction Fsqrt { mnemonic "sqrt.fmt"; encoding { opcode ["01000110", "00fttttt", "dddddaaa", "bb000100"] { f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { fp_start(); let fd = sa_of(a, b) as u5; let x = fval(d, f); if fp_operand(x, f) { fp_cause(0x10); fput(fd, f, IeeeNaN(fw(f), true)); return; } let r = IeeeSqrt(x, fw(f), fp_rc(), true); fput(fd, f, fp_result(r.bits, r.flags, f)); } }
+    instruction Fabs { mnemonic "abs.fmt"; encoding { opcode ["01000110", "00fttttt", "dddddaaa", "bb000101"] { f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { fp_start(); let fd = sa_of(a, b) as u5; let x = fval(d, f); if fp_operand(x, f) { fp_cause(0x10); fput(fd, f, IeeeNaN(fw(f), true)); return; } fput(fd, f, if f == 1 { x & 0x7FFFFFFFFFFFFFFF } else { x & 0x7FFFFFFF }); } }
+    instruction Fmov { mnemonic "mov.fmt"; encoding { opcode ["01000110", "00fttttt", "dddddaaa", "bb000110"] { f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { fp_start(); let fd = sa_of(a, b) as u5; fset64(fd, fget64(d)); } }
+    instruction Fneg { mnemonic "neg.fmt"; encoding { opcode ["01000110", "00fttttt", "dddddaaa", "bb000111"] { f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { fp_start(); let fd = sa_of(a, b) as u5; let x = fval(d, f); if fp_operand(x, f) { fp_cause(0x10); fput(fd, f, IeeeNaN(fw(f), true)); return; } fput(fd, f, if f == 1 { x ^ 0x8000000000000000 } else { x ^ 0x80000000 }); } }
+    instruction FRoundL { mnemonic "roundl"; encoding { opcode ["01000110", "00fttttt", "dddddaaa", "bb001000"] { f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { fp_start(); let fd = sa_of(a, b) as u5; let v = fp_to_int(fval(d, f), f, 64, 0); fset64(fd, v); } }
+    instruction FTruncL { mnemonic "truncl"; encoding { opcode ["01000110", "00fttttt", "dddddaaa", "bb001001"] { f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { fp_start(); let fd = sa_of(a, b) as u5; let v = fp_to_int(fval(d, f), f, 64, 3); fset64(fd, v); } }
+    instruction FCeilL { mnemonic "ceill"; encoding { opcode ["01000110", "00fttttt", "dddddaaa", "bb001010"] { f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { fp_start(); let fd = sa_of(a, b) as u5; let v = fp_to_int(fval(d, f), f, 64, 2); fset64(fd, v); } }
+    instruction FFloorL { mnemonic "floorl"; encoding { opcode ["01000110", "00fttttt", "dddddaaa", "bb001011"] { f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { fp_start(); let fd = sa_of(a, b) as u5; let v = fp_to_int(fval(d, f), f, 64, 1); fset64(fd, v); } }
+    instruction FRoundW { mnemonic "roundw"; encoding { opcode ["01000110", "00fttttt", "dddddaaa", "bb001100"] { f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { fp_start(); let fd = sa_of(a, b) as u5; let v = fp_to_int(fval(d, f), f, 32, 0); fput(fd, 0, v & 0xFFFFFFFF); } }
+    instruction FTruncW { mnemonic "truncw"; encoding { opcode ["01000110", "00fttttt", "dddddaaa", "bb001101"] { f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { fp_start(); let fd = sa_of(a, b) as u5; let v = fp_to_int(fval(d, f), f, 32, 3); fput(fd, 0, v & 0xFFFFFFFF); } }
+    instruction FCeilW { mnemonic "ceilw"; encoding { opcode ["01000110", "00fttttt", "dddddaaa", "bb001110"] { f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { fp_start(); let fd = sa_of(a, b) as u5; let v = fp_to_int(fval(d, f), f, 32, 2); fput(fd, 0, v & 0xFFFFFFFF); } }
+    instruction FFloorW { mnemonic "floorw"; encoding { opcode ["01000110", "00fttttt", "dddddaaa", "bb001111"] { f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { fp_start(); let fd = sa_of(a, b) as u5; let v = fp_to_int(fval(d, f), f, 32, 1); fput(fd, 0, v & 0xFFFFFFFF); } }
+    instruction FCvtW { mnemonic "cvtw"; encoding { opcode ["01000110", "00fttttt", "dddddaaa", "bb100100"] { f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { fp_start(); let fd = sa_of(a, b) as u5; let v = fp_to_int(fval(d, f), f, 32, fp_rc()); fput(fd, 0, v & 0xFFFFFFFF); } }
+    instruction FCvtL { mnemonic "cvtl"; encoding { opcode ["01000110", "00fttttt", "dddddaaa", "bb100101"] { f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { fp_start(); let fd = sa_of(a, b) as u5; let v = fp_to_int(fval(d, f), f, 64, fp_rc()); fset64(fd, v); } }
+    // (Between the formats: a format to itself is unimplemented.)
+    instruction FcvtS { mnemonic "cvt.s"; encoding { opcode ["01000110", "00fttttt", "dddddaaa", "bb100000"] { f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { fp_start(); let fd = sa_of(a, b) as u5; if f == 0 { fp_cause(0x20); } let x = fget64(d); if fp_operand(x, 1) { fp_cause(0x10); fput(fd, 0, IeeeNaN(32, true)); return; } let r = IeeeConvert(x, 64, 32, fp_rc(), true); fput(fd, 0, fp_result(r.bits, r.flags, 0)); } }
+    instruction FcvtD { mnemonic "cvt.d"; encoding { opcode ["01000110", "00fttttt", "dddddaaa", "bb100001"] { f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { fp_start(); let fd = sa_of(a, b) as u5; if f == 1 { fp_cause(0x20); } let x = fget32(d) as u64; if fp_operand(x, 0) { fp_cause(0x10); fput(fd, 1, IeeeNaN(64, true)); return; } let r = IeeeConvert(x, 32, 64, fp_rc(), true); fput(fd, 1, fp_result(r.bits, r.flags, 1)); } }
+    // (From the integers: a word, or a long of no more than 55 bits.)
+    instruction FcvtSi { mnemonic "cvt.s"; encoding { opcode ["01000110", "10fttttt", "dddddaaa", "bb100000"] { f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { fp_start(); let fd = sa_of(a, b) as u5; let v: i64 = if f == 1 { fget64(d) as i64 } else { ((fget32(d) as i32) as i64) }; if f == 1 && (v >= 36028797018963968 || v < -36028797018963968) { fp_cause(0x20); } let r = IeeeFromInt(v, 32, fp_rc()); fput(fd, 0, fp_result(r.bits, r.flags, 0)); } }
+    instruction FcvtDi { mnemonic "cvt.d"; encoding { opcode ["01000110", "10fttttt", "dddddaaa", "bb100001"] { f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (f: fmt, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { fp_start(); let fd = sa_of(a, b) as u5; let v: i64 = if f == 1 { fget64(d) as i64 } else { ((fget32(d) as i32) as i64) }; if f == 1 && (v >= 36028797018963968 || v < -36028797018963968) { fp_cause(0x20); } let r = IeeeFromInt(v, 64, fp_rc()); fput(fd, 1, fp_result(r.bits, r.flags, 1)); } }
+    /// The comparisons: the condition's bits ask for unordered, equal and
+    /// less; its top bit makes any NaN invalid (a signalling one always is).
+    instruction Fcmp {
+        mnemonic "c.cond";
+        encoding { opcode ["01000110", "00fttttt", "ddddd---", "--11cccc"] { f: fmt, t: rt, d: rd, c: cond } }
+        operands (f: fmt, t: rt, d: rd, c: cond);
+        semantics {
+            fp_start();
+            let r = IeeeCompare(fval(d, f), fval(t, f), fw(f), true);
+            if r.unordered && (c[3] == 1 || r.nan == 2) { fp_cause(0x10); }
+            let yes = (c[0] == 1 && r.unordered) || (c[1] == 1 && r.equal) || (c[2] == 1 && r.less);
+            FCSR = (FCSR & 0xFF7FFFFF) | (if yes { 0x00800000 } else { 0 });
+        }
+    }
+    /// What the unit does not have: unimplemented (or unusable).
+    instruction Cop1 { mnemonic "cop1"; encoding { opcode ["01000100", "--------", "--------", "--------"]; } semantics { fp_start(); fp_cause(0x20); } }
+    instruction Cop1b { mnemonic "cop1"; encoding { opcode ["0100011-", "--------", "--------", "--------"]; } semantics { fp_start(); fp_cause(0x20); } }
 }
 
 
@@ -512,7 +694,7 @@ test "syscall" on VR4300 {
     run bytes [0x00, 0x00, 0x00, 0x0C];
     expect { PC == 0xFFFFFFFF80000180; (C0[13] >> 2) & 31 == 8; C0[14] == 0x80001000; }
 }
-test "cop1 is unusable" on VR4300 {
+test "the floating-point unit, not enabled, is unusable" on VR4300 {
     given { PC = 0x80001000;  }
     run bytes [0x44, 0x80, 0x08, 0x00];
     expect { (C0[13] >> 2) & 31 == 11; (C0[13] >> 28) & 3 == 1; }
@@ -560,4 +742,16 @@ test "the TLB: a page written with TLBWI is where its entry says, and a miss nam
     expect { mem[0x20010] == 0x11; mem[0x20013] == 0x44; PC == 0x80001008; }
     run bytes [0x8C, 0x85, 0x00, 0x00];
     expect { PC == 0xFFFFFFFF80000000; C0[8] == 0x00800000; (C0[13] >> 2) & 31 == 2; C0[14] == 0x80001008; C0[10] == 0x00800000; }
+}
+test "floating point: 1.5 + 2.25 single, and a divide by zero's flag" on VR4300 {
+    given { PC = 0x80001000; C0[12] = 0x24000000; FPR[2] = 0x3FC00000; FPR[4] = 0x40100000; FPR[6] = 0; }
+    run bytes [0x46, 0x04, 0x10, 0x00];
+    expect { FPR[0] == 0x40700000; FCSR == 0; }
+    run bytes [0x46, 0x06, 0x10, 0x03];
+    expect { FPR[0] == 0x7F800000; FCSR == 0x8020; }
+}
+test "floating point: a denormal operand is unimplemented" on VR4300 {
+    given { PC = 0x80001000; C0[12] = 0x24000000; FPR[2] = 0x00000001; FPR[4] = 0x3F800000; }
+    run bytes [0x46, 0x04, 0x10, 0x00];
+    expect { PC == 0xFFFFFFFF80000180; (C0[13] >> 2) & 31 == 15; FCSR == 0x20000; }
 }

@@ -191,7 +191,7 @@ to the eye). The graphics processor's own time a frame is not measured.
    interface (the video and peripheral interfaces' two), and the TLB
    with its exceptions and instructions; of these only the isa's own
    tests, for now. And the floating-point unit, on IEEE units
-   (, checked against a host's arithmetic in
+   (`targets/fp/ieee.machine`, checked against a host's arithmetic in
    every rounding mode, some 35,000 cases) with the VR4300's own rules
    around them (what it calls unimplemented, its NaNs), those rules
    from memory of the emulators that pass the hardware's tests and

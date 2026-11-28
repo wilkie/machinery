@@ -25,14 +25,8 @@ pub fn machine(file: &[u8]) -> System {
         c.chr_ram = chr_n == 0;
         c.mirror = file[6] & 1;
     }
+    // (Started by the reset the machine makes at power.)
     sys.reset();
-    let c = &sys.board().cart;
-    let at = |a: usize| c.prg[(a & 0x7FFF) & (c.prg_size as usize - 1)] as u16;
-    let vector = at(0xFFFC) | (at(0xFFFD) << 8);
-    let r = &mut sys.cpu.r;
-    r.PC = vector;
-    r.S = 0xFD;
-    r.P = 0x24;
     sys
 }
 

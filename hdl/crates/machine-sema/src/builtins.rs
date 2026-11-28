@@ -43,6 +43,12 @@ pub enum Builtin {
     /// clock (its `clock`th, 0 the first), absent a write to it. A hint
     /// (SPEC 8.3c): its arguments are worked out only when something asks.
     Steady,
+    /// `step_processor(n) -> u32` in the model of a component that has an isa and is
+    /// not the system's processor: that isa's processor stepped on this
+    /// component's handlers for `n` cycles of its timing, or until it
+    /// halts (`halt`); the cycles spent. The processor's registers are
+    /// the model's to read and write between runs (`Isa::REG`).
+    Run,
 }
 
 impl Builtin {
@@ -62,6 +68,7 @@ impl Builtin {
             "schedule" => Builtin::Schedule,
             "conceded" => Builtin::Conceded,
             "steady" => Builtin::Steady,
+            "step_processor" => Builtin::Run,
             _ => return None,
         })
     }
@@ -82,6 +89,7 @@ impl Builtin {
             Builtin::Schedule => "schedule",
             Builtin::Conceded => "conceded",
             Builtin::Steady => "steady",
+            Builtin::Run => "step_processor",
         }
     }
 }

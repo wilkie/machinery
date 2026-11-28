@@ -810,6 +810,7 @@ impl Gen<'_> {
             Builtin::Unreachable => return Ok("{ e.trap(); machine_jit::V::K(0) }".to_string()),
             Builtin::Conceded => return Ok(format!("machine_jit::V::K({})", u8::from(self.conceded(args)?))),
             Builtin::Steady => return Err(GenError::new("lowering: `steady` (a component's)")),
+            Builtin::Run => return Err(GenError::new("lowering: `step_processor` (a component's)")),
             Builtin::Assert => {
                 return Ok(format!("{{ let c = {}; let bad = e.not(c, machine_jit::N::Bool); e.if_(bad, |e| e.trap(), |_| {{}}); machine_jit::V::K(0) }}", self.jexpr(cx, &args[0])?))
             }

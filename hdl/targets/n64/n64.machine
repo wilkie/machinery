@@ -8,11 +8,11 @@
 // megabyte); the cartridge's ROM on the bus; the interrupt interface,
 // with the two interrupts there are yet; the video interface's
 // registers and its beam (the picture is memory's: a host reads it
-// there); the serial interface, with the boot chip's 64 bytes of RAM
+// there); the signal processor, running, with its memories, registers
+// and copies; the serial interface, with the boot chip's 64 bytes of RAM
 // and what that chip does with them: the controllers' protocol, for
 // four controllers without accessories. What is only kept as it is
-// written, and read back as it was (`N64Regs`): the signal processor's
-// memory and registers, the display processor's, the audio and memory interfaces'. Those
+// written, and read back as it was (`N64Regs`): the display processor's registers, the audio and memory interfaces'. Those
 // are places for the descriptions to come, and wrong where a program
 // reads what the hardware would have changed.
 //
@@ -20,6 +20,7 @@
 // accesses are several, most significant byte first. Timing is to come.
 
 use vr4300::{VR4300};
+use rsp::{RSP};
 
 /// The one address space.
 enum Space : u1 { Mem, None }
@@ -76,6 +77,165 @@ component N64Regs {
         mem cells: [u8; 0x100000];
         on port.read(space: Space, addr: u32) -> (data: u8, wait: u8) { return (data: cells[addr & 0xFFFFF], wait: 0); }
         on port.write(space: Space, addr: u32, data: u8) -> (wait: u8) { cells[addr & 0xFFFFF] = data; return (wait: 0); }
+    }
+}
+
+/// The signal processor on the board: the RSP (`rsp.machine`) with its
+/// two memories, the registers the main processor starts and stops it
+/// by (which are also its coprocessor 0), and its copies to and from
+/// memory. On the bus: the memories at 04000000h (data) and 04001000h
+/// (instructions), the registers at 04040000h, the program counter at
+/// 04080000h.
+///
+/// The registers: 00h an address in its memories (bit 12: instructions),
+/// 04h one in memory, 08h and 0Ch a copy in and a copy out (written:
+/// bits 0-11 a row's bytes less one, 12-19 the rows less one, 20-31
+/// bytes of memory passed over after each row), 10h the status, 1Ch a
+/// semaphore (reading it takes it, writing it gives it back). The
+/// status reads halted, broke (it met BREAK), single-stepping,
+/// interrupt on BREAK, and eight signals a program and the main
+/// processor leave each other; written, pairs of bits clear and set
+/// those, and its interrupt.
+///
+/// The processor runs here (`step_processor`): two instructions to three of the
+/// system's clocks (62.5 MHz), in turns of a few dozen, so what it and
+/// the main processor see of each other is late by up to that.
+///
+/// Not here: the display processor's registers (its coprocessor 0's
+/// other eight: they read 0), and the time a copy takes.
+component N64Sp {
+    isa RSP;
+    ports {
+        clock clk;
+        bus port: N64Bus::Slave;
+        bus dma: N64Bus::Master;
+        out intr: bool;
+    }
+    model {
+        mem dmem: [u8; 0x1000];
+        mem imem: [u8; 0x1000];
+        state halted: bool = true;
+        state broken: bool = false;
+        state on_break: bool = false;
+        state single: bool = false;
+        state signals: u8 = 0;
+        state mem_addr: u32 = 0;
+        state dram_addr: u32 = 0;
+        state rd_len: u32 = 0xFF8;
+        state wr_len: u32 = 0xFF8;
+        state semaphore: bool = false;
+        /// A register's bytes as the bus writes them, the most significant first.
+        state word: u32 = 0;
+        /// Thirds of an instruction's time owed.
+        state owed: u32 = 0;
+
+        fn own(a: u32) -> u8 { return if a[12] == 1 { imem[a & 0xFFF] } else { dmem[a & 0xFFF] }; }
+        fn own_set(a: u32, v: u8) { if a[12] == 1 { imem[a & 0xFFF] = v; } else { dmem[a & 0xFFF] = v; } }
+        fn status() -> u32 {
+            return (if halted { 1 } else { 0 }) | (if broken { 2 } else { 0 }) | (if single { 0x20 } else { 0 })
+                | (if on_break { 0x40 } else { 0 }) | ((signals as u32) << 7);
+        }
+        fn reg_read(r: u8) -> u32 {
+            return match r { 0 => mem_addr, 1 => dram_addr, 2 => rd_len, 3 => wr_len, 4 => status(), 7 => if semaphore { 1 } else { 0 }, _ => 0 };
+        }
+        /// A copy between memory and the processor's own, in rows: within
+        /// the one of its memories the address names, wrapping there.
+        fn copy(len: u32, out: bool) {
+            let length: u32 = ((len & 0xFFF) | 7) + 1;
+            let skip: u32 = (len >> 20) & 0xFF8;
+            let mut rows: u32 = ((len >> 12) & 0xFF) + 1;
+            let mut m: u32 = mem_addr & 0x1FF8;
+            let mut d: u32 = dram_addr & 0xFFFFF8;
+            while rows > 0 {
+                let mut i: u32 = 0;
+                while i < length {
+                    let a: u32 = (m & 0x1000) | ((m + i) & 0xFFF);
+                    if out { dma.write(space: Space::Mem, addr: (d + i) & 0x7FFFFF, data: own(a)); }
+                    else { own_set(a, dma.read(space: Space::Mem, addr: (d + i) & 0x7FFFFF).data); }
+                    i = i + 1;
+                }
+                m = (m & 0x1000) | ((m + length) & 0xFFF);
+                d = (d + length + skip) & 0xFFFFFF;
+                rows = rows - 1;
+            }
+            mem_addr = m;
+            dram_addr = d;
+            rd_len = (len & 0xFF800000) | 0xFF8;
+            wr_len = (len & 0xFF800000) | 0xFF8;
+        }
+        fn reg_write(r: u8, v: u32) {
+            if r == 0 { mem_addr = v & 0x1FFF; }
+            if r == 1 { dram_addr = v & 0xFFFFFF; }
+            if r == 2 { copy(v, false); }
+            if r == 3 { copy(v, true); }
+            if r == 4 {
+                if v[0] == 1 && v[1] == 0 { halted = false; }
+                if v[1] == 1 && v[0] == 0 { halted = true; }
+                if v[2] == 1 { broken = false; }
+                if v[3] == 1 && v[4] == 0 { intr = false; }
+                if v[4] == 1 && v[3] == 0 { intr = true; }
+                if v[5] == 1 && v[6] == 0 { single = false; }
+                if v[6] == 1 && v[5] == 0 { single = true; }
+                if v[7] == 1 && v[8] == 0 { on_break = false; }
+                if v[8] == 1 && v[7] == 0 { on_break = true; }
+                for k in 0..8 {
+                    let clear = ((v >> (9 + 2 * (k as u32))) & 1) == 1;
+                    let set = ((v >> (10 + 2 * (k as u32))) & 1) == 1;
+                    if clear && !set { signals = signals & ~((1 as u8) << (k as u3)); }
+                    if set && !clear { signals = signals | ((1 as u8) << (k as u3)); }
+                }
+            }
+            if r == 7 { semaphore = false; }
+        }
+
+        on port.read(space: Space, addr: u32) -> (data: u8, wait: u8) {
+            let a = addr & 0xFFFFF;
+            if a < 0x40000 { return (data: own(a & 0x1FFF), wait: 0); }
+            if a < 0x80000 {
+                let r = ((a >> 2) & 7) as u8;
+                let v = reg_read(r);
+                if r == 7 && (a & 3) == 3 { semaphore = true; }
+                return (data: N64RegByte(v, (a & 3) as u8), wait: 0);
+            }
+            if (a & 7) < 4 { return (data: N64RegByte(RSP::PC & 0xFFC, (a & 3) as u8), wait: 0); }
+            return (data: 0, wait: 0);
+        }
+        on port.write(space: Space, addr: u32, data: u8) -> (wait: u8) {
+            let a = addr & 0xFFFFF;
+            if a < 0x40000 { own_set(a & 0x1FFF, data); return (wait: 0); }
+            word = (word << 8) | (data as u32);
+            if (a & 3) == 3 {
+                if a < 0x80000 { reg_write(((a >> 2) & 7) as u8, word); }
+                else if (a & 7) < 4 { RSP::PC = word & 0xFFC; }
+            }
+            return (wait: 0);
+        }
+
+        // The processor's side.
+        on mem.read_u8(addr: u13) -> u8 { return own(addr as u32); }
+        on mem.write_u8(addr: u13, data: u8) { own_set(addr as u32, data); }
+        on cop0_read(r: u4) -> u32 {
+            if r > 7 { return 0; }
+            let v = reg_read(r as u8);
+            if r == 7 { semaphore = true; }
+            return v;
+        }
+        on cop0_write(r: u4, v: u32) { if r < 8 { reg_write(r as u8, v); } }
+        on broke() {
+            halted = true;
+            broken = true;
+            if on_break { intr = true; }
+        }
+        on stopped() -> bool { return halted; }
+
+        on tick @ clk (n: u32) -> u32 {
+            if halted { owed = 0; return 64; }
+            if single { let one = step_processor(1); halted = true; return 64; }
+            let total: u32 = n * 2 + owed;
+            owed = total % 3;
+            let spent = step_processor(total / 3);
+            return 32;
+        }
     }
 }
 
@@ -214,7 +374,7 @@ component N64Si {
 }
 
 /// The interrupt interface: which of the console's parts ask for the
-/// processor (register 08h: bit 1 the serial interface, bit 3 the video
+/// processor (register 08h: bit 0 the signal processor, bit 1 the serial interface, bit 3 the video
 /// one, bit 4 the peripheral one; the others' are to come), which are let through
 /// (0Ch: written as pairs of bits, one to forbid and one to allow each),
 /// and the line to the processor. 04h is the chip's version.
@@ -224,17 +384,19 @@ component N64Mi {
         in vi_int: bool;
         in pi_int: bool;
         in si_int: bool;
+        in sp_int: bool;
         out irq: bool;
     }
     model {
         mem regs: [u8; 16];
         state mask: u8 = 0;
 
-        fn asked() -> u8 { return (if si_int { 2 } else { 0 }) | (if vi_int { 8 } else { 0 }) | (if pi_int { 16 } else { 0 }); }
+        fn asked() -> u8 { return (if sp_int { 1 } else { 0 }) | (if si_int { 2 } else { 0 }) | (if vi_int { 8 } else { 0 }) | (if pi_int { 16 } else { 0 }); }
         fn settle() { irq = (asked() & mask) != 0; }
         on vi_int(value: bool) { settle(); }
         on pi_int(value: bool) { settle(); }
         on si_int(value: bool) { settle(); }
+        on sp_int(value: bool) { settle(); }
 
         on port.read(space: Space, addr: u32) -> (data: u8, wait: u8) {
             let r = (addr & 15) as u8;
@@ -454,7 +616,7 @@ system N64 {
     component cpu: CpuVr4300 @ cpu_clk;
     component rdram: N64Rdram;
     component pi: N64Pi @ cpu_clk;
-    component sp: N64Regs;
+    component sp: N64Sp @ cpu_clk;
     component dp: N64Regs;
     component mi: N64Mi;
     component vi: N64Vi @ cpu_clk;
@@ -466,6 +628,7 @@ system N64 {
         master cpu.bus;
         master pi.dma;
         master si.dma;
+        master sp.dma;
         slave rdram.port @ mem 0x00000000..=0x007FFFFF;
         slave sp.port @ mem 0x04000000..=0x040FFFFF;
         slave dp.port @ mem 0x04100000..=0x041FFFFF;
@@ -482,6 +645,7 @@ system N64 {
     wire mi.vi_int = vi.intr;
     wire mi.pi_int = pi.intr;
     wire mi.si_int = si.intr;
+    wire mi.sp_int = sp.intr;
     wire cpu.int_line = mi.irq;
 
     /// The reference: the model as described.

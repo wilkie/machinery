@@ -178,6 +178,9 @@ pub struct Gen<'a> {
     /// description asked about while it was emitted (`conceded(...)`).
     concede: Vec<String>,
     conceded_asked: std::cell::RefCell<std::collections::BTreeSet<String>>,
+    /// The components that step a processor of their own (`step_processor`): each with
+    /// its isa and the module that isa's processor is generated in.
+    pub(crate) stepped: Vec<(DefId, DefId, String)>,
     /// `repeat: bulk(n)`: n, or 0 (`repeat: bulk`: unbounded).
     repeat_bulk: u32,
     /// `repeat: bulk` (no count): a batch ends where a device is due or an
@@ -235,6 +238,17 @@ pub fn generate_system(
     let proc_idx = system::processor(hir, sys)?;
     let comp = system::comp_info(hir, sys.components[proc_idx].component)?;
     let mut g = Gen::new(prog, hir, comp.isa.unwrap())?;
+    // The processors the system's components step themselves (`step_processor`):
+    // each isa's in a module of its own, on the interpreter.
+    for c in &sys.components {
+        let ci = system::comp_info(hir, c.component)?;
+        if let (Some(isa), true) = (ci.isa, system::steps_processor(ci)) {
+            if !g.stepped.iter().any(|s| s.0 == ci.def) {
+                let name = prog.item_name(isa);
+                g.stepped.push((ci.def, isa, format!("isa_{}", name.to_lowercase())));
+            }
+        }
+    }
     // The profile's core: the trace core is planned before the processor is
     // emitted (assignments bump its epoch).
     let prof = profile.and_then(|n| sys.profiles.iter().find(|p| p.name == n));
@@ -269,6 +283,23 @@ pub fn generate_system(
         });
     }
     g.emit_all()?;
+    let mut made: Vec<DefId> = Vec::new();
+    for (_, isa, module) in g.stepped.clone() {
+        if made.contains(&isa) {
+            continue;
+        }
+        made.push(isa);
+        let mut g2 = Gen::new(prog, hir, isa)?;
+        (g2.time_unit, g2.time_periods) = (g.time_unit, g.time_periods.clone());
+        g2.concede = g.concede.clone();
+        g2.emit_all()?;
+        // (Its inner attributes and imports are the crate's already.)
+        let body: String = g2.out.lines().filter(|l| !l.starts_with("#![")).map(|l| format!("{l}\n")).collect();
+        let _ = write!(g.out, "/// The processor of `{}`, which a component steps (`step_processor`).\n#[allow(non_snake_case, non_camel_case_types, unused, clippy::all)]\npub mod {module} {{\n{body}}}\n", prog.item_name(isa));
+        for n in g2.conceded_asked.borrow().iter() {
+            g.conceded_asked.borrow_mut().insert(n.clone());
+        }
+    }
     g.plan_observe(sys)?;
     g.plan_media(sys)?;
     g.emit_system(sys, proc_idx, profile)?;
@@ -360,6 +391,7 @@ impl<'a> Gen<'a> {
             devices_behind: 0,
             concede: Vec::new(),
             conceded_asked: Default::default(),
+            stepped: Vec::new(),
             repeat_bulk: 0,
             repeat_due: false,
             bulk_kernels: Vec::new(),
@@ -642,6 +674,8 @@ impl<'a> Gen<'a> {
             H::Block(b) => self.block_expr(cx, b)?,
 
             // -- architectural --
+            // (In a component that steps a processor: that processor's, between its runs.)
+            H::Register(d) if cx.comp.is_some() => format!("self.core.as_mut().expect(\"the processor's registers are not the model's while it runs\").r.{}", ident(&self.prog.item_name(*d))),
             H::Register(d) => format!("{}.r.{}", cx.recv, ident(&self.regs[d].1.name)),
             H::RegField(d, i) => self.reg_field_read(cx, *d, *i),
             H::RegView(d, i) => {
@@ -1074,6 +1108,8 @@ impl<'a> Gen<'a> {
             // (In a component's model: its context says it to the system,
             // when something asked. A hint: nothing, in a build that makes
             // no use of it.)
+            Builtin::Run if cx.comp.is_some() => format!("self.run_core(ctx, ({}) as u32)", a[0]),
+            Builtin::Run => return Err(GenError::new("`step_processor` outside a component's model")),
             Builtin::Steady if !self.concede.iter().any(|n| n == "waits") => "()".to_string(),
             Builtin::Steady => format!("{{ if ctx.steady_asked() {{ let sm = ({}) as u32; let sn = ({}) as u64; let sc = {}; ctx.steady(sm, sn, sc); }} }}", a[0], a[1], a.get(2).map_or("0".to_string(), |c| format!("({c}) as u32"))),
         })
@@ -2159,6 +2195,19 @@ impl<'a> Gen<'a> {
         s.push_str(self.jit_fields());
         s.push_str("    pub bus: B,\n");
         s.push_str("}\n");
+        // The same processor on another bus: every field but the bus, as
+        // the struct was just written.
+        let fields: Vec<&str> = s
+            .lines()
+            .filter_map(|l| l.trim_start().strip_prefix("pub "))
+            .filter_map(|l| l.split_once(':').map(|x| x.0))
+            .filter(|n| *n != "bus" && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+            .collect();
+        let list = fields.join(", ");
+        let _ = write!(
+            s,
+            "impl<B: Bus> {isa_name}<B> {{\n    /// The same processor on another bus, and the bus it was on (a system\n    /// steps a second processor on its component's handlers for the time\n    /// of a run, and parks it between).\n    pub fn rebus<B2: Bus>(self, bus: B2) -> ({isa_name}<B2>, B) {{\n        let {isa_name} {{ {list}, bus: old }} = self;\n        ({isa_name} {{ {list}, bus }}, old)\n    }}\n}}\n"
+        );
         self.out.push_str(&s);
 
         let mut s = format!(

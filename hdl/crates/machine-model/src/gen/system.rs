@@ -38,11 +38,32 @@ pub(super) fn comp_info(hir: &hir::Hir, def: DefId) -> R<&hir::ComponentInfo> {
         .ok_or_else(|| GenError::new("component was not checked (errors earlier)"))
 }
 
-/// The index of the system's one processor instance.
+/// Whether a component's model steps its isa's processor itself (`step_processor`):
+/// it is then a device with a processor in it, not the system's processor.
+pub(super) fn steps_processor(comp: &hir::ComponentInfo) -> bool {
+    let Some(model) = comp.model.as_ref() else { return false };
+    let mut found = false;
+    let mut on_expr = |e: &hir::Expr| {
+        if matches!(&e.kind, hir::ExprKind::Builtin(machine_sema::builtins::Builtin::Run, _)) {
+            found = true;
+        }
+    };
+    for h in &model.handlers {
+        hir::visit_block(&h.body, &mut |_| {}, &mut on_expr);
+    }
+    for f in &model.fns {
+        hir::visit_block(&f.body, &mut |_| {}, &mut on_expr);
+    }
+    found
+}
+
+/// The index of the system's one processor instance: the component with an
+/// isa that does not step it itself.
 pub(super) fn processor(hir: &hir::Hir, sys: &SystemInfo) -> R<usize> {
     let mut found = Vec::new();
     for (i, c) in sys.components.iter().enumerate() {
-        if comp_info(hir, c.component)?.isa.is_some() {
+        let ci = comp_info(hir, c.component)?;
+        if ci.isa.is_some() && !steps_processor(ci) {
             found.push(i);
         }
     }
@@ -53,7 +74,7 @@ pub(super) fn processor(hir: &hir::Hir, sys: &SystemInfo) -> R<usize> {
             sys.name
         ))),
         _ => Err(GenError::new(format!(
-            "system `{}` has several processors; the model backend supports one",
+            "system `{}` has several processors that nothing steps; the model backend runs a system around one, and the others are stepped by their components (`step_processor`)",
             sys.name
         ))),
     }
@@ -427,6 +448,14 @@ impl<'a> Gen<'a> {
                 let _ = writeln!(memo_init, "            memo_{}: rt::memo::Map::default(),", ident(&f.name));
             }
         }
+        // A component that steps a processor holds it, parked on plain
+        // memory between its runs.
+        let stepped = self.stepped.iter().find(|s| s.0 == comp.def).cloned();
+        if let Some((_, isa, module)) = &stepped {
+            let iname = ident(&self.prog.item_name(*isa));
+            let _ = writeln!(st, "    /// The processor this component steps (`step_processor`): parked between runs.\n    pub core: Option<{module}::{iname}<{module}::Flat>>,");
+            let _ = writeln!(memo_init, "            core: Some({module}::{iname}::new()),");
+        }
         st.push_str("}\n");
         let _ = write!(
             st,
@@ -618,16 +647,16 @@ impl<'a> Gen<'a> {
                     ident(&self.prog.item_name(*signal))
                 ),
                 HandlerKind::SpaceRead { space, bits } => {
-                    format!("{}_read_u{bits}", ident(&self.spaces[space].name))
+                    format!("{}_read_u{bits}", ident(&self.prog.item_name(*space)))
                 }
                 HandlerKind::SpaceWrite { space, bits } => {
-                    format!("{}_write_u{bits}", ident(&self.spaces[space].name))
+                    format!("{}_write_u{bits}", ident(&self.prog.item_name(*space)))
                 }
                 HandlerKind::SpaceFetch { space, bits } => {
-                    format!("{}_fetch_u{bits}", ident(&self.spaces[space].name))
+                    format!("{}_fetch_u{bits}", ident(&self.prog.item_name(*space)))
                 }
                 HandlerKind::SpaceAddress { space } => {
-                    format!("{}_address", ident(&self.spaces[space].name))
+                    format!("{}_address", ident(&self.prog.item_name(*space)))
                 }
                 HandlerKind::Extern { def } => format!("ext_{}", ident(&self.prog.item_name(*def))),
                 HandlerKind::Input { port } => {
@@ -678,6 +707,12 @@ impl<'a> Gen<'a> {
                 let _ = write!(save, " self.{n}.save(out);");
                 load.push(format!("self.{n}.load(inp)"));
             }
+        }
+        if let Some((_, isa, module)) = &stepped {
+            save.push_str(" if let Some(c) = self.core.as_ref() { c.save_core(out); }");
+            load.push("self.core.as_mut().is_some_and(|c| c.load_core(inp))".to_string());
+            let s = self.stepped_bus(comp, *isa, module)?;
+            st.push_str(&s);
         }
         let load = if load.is_empty() { "true".to_string() } else { load.join(" && ") };
         let _ = writeln!(st, "impl rt::state::Save for {name} {{\n    fn save(&self, out: &mut Vec<u8>) {{{save} let _ = out; }}\n    fn load(&mut self, inp: &mut &[u8]) -> bool {{ let _ = &inp; {load} }}\n}}");
@@ -2793,6 +2828,66 @@ impl<'a> Gen<'a> {
 }
 
 impl Gen<'_> {
+    /// For a component that steps a processor: `run_core`, and the bus that
+    /// processor is on for the time of a run: its spaces and its externs
+    /// answered by the component's handlers, with the component's ports.
+    fn stepped_bus(&self, comp: &hir::ComponentInfo, isa: DefId, module: &str) -> R<String> {
+        let name = ident(&comp.name);
+        let info = self.hir.isas.iter().find(|i| i.def == isa).ok_or_else(|| GenError::new("isa was not checked (errors earlier)"))?;
+        let model = comp.model.as_ref().unwrap();
+        let mut s = format!(
+            "impl {name} {{\n    /// `step_processor(n)`: the processor stepped on this component's handlers for `n`\n    /// cycles of its timing, or until it halts; the cycles spent.\n    pub fn run_core<P: {name}Ports>(&mut self, ctx: &mut P, n: u32) -> u32 {{\n        let Some(core) = self.core.take() else {{ return 0 }};\n        let (mut live, parked) = core.rebus(Stepped{name} {{ dev: self, ctx }});\n        live.halted = false;\n        let mut spent = 0u32;\n        while spent < n && !live.halted {{\n            let _ = live.step();\n            spent += live.cycles.max(1);\n        }}\n        let (core, on) = live.rebus(parked);\n        on.dev.core = Some(core);\n        spent\n    }}\n}}\n/// The bus `{name}`'s processor is on while it runs.\npub struct Stepped{name}<'a, P: {name}Ports> {{\n    pub dev: &'a mut {name},\n    pub ctx: &'a mut P,\n}}\nimpl<'a, P: {name}Ports> {module}::Bus for Stepped{name}<'a, P> {{\n    const SCHEDULE: bool = false;\n"
+        );
+        for sp in &info.spaces {
+            let n = ident(&sp.name);
+            let (abits, aty) = match &sp.addr {
+                Ty::UInt(b) => (*b, native(*b, false).1),
+                _ => return Err(GenError::new("space address type")),
+            };
+            let amask = mask_literal(abits, "u64");
+            let cell = sp.cell_bits;
+            let shift = if sp.little_endian { format!("i * {cell}") } else { format!("(n - 1 - i) * {cell}") };
+            let (_, cty) = native(cell, false);
+            let has = |write: bool| model.handlers.iter().any(|h| match h.kind {
+                HandlerKind::SpaceRead { space, bits } => !write && space == sp.def && bits == cell,
+                HandlerKind::SpaceWrite { space, bits } => write && space == sp.def && bits == cell,
+                _ => false,
+            });
+            if !has(false) || !has(true) {
+                return Err(GenError::new(format!("`{}` steps a processor: it needs `on {n}.read_u{cell}` and `on {n}.write_u{cell}`", comp.name)));
+            }
+            let mut rd = String::new();
+            let mut wr = String::new();
+            for h in &model.handlers {
+                match h.kind {
+                    HandlerKind::SpaceRead { space, bits } if space == sp.def && bits != cell => {
+                        let _ = writeln!(rd, "            {bits} => self.dev.{n}_read_u{bits}(&mut *self.ctx, addr as {aty}) as u128,");
+                    }
+                    HandlerKind::SpaceWrite { space, bits } if space == sp.def && bits != cell => {
+                        let (_, vty) = native(bits, false);
+                        let _ = writeln!(wr, "            {bits} => self.dev.{n}_write_u{bits}(&mut *self.ctx, addr as {aty}, value as {vty}),");
+                    }
+                    _ => {}
+                }
+            }
+            let _ = write!(
+                s,
+                "    fn {n}_read(&mut self, addr: u64, bits: u32) -> u128 {{\n        let addr = addr & {amask};\n        match bits {{\n{rd}            _ => {{\n                let n = bits / {cell};\n                let mut v: u128 = 0;\n                for i in 0..n {{\n                    let a = (addr + i as u64) & {amask};\n                    v |= (self.dev.{n}_read_u{cell}(&mut *self.ctx, a as {aty}) as u128) << ({shift});\n                }}\n                v\n            }}\n        }}\n    }}\n    fn {n}_write(&mut self, addr: u64, bits: u32, value: u128) {{\n        let addr = addr & {amask};\n        match bits {{\n{wr}            _ => {{\n                let n = bits / {cell};\n                for i in 0..n {{\n                    let a = (addr + i as u64) & {amask};\n                    self.dev.{n}_write_u{cell}(&mut *self.ctx, a as {aty}, (value >> ({shift})) as {cty});\n                }}\n            }}\n        }}\n    }}\n"
+            );
+        }
+        for f in info.fns.iter().filter(|f| f.external) {
+            let mut ps = String::new();
+            let mut args = String::new();
+            for (k, p) in f.params.iter().enumerate() {
+                let _ = write!(ps, ", a{k}: {}", self.rty(&f.locals[*p as usize].ty)?);
+                let _ = write!(args, ", a{k}");
+            }
+            let _ = write!(s, "    fn ext_{0}(&mut self{ps}) -> {1} {{\n        self.dev.ext_{0}(&mut *self.ctx{args})\n    }}\n", ident(&f.name), self.rty(&f.ret)?);
+        }
+        s.push_str("}\n");
+        Ok(s)
+    }
+
     /// The processor model's `on <space>.address` hook for `space`, if it
     /// has one: the input wire ports it reads, through the model fns it
     /// calls (its key, `<space>_addr_key`). It must be a fn of the address

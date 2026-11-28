@@ -2082,6 +2082,13 @@ impl Checker<'_> {
                 let a: Vec<Expr> = args.iter().map(|x| self.check_expr(cx, &x.value, None)).collect();
                 mk(H::Builtin(b, a), Ty::Unit, span)
             }
+            Builtin::Run => {
+                if args.len() != 1 {
+                    return arity_err(self, "1");
+                }
+                let a: Vec<Expr> = args.iter().map(|x| self.check_expr(cx, &x.value, Some(&Ty::UInt(32)))).collect();
+                mk(H::Builtin(b, a), Ty::UInt(32), span)
+            }
         }
     }
 

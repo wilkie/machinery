@@ -59,6 +59,8 @@ isa RSP {
     extern fn cop0_read(r: u4) -> u32;
     extern fn cop0_write(r: u4, v: u32);
     extern fn broke();
+    /// Whether the board has stopped the processor (a write to its status may).
+    extern fn stopped() -> bool;
 
     fn code_address() -> u13 { return (0x1000 | (PC & 0xFFF)) as u13; }
     fn next_byte() -> u8 {
@@ -219,7 +221,7 @@ isa RSP {
     instruction Srav { mnemonic "srav"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb000111"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, ((R[t] as i32) >> ((R[rs] & 31) as u5)) as u32); } }
     instruction Jr { mnemonic "jr"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb001000"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); TARGET = R[rs] & 0xFFC; DELAY = 1; } }
     instruction Jalr { mnemonic "jalr"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb001001"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); let to = R[rs] & 0xFFC; set(d, (PC + 4) & 0xFFC); TARGET = to; DELAY = 1; } }
-    instruction Break { mnemonic "break"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb001101"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); broke(); } }
+    instruction Break { mnemonic "break"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb001101"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); broke(); halt; } }
     instruction Add { mnemonic "add"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb100000"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, R[rs] + R[t]); } }
     instruction Addu { mnemonic "addu"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb100001"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, R[rs] + R[t]); } }
     instruction Sub { mnemonic "sub"; encoding { opcode ["000000ss", "qqqttttt", "dddddaaa", "bb100010"] { s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo } } operands (s: rs_hi, q: rs_lo, t: rt, d: rd, a: sa_hi, b: sa_lo); semantics { let rs = rs_of(s, q); let sa = sa_of(a, b); set(d, R[rs] - R[t]); } }
@@ -261,7 +263,7 @@ isa RSP {
     // -- coprocessor 0: the board's registers ----------------------------------------
 
     instruction Mfc0 { mnemonic "mfc0"; encoding { opcode ["01000000", "000ttttt", "ddddd---", "--------"] { t: rt, d: rd } } operands (t: rt, d: rd); semantics { set(t, cop0_read((d & 15) as u4)); } }
-    instruction Mtc0 { mnemonic "mtc0"; encoding { opcode ["01000000", "100ttttt", "ddddd---", "--------"] { t: rt, d: rd } } operands (t: rt, d: rd); semantics { cop0_write((d & 15) as u4, R[t]); } }
+    instruction Mtc0 { mnemonic "mtc0"; encoding { opcode ["01000000", "100ttttt", "ddddd---", "--------"] { t: rt, d: rd } } operands (t: rt, d: rd); semantics { cop0_write((d & 15) as u4, R[t]); if stopped() { halt; } } }
 
     // -- coprocessor 2: moves --------------------------------------------------------
     //

@@ -162,7 +162,10 @@ mod exports {
         AUDIO.with(|a| a.borrow().as_ptr())
     }
     #[no_mangle]
-    pub extern "C" fn at_audio_rate() -> f64 { 21_477_272.0 / 12.0 / 40.0 }
+    pub extern "C" fn at_audio_rate() -> f64 {
+        // (A sample every forty processor cycles: the PAL machine's are longer.)
+        if option_env!("NES_PAL").is_some() { 26_601_712.0 / 16.0 / 40.0 } else { 21_477_272.0 / 12.0 / 40.0 }
+    }
     #[no_mangle]
     pub extern "C" fn at_audio_channels() -> u32 { 1 }
 

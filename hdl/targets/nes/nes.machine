@@ -96,14 +96,17 @@ unit ApuLength(n: u8) -> u8 {
     return t[n];
 }
 /// The noise channel's periods and the sample channel's rates, in
-/// processor cycles (NTSC).
-unit ApuNoisePeriod(n: u8) -> u16 {
-    let t: [u16; 16] = [4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068];
-    return t[n];
+/// processor cycles: the NTSC chip's, and the PAL chip's, which were
+/// chosen to sound much the same on its slower clock.
+unit ApuNoisePeriod(n: u8, pal: bool) -> u16 {
+    let ntsc: [u16; 16] = [4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068];
+    let other: [u16; 16] = [4, 8, 14, 30, 60, 88, 118, 148, 188, 236, 354, 472, 708, 944, 1890, 3778];
+    return if pal { other[n] } else { ntsc[n] };
 }
-unit ApuDmcRate(n: u8) -> u16 {
-    let t: [u16; 16] = [428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54];
-    return t[n];
+unit ApuDmcRate(n: u8, pal: bool) -> u16 {
+    let ntsc: [u16; 16] = [428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54];
+    let other: [u16; 16] = [398, 354, 316, 298, 276, 236, 210, 198, 176, 148, 132, 118, 98, 78, 66, 50];
+    return if pal { other[n] } else { ntsc[n] };
 }
 
 /// The controller ports and the sound chip (4000h to 401Fh; both are in
@@ -137,6 +140,9 @@ component NesIo {
         bus irq: NesIrq::Device;
         /// The sample channel's reads.
         bus dmc: NesBus::Master;
+        /// The PAL chip (the 2A07): its own periods, and a frame counter
+        /// that steps about fifty times a second's worth.
+        in pal: bool;
     }
     model {
         state pad1: u8 = 0;
@@ -290,15 +296,21 @@ component NesIo {
                 reset_in = reset_in - 1;
                 if reset_in == 0 { frame_at = 0; if five { quarter(); half(); } }
             }
-            if frame_at == 7457 || frame_at == 22371 { quarter(); }
-            if frame_at == 14913 { quarter(); half(); }
+            // (The steps' cycles: the NTSC chip's, or the PAL chip's.)
+            let q1: u32 = if pal { 8313 } else { 7457 };
+            let q2: u32 = if pal { 16627 } else { 14913 };
+            let q3: u32 = if pal { 24939 } else { 22371 };
+            let q4: u32 = if pal { 33252 } else { 29828 };
+            let q5: u32 = if pal { 41565 } else { 37281 };
+            if frame_at == q1 || frame_at == q3 { quarter(); }
+            if frame_at == q2 { quarter(); half(); }
             if !five {
-                if frame_at >= 29828 && !inhibit { frame_irq = true; }
-                if frame_at == 29829 { quarter(); half(); }
-                if frame_at == 29830 { frame_at = 0; }
+                if frame_at >= q4 && !inhibit { frame_irq = true; }
+                if frame_at == q4 + 1 { quarter(); half(); }
+                if frame_at == q4 + 2 { frame_at = 0; }
             } else {
-                if frame_at == 37281 { quarter(); half(); }
-                if frame_at == 37282 { frame_at = 0; }
+                if frame_at == q5 { quarter(); half(); }
+                if frame_at == q5 + 1 { frame_at = 0; }
             }
             frame_at = frame_at + 1;
             // The timers: the pulses' and the noise's every other cycle,
@@ -404,7 +416,7 @@ component NesIo {
                 if r == 0 {
                     dmc_irq_on = (data & 0x80) != 0;
                     dmc_loop = (data & 0x40) != 0;
-                    dmc_rate = ApuDmcRate(data & 0x0F);
+                    dmc_rate = ApuDmcRate(data & 0x0F, pal);
                     if !dmc_irq_on { dmc_irq = false; }
                 } else if r == 1 { dmc_level = data & 0x7F; }
                 else if r == 2 { dmc_start = 0xC000 | ((data as u16) << 6); }
@@ -428,7 +440,7 @@ component NesIo {
                     sw_reload[c] = true;
                 }
             } else if r == 2 {
-                if c == 3 { short = (data & 0x80) != 0; period[3] = (ApuNoisePeriod(data & 0x0F) >> 1) - 1; }
+                if c == 3 { short = (data & 0x80) != 0; period[3] = (ApuNoisePeriod(data & 0x0F, pal) >> 1) - 1; }
                 else { period[c] = (period[c] & 0x0700) | (data as u16); }
             } else {
                 if on[c] { len[c] = ApuLength(data >> 3); }
@@ -661,6 +673,55 @@ system Nes {
         slave io.irq;
         slave cart.irq;
     }
+
+    /// The reference: the model as described.
+    profile reference { default: model; }
+
+    /// What an observer sees of the machine: each finished frame, by its
+    /// lines; the RAM and the time at the end.
+    observe {
+        picture = ppu.frame by 256 in 8 at ppu.frames;
+        ram = ram.cells;
+        time = now;
+    }
+}
+
+/// The PAL NES: the same parts on a 26.601712 MHz crystal, the
+/// processor's clock a sixteenth and the dot a fifth (3.2 dots a
+/// processor cycle), with the PAL video and sound chips: 50 frames a
+/// second, which the games sold for it were written to.
+system NesPal {
+    clock master: 26.601712 MHz;
+    clock cpu_clk = master / 16;
+    clock dot_clk = master / 5;
+
+    component cpu: CpuN6502 @ cpu_clk;
+    component ram: NesRam;
+    component ppu: NesPpu @ dot_clk;
+    component io: NesIo @ cpu_clk;
+    component cart: NesCart @ dot_clk;
+
+    bus bus: NesBus @ cpu_clk {
+        master cpu.bus;
+        master io.dmc;
+        slave ram.port @ mem 0x0000..=0x1FFF;
+        slave ppu.port @ mem 0x2000..=0x3FFF;
+        slave io.port @ mem 0x4000..=0x401F;
+        slave cart.cpu @ mem 0x4020..=0xFFFF;
+    }
+    bus video: NesPpuBus @ dot_clk {
+        master ppu.chr;
+        slave cart.ppu;
+    }
+    bus irq: NesIrq @ cpu_clk {
+        master cpu.ir;
+        slave ppu.irq;
+        slave io.irq;
+        slave cart.irq;
+    }
+
+    wire ppu.tv_pal = true;
+    wire io.pal = true;
 
     /// The reference: the model as described.
     profile reference { default: model; }

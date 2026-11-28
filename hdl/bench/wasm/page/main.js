@@ -93,6 +93,8 @@ for (const [name, down] of [['keydown', true], ['keyup', false]]) {
 const CONSOLES = {
   gb: { module: 'gb-emulate.wasm', roms: [['dmg-acid2.gb', 'dmg-acid2 (test picture)'], ['cpu_instrs.gb', "Blargg's CPU tests"]] },
   nes: { module: 'nes-reference.wasm', roms: [['full_palette.nes', 'full palette (a timed demo)'], ['nestest.nes', 'nestest'], ['scroll.nes', 'scrolling test']] },
+  // (The European machine: 50 frames a second, which the cartridges sold there were written to.)
+  nespal: { module: 'nespal-reference.wasm', roms: [['nestest.nes', 'nestest'], ['scroll.nes', 'scrolling test']] },
 };
 function choose(machineChanged) {
   const c = CONSOLES[$('clock').value];

@@ -11,18 +11,27 @@ let last = 0;
 let steps = 0;
 let since = 0;
 let listening = false;
+let over = 0;
 
 function tick() {
   const now = performance.now();
   // As much emulated time as has passed (not more than 50 ms at once: a
   // host that cannot keep up runs slow, it does not fall further behind).
-  const ms = Math.min(now - last, 50);
+  // What a slice ran beyond what was asked (a machine runs some whole
+  // number of instructions, several milliseconds' worth in a console) is
+  // taken off the next: asked for a millisecond at a time, it would
+  // otherwise run at twice its speed.
+  const ms = Math.min(now - last, 50) - over;
   last = now;
+  const before = emu.seconds();
   // (The last frame completed in the slice is the one shown.)
   let done = null;
-  steps += emu.runMs(ms, ({ width, height, data }) => {
-    if (width > 0) done = { type: 'frame', width, height, data: data.slice() };
-  });
+  if (ms > 0) {
+    steps += emu.runMs(ms, ({ width, height, data }) => {
+      if (width > 0) done = { type: 'frame', width, height, data: data.slice() };
+    });
+  }
+  over = Math.max(0, (emu.seconds() - before) * 1000 - ms);
   if (done) postMessage(done);
   if (listening) {
     const sound = emu.audio();

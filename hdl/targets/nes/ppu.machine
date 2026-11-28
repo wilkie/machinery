@@ -3,7 +3,8 @@
 // 341 dots a line, 262 lines; a frame in which it is drawing is a dot
 // short every other time. Lines 0 to 239 are the picture, 241 to 260 the
 // vertical blank (its flag, and NMI, from line 241's second dot), and
-// line 261 gets ready for the next frame.
+// line 261 gets ready for the next frame. (The PAL chip, `tv_pal`: 312
+// lines, the last getting ready, and every frame whole.)
 //
 // The background comes through two 16-bit shift registers of pattern
 // bits and two of attribute bits, fed a tile every eight dots by four
@@ -32,6 +33,9 @@ component NesPpu {
         bus port: NesBus::Slave;
         bus irq: NesIrq::Device;
         bus chr: NesPpuBus::Master;
+        /// The PAL chip (the 2C07): 312 lines, the vertical blank fifty
+        /// lines longer, and no frame a dot short.
+        in tv_pal: bool;
     }
     model {
         /// The picture: 256 by 240 colours (the chip's 64, by number),
@@ -101,6 +105,8 @@ component NesPpu {
         state f_sprite: u8 = 0;
 
         fn drawing() -> bool { return (mask & 0x18) != 0; }
+        /// The line that gets ready for the next frame: the last.
+        fn last_line() -> u16 { return if tv_pal { 311 } else { 261 }; }
 
         on irq.take(line: u3) -> (raised: bool, wait: u8) {
             if line != 0 { decline; }
@@ -259,7 +265,7 @@ component NesPpu {
 
         /// One dot.
         fn step() {
-            let pre = line == 261;
+            let pre = line == last_line();
             if line < 240 || pre {
                 if drawing() {
                     if (dot >= 2 && dot < 258) || (dot >= 321 && dot < 338) { shift(); fetch(); }
@@ -284,12 +290,12 @@ component NesPpu {
             nmi_check();
             dot = dot + 1;
             // (An odd frame in which it draws is a dot short.)
-            if pre && dot == 339 { short = odd && drawing(); }
+            if pre && dot == 339 { short = odd && drawing() && !tv_pal; }
             if pre && dot == 340 && short { dot = 341; }
             if dot == 341 {
                 dot = 0;
                 line = line + 1;
-                if line == 262 { line = 0; odd = !odd; }
+                if line > last_line() { line = 0; odd = !odd; }
             }
         }
 
@@ -327,7 +333,7 @@ component NesPpu {
                 }
                 v = (v + (if (ctrl & 4) != 0 { 32 } else { 1 })) & 0x7FFF;
                 // (And the address after the step is on the bus.)
-                if !(drawing() && (line < 240 || line == 261)) { let _ = get(v); }
+                if !(drawing() && (line < 240 || line == last_line())) { let _ = get(v); }
             }
             return (data: last, wait: 0);
         }
@@ -359,7 +365,7 @@ component NesPpu {
                     if a >= 0x3F00 { pal[PalAt(a)] = data & 0x3F; } else { chr.write(addr: a, data: data, behind: 0); }
                     v = (v + (if (ctrl & 4) != 0 { 32 } else { 1 })) & 0x7FFF;
                 // (And the address after the step is on the bus.)
-                if !(drawing() && (line < 240 || line == 261)) { let _ = get(v); }
+                if !(drawing() && (line < 240 || line == last_line())) { let _ = get(v); }
                 }
                 _ => { }
             }

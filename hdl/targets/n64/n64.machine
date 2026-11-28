@@ -624,16 +624,22 @@ component N64Dp {
                 wr8(a, (fill_color >> (((a & 3) ^ 3) << 3)) as u8);
             }
         }
+        /// (Fill mode stops the processor for good where the mode also reads
+        /// the picture or compares depth, or, after a line, where it stores
+        /// depth of its own; and so does a 4-bit picture.)
         fn fill_spans() {
+            if ci_size == 0 { crashed = true; return; }
             let mut y: i32 = first_line;
             while y <= last_line {
                 let j: u32 = (y & 0x3FF) as u32;
                 if span_valid[j] == 1 {
+                    if (mode(6) || mode(4)) && span_right[j] >= span_left[j] { crashed = true; return; }
                     let mut x: u32 = span_left[j] as u32;
                     while x <= (span_right[j] as u32) {
                         fill_dot(ci_width * j + x);
                         x = x + 1;
                     }
+                    if mode(5) && !mode(2) && span_right[j] >= span_left[j] { crashed = true; return; }
                 }
                 y = y + 1;
             }
@@ -1536,6 +1542,7 @@ component N64Dp {
         fn spans() {
             let kind = cycle_type();
             let copy = kind == 2;
+            if copy && ci_size == 3 { crashed = true; return; }
             let step: i32 = if flipped { 1 } else { -1 };
             let lod = uses_lod();
             for q in 0..8 {

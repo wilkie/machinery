@@ -299,3 +299,125 @@ fn controller() {
     println!("controller: {} dots right, then {} up; unplugged, none", far - 1, before - far);
 }
 
+/// Lists made at random for the oracle (`research/n64/oracle/fuzz.sh`): `FUZZ_OUT` a directory,
+/// `FUZZ_SEED` a number, `FUZZ_CASES` how many lists. Each is run on the board from memory as the
+/// one before left it, and written with memory's first 2 MB before and after (a "DPTR2" trace),
+/// its words beside it as text. The lists keep to what does not stop the processor for good.
+#[test]
+fn fuzz() {
+    let Some(out) = std::env::var_os("FUZZ_OUT") else { return };
+    let seed: u64 = std::env::var("FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let cases: usize = std::env::var("FUZZ_CASES").ok().and_then(|s| s.parse().ok()).unwrap_or(20);
+    const PART: usize = 0x20_0000;
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; self.0.wrapping_mul(0x2545F4914F6CDD1D) >> 16 }
+        fn below(&mut self, n: u64) -> u64 { self.next() % n }
+        fn chance(&mut self, of: u64) -> bool { self.below(of) == 0 }
+    }
+    let mut r = Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1);
+    // A program that goes nowhere: a jump to itself.
+    let mut rom = vec![0u8; 0x2000];
+    rom[0x1000..0x1004].copy_from_slice(&0x0800_0400u32.to_be_bytes());
+    let mut sys = boot(&rom);
+    sys.run_until(1000, |_| false).unwrap();
+    for i in (0x10_0000..PART).step_by(8) { let v = r.next().to_be_bytes(); sys.board().rdram.cells[i..i + 8].copy_from_slice(&v); }
+    let mut trace: Vec<u8> = b"DPTR2".to_vec();
+    trace.extend((PART as u32).to_le_bytes());
+    let mut text = String::new();
+    // What the lists so far have left set, where the next choice depends on it.
+    let (mut fb_size, mut ti_size, mut mode_kind) = (2u64, 2u64, 3u64);
+    for case in 0..cases {
+        let mut list: Vec<u64> = Vec::new();
+        let op = |n: u64| n << 56;
+        // The scissor, the pictures, and a mode, always.
+        let (xh, yh) = (r.below(160), r.below(160));
+        list.push(op(0x2D) | xh << 44 | yh << 32 | r.below(8) / 7 << 25 | r.below(2) << 24 | (xh + 4 + r.below(1280 - xh - 4)) << 12 | (yh + 4 + r.below(960 - yh - 4)));
+        let count = 4 + r.below(28);
+        for n in 0..count {
+            let pick = if n < 4 { [0x3F, 0x2F, 0x3C, 32][n as usize] } else { r.below(100) };
+            match pick {
+                0x3F | 0..=3 => {
+                    fb_size = if mode_kind == 2 { 1 + r.below(2) } else { 1 + r.below(3) };
+                    let format = if r.chance(4) { r.below(5) } else { 0 };
+                    list.push(op(0x3F) | format << 53 | fb_size << 51 | [63u64, 159, 319][r.below(3) as usize] << 32 | 0x10_0000 + r.below(4) * 2);
+                    list.push(op(0x3E) | 0x18_0000);
+                }
+                0x2F | 4..=13 => {
+                    let kind = [0u64, 0, 0, 0, 1, 1, 1, 2, 3, 3][r.below(10) as usize];
+                    let kind = if kind == 2 && fb_size == 3 { 0 } else { kind };
+                    let mut m = r.next() & 0x000F_FFFF_FFFF_FFFF & !(3 << 52) | kind << 52;
+                    if kind == 3 { m &= !0x70; }
+                    mode_kind = kind;
+                    if r.chance(2) { m &= !(1 << 51); }
+                    list.push(op(0x2F) | m);
+                }
+                0x3C | 14..=21 => list.push(op(0x3C) | r.next() & 0x00FF_FFFF_FFFF_FFFF),
+                22..=27 => list.push(op([0x37u64, 0x38, 0x39, 0x3A, 0x3B, 0x3A][r.below(6) as usize]) | r.next() & 0x0000_1FFF_FFFF_FFFF),
+                28..=29 => list.push(op(0x2E) | r.next() & 0xFFFF_FFFF),
+                30..=31 => list.push(op([0x2Au64, 0x2B, 0x2C][r.below(3) as usize]) | r.next() & 0x00FF_FFFF_FFFF_FFFF),
+                32..=37 => {
+                    ti_size = 1 + r.below(3);
+                    list.push(op(0x3D) | r.below(5) << 53 | ti_size << 51 | r.below(64) << 32 | 0x1C_0000 + r.below(0x3_0000));
+                }
+                38..=47 => {
+                    let size = if r.chance(3) { r.below(4) } else { ti_size };
+                    let (lines, places) = (if r.chance(4) { 512 } else { 9 }, if r.chance(3) { 512 } else { 64 });
+                    list.push(op(0x35) | r.below(5) << 53 | size << 51 | r.below(lines) << 41 | r.below(places) << 32 | r.below(8) << 24 | r.next() & 0x00FF_FFFF);
+                }
+                48..=51 => list.push(op(0x32) | r.below(8) << 24 | r.below(256) << 44 | r.below(256) << 32 | r.below(512) << 12 | r.below(512)),
+                52..=57 => {
+                    let (sl, tl) = (r.below(32), r.below(32));
+                    list.push(op(0x34) | r.below(8) << 24 | sl << 44 | tl << 32 | (sl + r.below(160)) << 12 | (tl + r.below(96)));
+                }
+                58..=61 => list.push(op(0x33) | r.below(8) << 24 | r.below(16) << 44 | r.below(16) << 32 | r.below(512) << 12 | r.below(4096)),
+                62..=64 if ti_size == 2 || r.chance(3) => {
+                    let (sl, tl) = (r.below(64), r.below(8) << 2 | r.below(4));
+                    list.push(op(0x30) | r.below(8) << 24 | sl << 44 | tl << 32 | (sl + r.below(1024 - sl)) << 12 | tl & !3 | r.below(4));
+                }
+                65..=72 => {
+                    let (xh, yh) = (r.below(1100), r.below(900));
+                    list.push(op(0x36) | (xh + r.below(600)) << 44 | (yh + r.below(400)) << 32 | xh << 12 | yh);
+                }
+                73..=84 => {
+                    let (xh, yh) = (r.below(1100), r.below(900));
+                    list.push(op(0x24 + r.below(2)) | (xh + r.below(600)) << 44 | (yh + r.below(400)) << 32 | r.below(8) << 24 | xh << 12 | yh);
+                    let slow = r.chance(2);
+                    list.push(r.below(if slow { 0x800 } else { 0x10000 }) << 48 | r.below(if slow { 0x800 } else { 0x10000 }) << 32 | (if slow { 0x200 + r.below(0x1000) } else { r.below(0x10000) }) << 16 | (if slow { 0x200 + r.below(0x1000) } else { r.below(0x10000) }));
+                }
+                _ => {
+                    // A triangle: three ys in order, three xs near each other, slopes of a few dots a line.
+                    let kind = 8 + r.below(8);
+                    let mut ys = [r.below(1000), r.below(1000), r.below(1000)];
+                    ys.sort();
+                    let x = |r: &mut Rng| (r.below(330) << 16 | r.below(0x10000)) & 0xFFFF_FFFF;
+                    let slope = |r: &mut Rng| (((r.below(0x8_0000) as i64) - 0x4_0000) as u64) & 0xFFFF_FFFF;
+                    list.push(op(kind) | r.below(2) << 55 | r.below(8) << 51 | r.below(8) << 48 | ys[2] << 32 | ys[1] << 16 | ys[0]);
+                    for _ in 0..3 { let (a, b) = (x(&mut r), slope(&mut r)); list.push(a << 32 | b); }
+                    let small = |r: &mut Rng, bits: u32| { let v = r.next(); if r.chance(3) { v } else { let m = (1u64 << bits) - 1; let s = (v & m) as i64 - (m as i64 / 2); (s as u64 & 0xFFFF) << 48 | ((s >> 1) as u64 & 0xFFFF) << 32 | ((s * 3) as u64 & 0xFFFF) << 16 | (-s) as u64 & 0xFFFF } };
+                    if kind & 4 != 0 { list.push(r.next() & 0x00FF_00FF_00FF_00FF); list.push(small(&mut r, 4)); list.push(r.next()); list.push(r.next()); list.push(small(&mut r, 4)); list.push(small(&mut r, 4)); list.push(r.next()); list.push(r.next()); }
+                    if kind & 2 != 0 { list.push(r.next()); list.push(small(&mut r, 8)); list.push(r.next()); list.push(r.next()); list.push(small(&mut r, 8)); list.push(small(&mut r, 8)); list.push(r.next()); list.push(r.next()); }
+                    if kind & 1 != 0 { list.push(r.next() & 0x7FFF_FFFF_0000_0000 | r.below(0x10_0000)); list.push(r.below(0x10_0000) << 32 | r.below(0x10_0000)); }
+                }
+            }
+        }
+        list.push(op(0x29));
+        let b = sys.board();
+        let at = 0x1_0000usize;
+        for (k, w) in list.iter().enumerate() { b.rdram.cells[at + k * 8..at + k * 8 + 8].copy_from_slice(&w.to_be_bytes()); }
+        let end = (at + list.len() * 8) as u32;
+        for v in [at as u32, end, at as u32, 0] { trace.extend(v.to_le_bytes()); }
+        trace.extend(&b.sp.dmem);
+        trace.extend(&b.rdram.cells[..PART]);
+        (b.dp.start, b.dp.current, b.dp.end, b.dp.start_valid, b.dp.asked) = (at as u32, at as u32, end, false, true);
+        sys.run_until(100_000, |s| !s.board().dp.asked).unwrap();
+        assert!(!sys.board().dp.asked, "the list was not made");
+        assert!(!sys.board().dp.crashed, "list {case} stopped the processor: the lists are to keep clear of that");
+        trace.extend(&sys.board().rdram.cells[..PART]);
+        text.push_str(&format!("list {case}:{}\n", list.iter().map(|w| format!(" {w:016x}")).collect::<String>()));
+    }
+    let dir = std::path::Path::new(&out);
+    std::fs::write(dir.join(format!("fuzz{seed}.dptrace")), &trace).unwrap();
+    std::fs::write(dir.join(format!("fuzz{seed}.lists")), &text).unwrap();
+}
+

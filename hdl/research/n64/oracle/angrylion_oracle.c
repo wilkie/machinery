@@ -11,7 +11,8 @@
 // for each list the registers (start, end, current, status; 32 bits each,
 // least significant byte first), the signal processor's data memory
 // (4 KB), and memory (8 MB) before the list and after ours made it.
-// THEIRS gets memory after angrylion made each list. The rasteriser
+// ("DPTR2" and a 32-bit size: only so much of memory, the rest nothing; the
+// harness's `fuzz` writes these.) THEIRS gets memory after angrylion made each list. The rasteriser
 // keeps its own state (modes, texture memory, the ninth bits) from list
 // to list, as ours does; memory before each list is ours.
 #include <stdarg.h>
@@ -45,7 +46,9 @@ int main(int argc, char **argv) {
     if (argc < 3) { fprintf(stderr, "usage: angrylion_oracle TRACE THEIRS\n"); return 1; }
     FILE *in = fopen(argv[1], "rb"), *out = fopen(argv[2], "wb");
     char magic[5];
-    if (!in || !out || fread(magic, 1, 5, in) != 5 || memcmp(magic, "DPTR1", 5)) { fprintf(stderr, "not a trace\n"); return 1; }
+    if (!in || !out || fread(magic, 1, 5, in) != 5 || (memcmp(magic, "DPTR1", 5) && memcmp(magic, "DPTR2", 5))) { fprintf(stderr, "not a trace\n"); return 1; }
+    uint32_t part = SIZE;
+    if (magic[4] == '2' && (fread(&part, 4, 1, in) != 1 || part > SIZE)) { fprintf(stderr, "not a trace\n"); return 1; }
     for (int i = 0; i < DP_NUM_REG; i++) dp_ptr[i] = &dp[i];
     for (int i = 0; i < VI_NUM_REG; i++) vi_ptr[i] = &vi[i];
     struct n64video_config config;
@@ -57,18 +60,18 @@ int main(int argc, char **argv) {
     uint32_t regs[4];
     static uint8_t raw[0x1000];
     for (int list = 0; fread(regs, 4, 4, in) == 4; list++) {
-        if (fread(raw, 1, sizeof raw, in) != sizeof raw || fread(before, 1, SIZE, in) != SIZE || fread(after, 1, SIZE, in) != SIZE) { fprintf(stderr, "a list cut short\n"); return 1; }
+        if (fread(raw, 1, sizeof raw, in) != sizeof raw || fread(before, 1, part, in) != part || fread(after, 1, part, in) != part) { fprintf(stderr, "a list cut short\n"); return 1; }
         words(rdram, before, SIZE);
         words(dmem, raw, sizeof raw);
         dp[DP_START] = regs[0]; dp[DP_END] = regs[1]; dp[DP_CURRENT] = regs[2]; dp[DP_STATUS] = regs[3];
         n64video_process_list();
         words(before, rdram, SIZE);
         size_t differ = 0, first = 0, last = 0;
-        for (size_t i = 0; i < SIZE; i++) if (before[i] != after[i]) { if (!differ) first = i; last = i; differ++; }
+        for (size_t i = 0; i < part; i++) if (before[i] != after[i]) { if (!differ) first = i; last = i; differ++; }
         printf("list %d (%06x to %06x): %zu bytes of memory differ", list, regs[2], regs[1], differ);
         if (differ) printf(" (%06zx to %06zx)", first, last);
         printf("\n");
-        fwrite(before, 1, SIZE, out);
+        fwrite(before, 1, part, out);
     }
     return 0;
 }

@@ -116,6 +116,12 @@ $('start').onclick = async () => {
           + `. Speed ${data.speed.toFixed(2)}; longest turn ${data.longest.toFixed(0)} ms, between turns ${data.between.toFixed(0)} ms; longest wait for a picture ${frameGap.toFixed(0)} ms`
           + (heard ? `; sound in hand ${heard.least.toFixed(0)} to ${heard.most.toFixed(0)} ms (aim ${heard.want.toFixed(0)}), silent ${heard.dry.toFixed(0)} ms` : '');
         status.textContent += `. The machine and its picture take ${(data.busy * 100).toFixed(0)}% of the worker's time; drawn by ${data.kernel ? `the graphics processor${presenter && presenter.info ? ` (${presenter.info})` : ''}, ${drawn ? (drawMs / drawn).toFixed(2) : '-'} ms a frame to hand over` : 'the machine'}`;
+        // (A module built before it had a kernel to hand over: the machine draws.)
+        if (presenting && !data.kernel) {
+          $('gpu').checked = false;
+          present(false);
+          status.textContent += '. This module has no kernel for the graphics processor (it was built before there was one): the machine draws';
+        }
         if (presenter && presenter.said.error) status.textContent += `. The graphics processor refused: ${presenter.said.error}`;
         window.__stats = { ...data, frameGap, heard, drawMs: drawn ? drawMs / drawn : 0, refused: presenter ? presenter.said.error : null };
         drawMs = 0; drawn = 0;

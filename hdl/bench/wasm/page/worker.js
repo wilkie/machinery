@@ -13,6 +13,9 @@ let since = 0;
 let listening = false;
 let owed = 0;
 let longest = 0;
+// (The time spent in turns: what share of the clock the machine and its picture cost.)
+let busy = 0;
+let gpu = false;
 let between = 0;
 let secondsWas = 0;
 
@@ -34,12 +37,14 @@ function tick() {
   // (The last frame completed in the slice is the one shown.)
   let done = null;
   if (ms > 0) {
-    steps += emu.runMs(ms, ({ width, height, data }) => {
-      if (width > 0) done = { type: 'frame', width, height, data: data.slice() };
+    steps += emu.runMs(ms, (f) => {
+      if (f.kernel) done = { type: 'kernel', width: f.width, height: f.height, words: f.words };
+      else if (f.width > 0) done = { type: 'frame', width: f.width, height: f.height, data: f.data.slice() };
     });
   }
   owed -= (emu.seconds() - before) * 1000;
-  if (done) postMessage(done);
+  if (done) postMessage(done, done.type === 'kernel' ? [done.words.buffer] : []);
+  busy += performance.now() - now;
   if (listening) {
     const sound = emu.audio();
     if (sound) postMessage({ type: 'audio', ...sound }, [sound.data.buffer]);
@@ -47,8 +52,9 @@ function tick() {
   // (The longest a turn took, and how much emulated time the second made.)
   longest = Math.max(longest, performance.now() - now);
   if (now - since >= 1000) {
-    postMessage({ type: 'status', mips: steps / (now - since) / 1e3, seconds: emu.seconds(), longest, between, speed: (emu.seconds() - secondsWas) / ((now - since) / 1000), ...emu.stats });
+    postMessage({ type: 'status', busy: busy / (now - since), kernel: emu.present === 'kernel', mips: steps / (now - since) / 1e3, seconds: emu.seconds(), longest, between, speed: (emu.seconds() - secondsWas) / ((now - since) / 1000), ...emu.stats });
     longest = 0;
+    busy = 0;
     between = 0;
     secondsWas = emu.seconds();
     steps = 0;
@@ -62,12 +68,16 @@ onmessage = async ({ data }) => {
     try {
       emu = await (await wrapper).createEmulator(data.module, data.media);
       emu.listen(listening);
+      emu.presentBy(gpu ? 'kernel' : 'picture');
       last = since = performance.now();
       postMessage({ type: 'started' });
       tick();
     } catch (e) {
       postMessage({ type: 'error', message: String(e) });
     }
+  } else if (data.type === 'gpu') {
+    gpu = data.on;
+    if (emu) emu.presentBy(gpu ? 'kernel' : 'picture');
   } else if (data.type === 'listen') {
     listening = data.on;
     if (emu) emu.listen(listening);

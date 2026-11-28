@@ -71,7 +71,7 @@ export async function createEmulator(moduleBytes, { bios, vga, disk, hd }) {
         const before = x.at_frames();
         const n = Number(x.at_run_ms(left, BigInt(steps - made)));
         made += n;
-        if (x.at_frames() !== before && frame) frame(this.picture());
+        if (x.at_frames() !== before && frame) frame(this.present === 'kernel' ? this.kernel() : this.picture());
         else if (n === 0) break;
       }
       return made;
@@ -98,6 +98,25 @@ export async function createEmulator(moduleBytes, { bios, vga, disk, hd }) {
     frames: () => x.at_frames(),
     /** A key's set-1 code (bit 7: released; 0xE0 before an extended key's). */
     key: (code) => x.at_key(code),
+    /**
+     * How a completed frame is handed over: 'picture' (its dots, drawn by
+     * the machine a line at a time), or 'kernel' (what the display's
+     * kernel reads, for the host's graphics processor to make the dots:
+     * the machine then draws none itself). 'kernel' only where the module
+     * has one.
+     */
+    present: 'picture',
+    hasKernel: () => !!x.at_kernel_take,
+    presentBy(how) {
+      this.present = how === 'kernel' && x.at_kernel_take ? 'kernel' : 'picture';
+      x.at_draw(this.present === 'kernel' ? 0 : 1);
+    },
+    /** The display's kernel's inputs now: the frame's size, and the words (see the module's `kernel`). */
+    kernel() {
+      const n = x.at_kernel_take();
+      const words = new Uint32Array(x.memory.buffer, x.at_kernel(), n).slice();
+      return { kernel: true, width: words[0], height: words[1], words };
+    },
     /** The picture as RGBA bytes, with its width and height in dots. */
     picture() {
       const [w, h] = [x.at_frame_width(), x.at_frame_height()];

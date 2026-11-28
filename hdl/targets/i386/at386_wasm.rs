@@ -164,6 +164,32 @@ fn counts(_: &mut System) -> String {
     String::new()
 }
 
+/// What the display's kernel reads (`machine shader --kernel
+/// Vga.dot_colour`, SPEC 12.4), for a host that has its graphics
+/// processor make the picture: the frame's width and height in dots, how
+/// many words of state and how many memories, the state's words, then
+/// each memory (its length, its words).
+#[cfg(feature = "kernel")]
+mod kernel_inputs {
+    include!("kernel_inputs.rs");
+}
+#[cfg(feature = "kernel")]
+pub fn kernel(sys: &mut System, out: &mut Vec<u32>) {
+    out.clear();
+    sys.with_vga(|d, c| {
+        let w = (d.t.shown_chars * d.fn_char_dots(c)).min(720);
+        let h = d.t.shown_lines.min(480);
+        let state = kernel_inputs::kernel_state(d);
+        let mems = kernel_inputs::kernel_mems(d);
+        out.extend([w, h, state.len() as u32, mems.len() as u32]);
+        out.extend(&state);
+        for (_, m) in &mems {
+            out.push(m.len() as u32);
+            out.extend(m);
+        }
+    });
+}
+
 /// The entries before a run is compiled (profiles with the JIT core; to
 /// be said before the machine runs). False where it means nothing.
 pub fn set_hot(entries: u32) -> bool {
@@ -198,6 +224,8 @@ mod exports {
         static PLACE: RefCell<String> = const { RefCell::new(String::new()) };
         static STATE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
         static AUDIO: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+        #[cfg(feature = "kernel")]
+        static KERNEL: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
         static AUDIO_AT: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
     }
 
@@ -298,6 +326,27 @@ mod exports {
     pub extern "C" fn at_audio_channels() -> u32 { 1 }
 
     /// The VGA draws one frame in so many (0: none).
+    /// The display's kernel's inputs taken now (`kernel`): how many
+    /// words; then where they are.
+    #[cfg(feature = "kernel")]
+    #[no_mangle]
+    pub extern "C" fn at_kernel_take() -> u32 {
+        SYS.with(|c| {
+            KERNEL.with(|k| {
+                let mut k = k.borrow_mut();
+                if let Some(s) = c.borrow_mut().as_mut() {
+                    kernel(s, &mut k);
+                }
+                k.len() as u32
+            })
+        })
+    }
+    #[cfg(feature = "kernel")]
+    #[no_mangle]
+    pub extern "C" fn at_kernel() -> *const u32 {
+        KERNEL.with(|k| k.borrow().as_ptr())
+    }
+
     #[no_mangle]
     pub extern "C" fn at_draw(every: u32) {
         SYS.with(|c| {

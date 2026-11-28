@@ -2,19 +2,22 @@
 //   browser.mjs SCRIPT.js [ARG.json]  ->  what the script's `main(arg)` answers, as JSON.
 // CHROME: the browser's path. The adapter is the software one (SwiftShader): no GPU is needed.
 import { spawn } from 'node:child_process';
-import { readFileSync, mkdtempSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-export async function inBrowser(script, arg, files) {
+// (`files`: a directory or an options object: { files, url (a page to open in place of the empty
+// one), screenshot (where to write the page's picture, as a PNG, when the script is done) }.)
+export async function inBrowser(script, arg, options) {
+  const { files, url, screenshot } = typeof options === 'string' ? { files: options } : options ?? {};
   const chrome = process.env.CHROME;
   if (!chrome) throw new Error('CHROME: the path of a Chromium with WebGPU');
   // (WebGPU wants a secure context: a page from this host is one.)
   // (`files`: a directory whose files the page may fetch, as /f/NAME.)
   const server = createServer((req, res) => {
     const name = req.url.startsWith('/f/') ? decodeURIComponent(req.url.slice(3)) : null;
-    if (name && files && !name.includes('/') && existsSync(join(files, name))) { res.writeHead(200, { 'content-type': 'application/octet-stream' }); res.end(readFileSync(join(files, name))); return; }
+    if (name && files && !name.includes('/') && existsSync(join(files, name))) { res.writeHead(200, { 'content-type': name.endsWith('.js') ? 'text/javascript' : 'application/octet-stream' }); res.end(readFileSync(join(files, name))); return; }
     res.writeHead(name ? 404 : 200, { 'content-type': 'text/html' }); res.end('<!doctype html><title>shader</title>');
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -35,12 +38,13 @@ export async function inBrowser(script, arg, files) {
     const send = (method, params = {}) => new Promise((r) => { waiting.set(++id, r); ws.send(JSON.stringify({ id, method, params })); });
     note('socket open');
     await send('Page.enable');
-    await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
+    await send('Page.navigate', { url: url ?? `http://127.0.0.1:${server.address().port}/` });
     await sleep(500);
     note('page loaded');
     const expression = `(async () => { ${script}\n return JSON.stringify(await main(${JSON.stringify(arg ?? null)})); })()`;
     const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
     if (r.result?.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description || r.result.exceptionDetails.text);
+    if (screenshot) writeFileSync(screenshot, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
     return JSON.parse(r.result.result.value);
   } finally {
     p.kill();

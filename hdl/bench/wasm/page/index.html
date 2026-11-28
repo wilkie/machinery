@@ -5,6 +5,7 @@
   body { font: 14px system-ui, sans-serif; margin: 1.5rem; background: #111; color: #ddd; }
   canvas { display: block; background: #000; image-rendering: pixelated; width: 720px; outline: none; }
   canvas:focus { box-shadow: 0 0 0 2px #468; }
+  canvas[hidden] { display: none; }
   label { margin-right: 1rem; }
   #status { margin: .5rem 0; min-height: 1.2em; color: #9ab; }
   select, button { font: inherit; }
@@ -15,9 +16,11 @@
   <label>Disk <select id="disk"><option value="lemm">Xmas Lemmings</option><option value="jetpack">Jetpack</option><option value="omf">One Must Fall 2097</option></select></label>
   <label id="romlabel" hidden>Cartridge <select id="rom"></select> <input id="romfile" type="file" accept=".gb,.gbc,.nes" hidden></label>
   <label><input id="sound" type="checkbox" checked> Sound</label>
+  <label title="The PC's picture made by the graphics processor from the display's description (WebGPU), not drawn by the machine"><input id="gpu" type="checkbox"> Picture by the graphics processor</label>
   <button id="start">Start</button>
 </p>
 <p id="keys" hidden>Arrows: the pad. Z: B. X: A. Enter: Start. Shift: Select.</p>
 <canvas id="screen" width="720" height="400" tabindex="0"></canvas>
+<canvas id="gpuscreen" width="720" height="400" tabindex="0" hidden></canvas>
 <p id="status">Choose a module and a disk, then Start. Click the picture to type into the machine.</p>
 <script type="module" src="main.js"></script>

@@ -9,6 +9,32 @@ const status = $('status');
 // the page asks for its scripts afresh.)
 const VERSION = Date.now();
 let worker = null;
+// The picture made by the graphics processor (gpu.js), when asked for:
+// its own canvas (a canvas has one kind of context for good).
+const gpuScreen = $('gpuscreen');
+let presenter = null;
+let presenting = false;
+let drawMs = 0;
+let drawn = 0;
+let latest = null;
+let waiting = false;
+async function present(on) {
+  if (on && !presenter) {
+    try {
+      presenter = await (await import(`./gpu.js?v=${VERSION}`)).createPresenter(gpuScreen, `vga.kernel.wgsl?v=${VERSION}`);
+    } catch (e) {
+      status.textContent = `Not drawn by the graphics processor: ${e.message || e}`;
+      $('gpu').checked = false;
+      on = false;
+    }
+  }
+  window.__presenter = presenter;
+  presenting = on && !!presenter;
+  gpuScreen.hidden = !presenting;
+  screen.hidden = presenting;
+  if (worker) worker.postMessage({ type: 'gpu', on: presenting });
+  if (presenting) gpuScreen.focus();
+}
 // Sound: made when the box is ticked (a browser lets a page make sound
 // only after its user has done something on it).
 let audio = null;
@@ -72,13 +98,27 @@ $('start').onclick = async () => {
           screen.height = data.height;
         }
         ctx.putImageData(new ImageData(data.data, data.width, data.height), 0, 0);
+      } else if (data.type === 'kernel') {
+        // (The latest frame's, drawn when the browser next shows a picture:
+        // a frame the display would not show is not made.)
+        latest = data;
+        if (!waiting && presenter && presenting) {
+          waiting = true;
+          requestAnimationFrame(() => {
+            waiting = false;
+            if (presenter && presenting && latest) { drawMs += presenter.draw(latest); drawn++; }
+          });
+        }
       } else if (data.type === 'audio') {
         if (speaker) speaker.port.postMessage(data, [data.data.buffer]);
       } else if (data.type === 'status') {
         status.textContent = `${data.mips.toFixed(1)} M instructions a second; ${data.seconds.toFixed(0)} s emulated; ${data.compiled} runs compiled` + (data.refused ? `, ${data.refused} refused` : '')
           + `. Speed ${data.speed.toFixed(2)}; longest turn ${data.longest.toFixed(0)} ms, between turns ${data.between.toFixed(0)} ms; longest wait for a picture ${frameGap.toFixed(0)} ms`
           + (heard ? `; sound in hand ${heard.least.toFixed(0)} to ${heard.most.toFixed(0)} ms (aim ${heard.want.toFixed(0)}), silent ${heard.dry.toFixed(0)} ms` : '');
-        window.__stats = { ...data, frameGap, heard };
+        status.textContent += `. The machine and its picture take ${(data.busy * 100).toFixed(0)}% of the worker's time; drawn by ${data.kernel ? `the graphics processor${presenter && presenter.info ? ` (${presenter.info})` : ''}, ${drawn ? (drawMs / drawn).toFixed(2) : '-'} ms a frame to hand over` : 'the machine'}`;
+        if (presenter && presenter.said.error) status.textContent += `. The graphics processor refused: ${presenter.said.error}`;
+        window.__stats = { ...data, frameGap, heard, drawMs: drawn ? drawMs / drawn : 0, refused: presenter ? presenter.said.error : null };
+        drawMs = 0; drawn = 0;
         frameGap = 0;
       } else if (data.type === 'error') {
         status.textContent = data.message;
@@ -86,14 +126,15 @@ $('start').onclick = async () => {
     };
     worker.postMessage({ type: 'start', module, media: { bios, vga, disk: image, hd } });
     await listen($('sound').checked);
-    screen.focus();
+    await present($('gpu').checked && !console_);
+    (presenting ? gpuScreen : screen).focus();
   } catch (e) {
     status.textContent = String(e);
   }
 };
 
-for (const [name, down] of [['keydown', true], ['keyup', false]]) {
-  screen.addEventListener(name, (e) => {
+for (const [name, down] of [['keydown', true], ['keyup', false]]) for (const target of [screen, gpuScreen]) {
+  target.addEventListener(name, (e) => {
     if (!worker || (down && e.repeat)) return;
     e.preventDefault();
     worker.postMessage({ type: 'key', code: e.code, down });
@@ -123,3 +164,4 @@ $('clock').onchange = () => choose(true);
 $('rom').onchange = () => choose(false);
 choose(true);
 $('sound').onchange = () => listen($('sound').checked);
+$('gpu').onchange = () => present($('gpu').checked && !CONSOLES[$('clock').value]);

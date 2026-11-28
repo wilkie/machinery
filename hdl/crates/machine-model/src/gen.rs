@@ -2025,11 +2025,23 @@ impl<'a> Gen<'a> {
 
         // Registers.
         let mut s =
-            String::from("#[derive(Clone, Copy, Debug, PartialEq, Default)]\npub struct Regs {\n");
+            String::from("#[derive(Clone, Copy, Debug, PartialEq)]\npub struct Regs {\n");
         for r in &self.isa.registers {
             let _ = writeln!(s, "    pub {}: {},", ident(&r.name), self.rty(&r.ty)?);
         }
         s.push_str("}\n");
+        // (Written out, not derived: an array of more than 32 has no `Default` of its own.)
+        fn zero(ty: &Ty) -> String {
+            match ty {
+                Ty::Array(t, n) => format!("[{}; {n}]", zero(t)),
+                _ => "Default::default()".into(),
+            }
+        }
+        s.push_str("impl Default for Regs {\n    fn default() -> Self {\n        Regs {\n");
+        for r in &self.isa.registers {
+            let _ = writeln!(s, "            {}: {},", ident(&r.name), zero(&r.ty));
+        }
+        s.push_str("        }\n    }\n}\n");
         let names: Vec<String> = self.isa.registers.iter().map(|r| ident(&r.name)).collect();
         s.push_str(&Self::save_impl("Regs", &names));
         // The processor's part of a saved state: its registers, its mode,

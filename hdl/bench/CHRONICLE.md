@@ -233,6 +233,8 @@ DOSBox 0.22 / 0.15 / 0.13 G.
 | 2026-11-26 | the machine | One Must Fall in a fight, and the 386 overclocked (`bench/wasm/build.sh PROFILE MHZ`: 66 and 100 MHz, the bus's clock kept) | under Node, `loose`, a fight: 25 MHz 5.8 times real time, 66 MHz 3.6, 100 MHz 3.0; the game slow at 25 MHz because a 386DX-25 is | measured; the page offers the clocks | |
 | 2026-11-27 | the machine | a 486 AT (`At486Vga`: the 486's instructions on the 386's, a datasheet's timing, system memory through a bus of no clocks; `build.sh PROFILE 486`) | under Node, `loose`, One Must Fall in a fight: 27.6 M guest instructions an emulated second (the 386 at 25 MHz 4.9 M, at 100 MHz 15.8 M) at 4.2 times real time | measured; the page offers the machine | 23e69f9 |
 | 2026-11-27 | the JIT | registers speculated on only if widely read (the hooks, or an eighth of the instructions): the x87's eight were, once the 486DX had them | One Must Fall on the 486DX, `loose`, 300 M guest instructions of a fight: 120.2 G host instructions to 40.0 G (401 to 133 a guest instruction); in the page's worker 0.4 to 0.9 of real time to 1.00 | kept; the 386's and Z80's generated code unchanged | 4f41145 |
+| 2026-11-27 | wasm | a run's WebAssembly function shares its locals (a value's given back after its last read: in its block, or after the blocks and loops that read it) | One Must Fall on the 486DX, `loose`, the 365 modules of 70 emulated seconds compiled eagerly by Node 22: 2,459 ms to 713 ms, the worst 199 ms to 45 ms (18,535 locals to 6,224); the same saved state as the native program at 700 M | kept | 779865d |
+| 2026-11-27 | the page | compiles kept apart (`jit_set_gap`), a lower threshold, runs capped at 24 steps: for the page's stops | in Chromium, One Must Fall: gaps of 20,000 to 1,000,000 steps within the noise; thresholds of 4,096, 1,024, 256 worse (silence 1.2, 3.0, 2.9 s in 45 for 0.2 to 0.4); the cap: the engine's worst compile 45 ms to 18 ms, the fight 40.0 G to 41.4 G host instructions, the page's turns no shorter | not kept; `experiments/2026-11-27-compiles-kept-apart.patch` (the cap is `MACHINE_GEN_STEPS`) | - |
 
 ## Entries
 
@@ -3628,6 +3630,55 @@ bus cycles, the devices caught up to it) and the hops between runs.
 - Still seen in the window: 64,000 runs recorded over themselves and
   28,000 over another (the table of 16,384), 44 M steps replayed.
 - Outcome: kept (4f41145).
+
+### 2026-11-27: the page's stops; a run's locals shared
+
+- Why: One Must Fall's sound in the page was choppy and the game at
+  times sluggish, the machine at full speed on average.
+- Measured in the page itself (headless Chromium 159 driven over its
+  debugging port, the page saying each second its speed, its longest
+  turn, the sound in hand and how long none came out; One Must Fall,
+  486DX, `loose`, Enter every six seconds, the second 45 s of 90):
+  12 to 17 seconds under 0.97 of real time, 1.7 to 2.4 s of silence,
+  turns of 100 to 420 ms. Figures move by half between two runs.
+- What the stops were: not the modules' making in the browser (0.5 ms
+  each, lazily) nor our compile by the profile (2% of the worker's
+  time), but the engine compiling a module's function when first
+  called, which a profile gives to the caller (`jit_burst`). The 365
+  modules compiled eagerly under Node 22 (`--no-wasm-lazy-compilation`):
+  2,459 ms, a median of 1.0 ms, the worst 199 ms; 0.05 ms a KB for the
+  small and 0.42 for the big. The writer gave every value a local: a
+  median of 1,835, at most 18,535, and the quick compiler keeps a state
+  of each at every join.
+- What (`machine-jit/src/wasm.rs`, `Writer::assign`): a value read
+  only in its block takes a local from a pool and gives it back after
+  its last read; one other blocks read, after the last of them as
+  written, or after the outermost loop that holds one of them and not
+  its own block (the function is written once to learn the order and
+  the loops, then again). A block's parameter and a variable keep
+  their own. Written by label (no shape), only the first.
+- Measured: within blocks alone 891 ms, the worst 56 ms (median 471
+  locals, at most 7,171); with the other blocks 713 ms, the worst
+  45 ms (at most 6,224: the rest are parameters and variables). The
+  module's saved state at 700 M instructions is the native program's.
+  In the page: 1 to 2 seconds under 0.97, 0.1 to 0.4 s of silence,
+  each second's longest turn a median of 24 ms, 70 ms at nine in ten,
+  the worst 110 to 200 ms.
+- The page besides: a turn makes up what a stop missed (to a quarter
+  of a second), the player's speed follows what is in hand evened over
+  a second and by half a percent at most (it followed it from moment
+  to moment by 2%: the pitch wavered), and it keeps 80 to 160 ms in
+  hand, passing over what a stop leaves beyond that.
+- Not kept: compiles kept so many guest steps apart (20,000 to
+  1,000,000: within the noise); a lower threshold (4,096, 1,024, 256:
+  silence 1.2, 3.0, 2.9 s; the turns are our compiles now); runs capped
+  at 24 steps (`MACHINE_GEN_STEPS`: the engine's worst compile 18 ms,
+  at most 2,895 locals, but the fight 40.0 G to 41.4 G host
+  instructions and the page's turns no shorter).
+- Left: turns of 70 ms and more are our own compile of a long run in
+  WebAssembly (natively 50 ms for 64 steps): only a cheaper compile, or
+  one made off the machine's thread, takes them away.
+- Outcome: the locals kept (779865d).
 
 ## Open leads
 

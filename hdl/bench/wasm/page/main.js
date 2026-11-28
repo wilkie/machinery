@@ -13,12 +13,17 @@ let worker = null;
 // only after its user has done something on it).
 let audio = null;
 let speaker = null;
+// (What the sound's player last said of itself, and the longest wait for a picture.)
+let heard = null;
+let frameAt = 0;
+let frameGap = 0;
 async function listen(on) {
   if (on && !audio) {
     audio = new AudioContext();
     await audio.audioWorklet.addModule(`audio.js?v=${VERSION}`);
     speaker = new AudioWorkletNode(audio, 'machine', { outputChannelCount: [2] });
     speaker.connect(audio.destination);
+    speaker.port.onmessage = ({ data }) => { heard = data; };
   }
   if (audio) await (on ? audio.resume() : audio.suspend());
   if (worker) worker.postMessage({ type: 'listen', on });
@@ -59,6 +64,9 @@ $('start').onclick = async () => {
     worker = new Worker(`worker.js?v=${VERSION}`, { type: 'module' });
     worker.onmessage = ({ data }) => {
       if (data.type === 'frame') {
+        const t = performance.now();
+        if (frameAt) frameGap = Math.max(frameGap, t - frameAt);
+        frameAt = t;
         if (screen.width !== data.width || screen.height !== data.height) {
           screen.width = data.width;
           screen.height = data.height;
@@ -67,7 +75,11 @@ $('start').onclick = async () => {
       } else if (data.type === 'audio') {
         if (speaker) speaker.port.postMessage(data, [data.data.buffer]);
       } else if (data.type === 'status') {
-        status.textContent = `${data.mips.toFixed(1)} M instructions a second; ${data.seconds.toFixed(0)} s emulated; ${data.compiled} runs compiled` + (data.refused ? `, ${data.refused} refused` : '');
+        status.textContent = `${data.mips.toFixed(1)} M instructions a second; ${data.seconds.toFixed(0)} s emulated; ${data.compiled} runs compiled` + (data.refused ? `, ${data.refused} refused` : '')
+          + `. Speed ${data.speed.toFixed(2)}; longest turn ${data.longest.toFixed(0)} ms, between turns ${data.between.toFixed(0)} ms; longest wait for a picture ${frameGap.toFixed(0)} ms`
+          + (heard ? `; sound in hand ${heard.least.toFixed(0)} to ${heard.most.toFixed(0)} ms (aim ${heard.want.toFixed(0)}), silent ${heard.dry.toFixed(0)} ms` : '');
+        window.__stats = { ...data, frameGap, heard };
+        frameGap = 0;
       } else if (data.type === 'error') {
         status.textContent = data.message;
       }

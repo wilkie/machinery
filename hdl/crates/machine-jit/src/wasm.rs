@@ -379,6 +379,55 @@ impl Shape {
     }
 }
 
+/// The value an instruction makes.
+fn made(i: &Inst) -> Option<Val> {
+    match i {
+        Inst::Const(d, _) | Inst::Bin(d, ..) | Inst::BinImm(d, ..) | Inst::Un(d, ..) | Inst::Icmp(d, ..) | Inst::IcmpImm(d, ..) | Inst::Select(d, ..) => Some(*d),
+        Inst::UExt(d, _) | Inst::SExt(d, _) | Inst::Reduce(d, _) | Inst::Load(d, ..) | Inst::Call(d, ..) | Inst::UseVar(d, _) => Some(*d),
+        Inst::Store(..) | Inst::DefVar(..) => None,
+    }
+}
+
+/// The values an instruction reads.
+fn reads(i: &Inst, f: &mut impl FnMut(Val)) {
+    match i {
+        Inst::Const(..) | Inst::UseVar(..) => {}
+        Inst::Bin(_, _, a, b) | Inst::Icmp(_, _, a, b) => {
+            f(*a);
+            f(*b);
+        }
+        Inst::BinImm(_, _, a, _) | Inst::Un(_, _, a) | Inst::IcmpImm(_, _, a, _) | Inst::UExt(_, a) | Inst::SExt(_, a) | Inst::Reduce(_, a) | Inst::Load(_, a, _) | Inst::DefVar(_, a) => f(*a),
+        Inst::Select(_, c, a, b) => {
+            f(*c);
+            f(*a);
+            f(*b);
+        }
+        Inst::Store(v, base, _) => {
+            f(*v);
+            f(*base);
+        }
+        Inst::Call(_, _, g, args) => {
+            f(*g);
+            for a in args {
+                f(*a);
+            }
+        }
+    }
+}
+
+/// The values a block's end reads.
+fn term_reads(t: &Term, f: &mut impl FnMut(Val)) {
+    match t {
+        Term::Jump(_, args) => args.iter().for_each(|a| f(*a)),
+        Term::Brif(c, _, a, _, b) => {
+            f(*c);
+            a.iter().chain(b).for_each(|a| f(*a));
+        }
+        Term::Switch(v, ..) | Term::Ret(v) => f(*v),
+        Term::Trap => {}
+    }
+}
+
 struct Writer<'a> {
     w: &'a Wasm,
     /// A value's local, a variable's.
@@ -388,47 +437,193 @@ struct Writer<'a> {
     n32: u32,
     n64: u32,
     code: Vec<u8>,
+    /// The blocks in the order written, and each loop's first and last
+    /// place in it (noted as the function is written).
+    order: Vec<u32>,
+    loops: Vec<(u32, u32)>,
+    /// Written with every block an arm of one `br_table` in a loop.
+    by_label: bool,
 }
 
 impl<'a> Writer<'a> {
     fn new(w: &'a Wasm) -> Self {
-        // Locals: the two parameters, then the `i32`s, then the `i64`s.
-        let mut n32 = 0u32;
-        let mut n64 = 0u32;
-        let mut val_local = vec![0u32; w.tys.len()];
-        let mut var_local = vec![0u32; w.vars.len()];
-        val_local[1] = 1;
-        let mut wides: Vec<(bool, usize)> = Vec::new();
-        for (i, t) in w.tys.iter().enumerate().skip(2) {
-            if wide(*t) {
-                wides.push((false, i));
-                n64 += 1;
-            } else {
-                val_local[i] = 2 + n32;
-                n32 += 1;
+        let mut me = Writer { w, val_local: Vec::new(), var_local: Vec::new(), label: 0, n32: 0, n64: 0, code: Vec::new(), order: Vec::new(), loops: Vec::new(), by_label: false };
+        me.assign(false);
+        me
+    }
+
+    /// The locals. A value shares a local with others: one is taken
+    /// where the value is made and given back after the instruction that
+    /// reads it last, if that is in the block that makes it; if other
+    /// blocks read it (`laid`: the blocks' order as written is known, and
+    /// the loops), after the last of the blocks that read it, or after
+    /// the outermost loop that holds such a block and not the one that
+    /// makes it (the loop comes round to that block again). A block's
+    /// parameter and a variable keep a local of their own. (An engine's
+    /// quick compiler keeps a state of every local at every join: with a
+    /// local a value, a long run's function, of some 18,000, took it a
+    /// fifth of a second.)
+    fn assign(&mut self, laid: bool) {
+        let w = self.w;
+        const NONE: u32 = u32::MAX;
+        let nv = w.tys.len();
+        // Where each block is written (not written: NONE), and the
+        // innermost loop about each place.
+        let mut pos = vec![NONE; w.blocks.len()];
+        let order: Vec<u32> = if laid { self.order.clone() } else { (0..w.blocks.len() as u32).collect() };
+        for (k, b) in order.iter().enumerate() {
+            pos[*b as usize] = k as u32;
+        }
+        let mut inner = vec![NONE; order.len()];
+        let mut outer_of = vec![NONE; self.loops.len()];
+        if laid {
+            // (Loops are noted as they close: an inner one before the one about it.)
+            for (l, (s, e)) in self.loops.iter().enumerate() {
+                for k in *s..=*e {
+                    if inner[k as usize] == NONE {
+                        inner[k as usize] = l as u32;
+                    } else {
+                        let mut m = inner[k as usize] as usize;
+                        while outer_of[m] != NONE && outer_of[m] != l as u32 {
+                            m = outer_of[m] as usize;
+                        }
+                        if m != l {
+                            outer_of[m] = l as u32;
+                        }
+                    }
+                }
             }
         }
+        let mut home = vec![NONE; nv];
+        let mut apart = vec![false; nv];
+        for (b, blk) in w.blocks.iter().enumerate() {
+            for p in &blk.params {
+                apart[p.0 as usize] = true;
+            }
+            for (_, i) in &blk.insts {
+                if let Some(d) = made(i) {
+                    home[d.0 as usize] = b as u32;
+                }
+            }
+        }
+        // The last place a value is read (its own block's, if no other reads it).
+        let mut until = vec![0u32; nv];
+        for v in 0..nv {
+            if home[v] != NONE {
+                until[v] = pos[home[v] as usize];
+            }
+        }
+        for (b, blk) in w.blocks.iter().enumerate() {
+            let at = pos[b];
+            let loops = &self.loops;
+            let mut read = |v: Val| {
+                let v = v.0 as usize;
+                if home[v] == b as u32 || apart[v] {
+                    return;
+                }
+                if !laid || home[v] == NONE || at == NONE || pos[home[v] as usize] == NONE || pos[home[v] as usize] > at {
+                    apart[v] = true;
+                    return;
+                }
+                let from = pos[home[v] as usize];
+                let mut end = at;
+                let mut l = inner[at as usize];
+                while l != NONE {
+                    let (s, e) = loops[l as usize];
+                    if s > from {
+                        end = end.max(e);
+                    }
+                    l = outer_of[l as usize];
+                }
+                until[v] = until[v].max(end);
+            };
+            for (_, i) in &blk.insts {
+                reads(i, &mut read);
+            }
+            if let Some(t) = &blk.term {
+                term_reads(t, &mut read);
+            }
+        }
+        // (A slot is a local's place among those of its width; the `i64`s
+        // are numbered after all the `i32`s, once those are counted.)
+        let (mut n32, mut n64) = (0u32, 0u32);
+        let mut slot = vec![NONE; nv];
+        let mut free: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
+        let mut last: Vec<u32> = vec![0; nv];
+        let mut after: Vec<Vec<u32>> = vec![Vec::new(); order.len() + 1];
+        for (k, b) in order.iter().enumerate() {
+            for v in std::mem::take(&mut after[k]) {
+                free[wide(w.tys[v as usize]) as usize].push(slot[v as usize]);
+            }
+            let blk = &w.blocks[*b as usize];
+            let n = blk.insts.len();
+            for (x, (_, i)) in blk.insts.iter().enumerate() {
+                if let Some(d) = made(i) {
+                    last[d.0 as usize] = x as u32;
+                }
+                reads(i, &mut |v: Val| last[v.0 as usize] = x as u32);
+            }
+            if let Some(t) = &blk.term {
+                term_reads(t, &mut |v: Val| last[v.0 as usize] = n as u32);
+            }
+            let mut ends: Vec<Vec<u32>> = vec![Vec::new(); n + 1];
+            for (x, (_, i)) in blk.insts.iter().enumerate() {
+                if let Some(d) = made(i) {
+                    let v = d.0 as usize;
+                    if v >= 2 && !apart[v] && slot[v] == NONE && home[v] == *b {
+                        let c = wide(w.tys[v]) as usize;
+                        slot[v] = match free[c].pop() {
+                            Some(l) => l,
+                            None if c == 0 => {
+                                n32 += 1;
+                                n32 - 1
+                            }
+                            None => {
+                                n64 += 1;
+                                n64 - 1
+                            }
+                        };
+                        if until[v] == k as u32 {
+                            ends[last[v] as usize].push(v as u32);
+                        } else {
+                            after[until[v] as usize + 1].push(v as u32);
+                        }
+                    }
+                }
+                for v in std::mem::take(&mut ends[x]) {
+                    free[wide(w.tys[v as usize]) as usize].push(slot[v as usize]);
+                }
+            }
+            // (Read by the block's end: free for the next block.)
+            for v in std::mem::take(&mut ends[n]) {
+                free[wide(w.tys[v as usize]) as usize].push(slot[v as usize]);
+            }
+        }
+        // Those with a local of their own; the variables; the label of
+        // the block to run.
+        for v in 2..nv {
+            if slot[v] == NONE {
+                let c = wide(w.tys[v]) as usize;
+                let n = if c == 0 { &mut n32 } else { &mut n64 };
+                slot[v] = *n;
+                *n += 1;
+            }
+        }
+        let mut var_slot = vec![0u32; w.vars.len()];
         for (i, t) in w.vars.iter().enumerate() {
-            if wide(*t) {
-                wides.push((true, i));
-                n64 += 1;
-            } else {
-                var_local[i] = 2 + n32;
-                n32 += 1;
-            }
+            let n = if wide(*t) { &mut n64 } else { &mut n32 };
+            var_slot[i] = *n;
+            *n += 1;
         }
-        // The label of the block to run.
         let label = 2 + n32;
         n32 += 1;
-        for (k, (is_var, i)) in wides.iter().enumerate() {
-            let l = 2 + n32 + k as u32;
-            if *is_var {
-                var_local[*i] = l;
-            } else {
-                val_local[*i] = l;
-            }
-        }
-        Writer { w, val_local, var_local, label, n32, n64, code: Vec::new() }
+        // The two parameters, then the `i32`s, then the `i64`s.
+        let place = |t: T, s: u32| if wide(t) { 2 + n32 + s } else { 2 + s };
+        self.val_local = (0..nv).map(|v| if v < 2 { v as u32 } else { place(w.tys[v], slot[v]) }).collect();
+        self.var_local = w.vars.iter().enumerate().map(|(i, t)| place(*t, var_slot[i])).collect();
+        self.label = label;
+        self.n32 = n32;
+        self.n64 = n64;
     }
 
     fn ty(&self, v: Val) -> T {
@@ -803,7 +998,10 @@ impl<'a> Writer<'a> {
                 self.op(0x00);
                 self.op(0x0b);
             }
-            None => self.func_by_label(),
+            None => {
+                self.by_label = true;
+                self.func_by_label()
+            }
         }
     }
 
@@ -868,6 +1066,8 @@ impl<'a> Writer<'a> {
     /// Block `x` and all it dominates.
     fn tree(&mut self, shape: &Shape, x: u32, ctx: &mut Vec<Ctx>) {
         let head = shape.head[x as usize];
+        let at = self.order.len() as u32;
+        self.order.push(x);
         if head {
             self.op(0x03);
             self.op(0x40);
@@ -931,6 +1131,7 @@ impl<'a> Writer<'a> {
         if head {
             self.op(0x0b);
             ctx.pop();
+            self.loops.push((at, self.order.len() as u32 - 1));
         }
     }
 
@@ -1003,7 +1204,16 @@ impl<'a> Writer<'a> {
     }
 
     fn module(mut self) -> Vec<u8> {
+        // Written once to learn the blocks' order and the loops, the
+        // locals given by them, then written with those.
         self.func();
+        if !self.by_label {
+            self.assign(true);
+            self.code.clear();
+            self.order.clear();
+            self.loops.clear();
+            self.func();
+        }
         let mut out = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
         // Types: the run's, then the shims' signatures.
         let mut s = Vec::new();

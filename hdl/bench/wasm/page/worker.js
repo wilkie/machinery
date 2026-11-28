@@ -11,18 +11,25 @@ let last = 0;
 let steps = 0;
 let since = 0;
 let listening = false;
-let over = 0;
+let owed = 0;
+let longest = 0;
+let between = 0;
+let secondsWas = 0;
 
 function tick() {
   const now = performance.now();
-  // As much emulated time as has passed (not more than 50 ms at once: a
-  // host that cannot keep up runs slow, it does not fall further behind).
-  // What a slice ran beyond what was asked (a machine runs some whole
-  // number of instructions, several milliseconds' worth in a console) is
-  // taken off the next: asked for a millisecond at a time, it would
-  // otherwise run at twice its speed.
-  const ms = Math.min(now - last, 50) - over;
+  // The emulated time owed: what has passed, less what was run. A turn
+  // runs a whole number of instructions, so it runs a little over, and
+  // that is owed back (asked for a millisecond at a time, a console
+  // would otherwise run at twice its speed). After a stop (the
+  // translator at work, the browser busy) what was missed is made up
+  // over the next turns, so the sound is not left short of it; but not
+  // more than a quarter of a second of it: a host that cannot keep up
+  // runs slow, it does not fall further behind.
+  between = Math.max(between, now - last);
+  owed = Math.min(owed + (now - last), 250);
   last = now;
+  const ms = Math.min(owed, 50);
   const before = emu.seconds();
   // (The last frame completed in the slice is the one shown.)
   let done = null;
@@ -31,14 +38,19 @@ function tick() {
       if (width > 0) done = { type: 'frame', width, height, data: data.slice() };
     });
   }
-  over = Math.max(0, (emu.seconds() - before) * 1000 - ms);
+  owed -= (emu.seconds() - before) * 1000;
   if (done) postMessage(done);
   if (listening) {
     const sound = emu.audio();
     if (sound) postMessage({ type: 'audio', ...sound }, [sound.data.buffer]);
   }
+  // (The longest a turn took, and how much emulated time the second made.)
+  longest = Math.max(longest, performance.now() - now);
   if (now - since >= 1000) {
-    postMessage({ type: 'status', mips: steps / (now - since) / 1e3, seconds: emu.seconds(), ...emu.stats });
+    postMessage({ type: 'status', mips: steps / (now - since) / 1e3, seconds: emu.seconds(), longest, between, speed: (emu.seconds() - secondsWas) / ((now - since) / 1000), ...emu.stats });
+    longest = 0;
+    between = 0;
+    secondsWas = emu.seconds();
     steps = 0;
     since = now;
   }

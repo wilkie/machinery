@@ -259,16 +259,27 @@ mod exports {
                 let (mut a, mut at) = (a.borrow_mut(), AUDIO_AT.with(|x| x.get()));
                 a.clear();
                 if let Some(s) = c.borrow_mut().as_mut() {
-                    let b = s.board();
-                    let (fm_now, sb_now) = (b.opl.played, b.sb.played);
-                    let n = fm_now.wrapping_sub(at.0).min(0x8000);
-                    let m = sb_now.wrapping_sub(at.1).min(0x8000);
-                    for i in 0..n {
-                        let fm = b.opl.pcm[(fm_now.wrapping_sub(n).wrapping_add(i) & 0xFFFF) as usize] as i16 as f32 / 32768.0;
+                    // (Each chip brought up to the present first: left to
+                    // itself it is advanced only when the program touches
+                    // it or it has an interrupt to raise.)
+                    let (fm_was, sb_was) = at;
+                    let mut fm: Vec<f32> = Vec::new();
+                    let fm_now = s.with_opl(|o, _| {
+                        let n = o.played.wrapping_sub(fm_was).min(0x8000);
+                        fm.extend((0..n).map(|i| o.pcm[(o.played.wrapping_sub(n).wrapping_add(i) & 0xFFFF) as usize] as i16 as f32 / 32768.0));
+                        o.played
+                    });
+                    let mut sb: Vec<f32> = Vec::new();
+                    let (sb_now, sb_last) = s.with_sb(|d, _| {
+                        let m = d.played.wrapping_sub(sb_was).min(0x8000);
+                        sb.extend((0..m).map(|i| (d.pcm[(d.played.wrapping_sub(m).wrapping_add(i) & 0xFFFF) as usize] as f32 - 128.0) / 128.0));
+                        (d.played, if d.played == 0 { 0.0 } else { (d.pcm[(d.played.wrapping_sub(1) & 0xFFFF) as usize] as f32 - 128.0) / 128.0 })
+                    });
+                    let n = fm.len();
+                    for (i, f) in fm.iter().enumerate() {
                         // (The digitised samples of this stretch, spread over it; none: the last one held.)
-                        let k = if m == 0 { sb_now.wrapping_sub(1) } else { sb_now.wrapping_sub(m).wrapping_add((i as u64 * m as u64 / n as u64) as u32) };
-                        let sb = if sb_now == 0 { 0.0 } else { (b.sb.pcm[(k & 0xFFFF) as usize] as f32 - 128.0) / 128.0 };
-                        a.push((fm * 2.0 + sb * 0.6).clamp(-1.0, 1.0));
+                        let d = if sb.is_empty() { sb_last } else { sb[i * sb.len() / n] };
+                        a.push((f * 2.0 + d * 0.6).clamp(-1.0, 1.0));
                     }
                     at = (fm_now, sb_now);
                 }

@@ -1,0 +1,74 @@
+// An oracle for the display processor: angrylion's software rasteriser
+// (the one held to the console's own output) run over the command lists
+// our board was given, from the memory it was given them in. It is ours
+// only in this file: the rasteriser is fetched beside the test ROMs
+// (`media/cache/angrylion`, never committed; its licence is MAME's old
+// one: no commercial use), and built here by `build.sh`.
+//
+//     angrylion_oracle TRACE THEIRS
+//
+// TRACE is what the board's harness writes (`KROM_TRACE`): "DPTR1", then
+// for each list the registers (start, end, current, status; 32 bits each,
+// least significant byte first), the signal processor's data memory
+// (4 KB), and memory (8 MB) before the list and after ours made it.
+// THEIRS gets memory after angrylion made each list. The rasteriser
+// keeps its own state (modes, texture memory, the ninth bits) from list
+// to list, as ours does; memory before each list is ours.
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "n64video.h"
+#include "parallel.h"
+
+#define SIZE 0x800000
+static uint8_t rdram[SIZE], dmem[0x1000], before[SIZE], after[SIZE];
+static uint32_t dp[DP_NUM_REG], vi[VI_NUM_REG], mi_intr;
+static uint32_t *dp_ptr[DP_NUM_REG], *vi_ptr[VI_NUM_REG];
+
+void msg_error(const char *e, ...) { va_list a; va_start(a, e); vfprintf(stderr, e, a); va_end(a); fputc('\n', stderr); exit(2); }
+void msg_warning(const char *e, ...) { va_list a; va_start(a, e); vfprintf(stderr, e, a); va_end(a); fputc('\n', stderr); }
+void msg_debug(const char *e, ...) { (void)e; }
+void parallel_init(uint32_t n, bool b) { (void)n; (void)b; }
+void parallel_run(void task(uint32_t)) { task(0); }
+uint32_t parallel_num_workers(void) { return 1; }
+void parallel_close(void) {}
+static void interrupt(void) {}
+
+// (The rasteriser has memory as the host's 32-bit words.)
+static void words(uint8_t *to, const uint8_t *from, size_t n) {
+    for (size_t i = 0; i < n; i += 4) { to[i] = from[i + 3]; to[i + 1] = from[i + 2]; to[i + 2] = from[i + 1]; to[i + 3] = from[i]; }
+}
+
+int main(int argc, char **argv) {
+    if (argc < 3) { fprintf(stderr, "usage: angrylion_oracle TRACE THEIRS\n"); return 1; }
+    FILE *in = fopen(argv[1], "rb"), *out = fopen(argv[2], "wb");
+    char magic[5];
+    if (!in || !out || fread(magic, 1, 5, in) != 5 || memcmp(magic, "DPTR1", 5)) { fprintf(stderr, "not a trace\n"); return 1; }
+    for (int i = 0; i < DP_NUM_REG; i++) dp_ptr[i] = &dp[i];
+    for (int i = 0; i < VI_NUM_REG; i++) vi_ptr[i] = &vi[i];
+    struct n64video_config config;
+    n64video_config_init(&config);
+    config.gfx.rdram = rdram; config.gfx.rdram_size = SIZE; config.gfx.dmem = dmem;
+    config.gfx.vi_reg = vi_ptr; config.gfx.dp_reg = dp_ptr; config.gfx.mi_intr_reg = &mi_intr; config.gfx.mi_intr_cb = interrupt;
+    config.parallel = false; config.num_workers = 1;
+    n64video_init(&config);
+    uint32_t regs[4];
+    static uint8_t raw[0x1000];
+    for (int list = 0; fread(regs, 4, 4, in) == 4; list++) {
+        if (fread(raw, 1, sizeof raw, in) != sizeof raw || fread(before, 1, SIZE, in) != SIZE || fread(after, 1, SIZE, in) != SIZE) { fprintf(stderr, "a list cut short\n"); return 1; }
+        words(rdram, before, SIZE);
+        words(dmem, raw, sizeof raw);
+        dp[DP_START] = regs[0]; dp[DP_END] = regs[1]; dp[DP_CURRENT] = regs[2]; dp[DP_STATUS] = regs[3];
+        n64video_process_list();
+        words(before, rdram, SIZE);
+        size_t differ = 0, first = 0, last = 0;
+        for (size_t i = 0; i < SIZE; i++) if (before[i] != after[i]) { if (!differ) first = i; last = i; differ++; }
+        printf("list %d (%06x to %06x): %zu bytes of memory differ", list, regs[2], regs[1], differ);
+        if (differ) printf(" (%06zx to %06zx)", first, last);
+        printf("\n");
+        fwrite(before, 1, SIZE, out);
+    }
+    return 0;
+}

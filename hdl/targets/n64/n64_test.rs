@@ -166,18 +166,14 @@ fn krom() {
         // ares and the tests ares is held to on the console, does not give: an accumulator cleared or
         // added to where here the numbers have no instruction. Reported, not counted either way.)
         let disputed = ["RSPCP2V073", "RSPCP2VACC", "RSPCP2VEXTN", "RSPCP2VEXTQ", "RSPCP2VEXTT", "RSPCP2VSAC"].contains(&name.as_str());
-        // (Pictures of things that move are of one moment, not known; and one test draws 8-bit dots
-        // into a picture shown as 16-bit ones, which copy mode here does not.)
-        if name.starts_with("Rotate") || name.starts_with("Cube") {
-            println!("{name}: left out (it moves: its picture is of a moment not known)");
-            continue;
-        }
-        if name.contains("YUV") {
-            println!("{name}: left out (YUV textures are not described)");
-            continue;
-        }
-        if name == "InternalPalette" {
-            println!("{name}: left out (copy mode into an 8-bit picture is not described)");
+        // (Pictures of things that move are of one moment, not known; and two kinds of test are of
+        // what is not described. They are still run where their lists are traced for the oracle.)
+        let left = if name.starts_with("Rotate") || name.starts_with("Cube") { Some("it moves: its picture is of a moment not known") }
+            else if name.contains("YUV") { Some("YUV textures are not described") }
+            else if name == "InternalPalette" { Some("copy mode into an 8-bit picture is not described") }
+            else { None };
+        if let (Some(why), None) = (left, std::env::var_os("KROM_TRACE")) {
+            println!("{name}: left out ({why})");
             continue;
         }
         // (And one walks memory's own registers, which are not described.)
@@ -188,7 +184,36 @@ fn krom() {
         let mut sys = boot(&rom);
         // (The test of the vertical interrupt counts seconds, sixty interrupts each, and its picture
         // was taken in the ninth.)
-        sys.run_until(if name == "InterruptVI" { 796_875_000 } else { 40_000_000 }, |_| false).unwrap();
+        let steps = if name == "InterruptVI" { 796_875_000 } else { 40_000_000 };
+        // (`KROM_TRACE`: the display processor's lists written there for an oracle
+        // (`research/n64/oracle`): for each, its registers, the signal processor's data memory, and
+        // memory when the list's start was written and when the list was done. The first few of a test.)
+        if let Some(d) = std::env::var_os("KROM_TRACE") {
+            let mut out: Vec<u8> = b"DPTR1".to_vec();
+            let mut before: Option<(Vec<u8>, Vec<u8>)> = None;
+            let mut lists = 0;
+            sys.run_until(steps, |s| {
+                let b = s.board();
+                if lists < 4 && before.is_none() && b.dp.start_valid {
+                    before = Some((b.sp.dmem.clone(), b.rdram.cells.clone()));
+                } else if before.is_some() && !b.dp.start_valid && !b.dp.asked && b.dp.current == b.dp.end {
+                    let (dmem, memory) = before.take().unwrap();
+                    for r in [b.dp.start, b.dp.end, b.dp.start, if b.dp.xbus { 1 } else { 0 }] { out.extend(r.to_le_bytes()); }
+                    out.extend(&dmem);
+                    out.extend(&memory);
+                    out.extend(&b.rdram.cells);
+                    lists += 1;
+                }
+                false
+            }).unwrap();
+            if lists > 0 { std::fs::write(std::path::Path::new(&d).join(format!("{name}.dptrace")), &out).unwrap(); }
+        } else {
+            sys.run_until(steps, |_| false).unwrap();
+        }
+        if let Some(why) = left {
+            println!("{name}: left out ({why}); traced");
+            continue;
+        }
         let (width, lines, got, window) = picture(&mut sys, h);
         let _ = w;
         // (`KROM_SHOTS`: each picture written there, as red, green and blue bytes.)

@@ -378,6 +378,7 @@ component N64Dp {
         mem de: [i32; 8];
         mem dy: [i32; 8];
         mem cur: [i32; 8];
+        mem inc: [i32; 8];
         state flipped: bool = false;
         state tile_now: u32 = 0;
         state dz_pix: i32 = 0;
@@ -388,6 +389,40 @@ component N64Dp {
         mem comb: [i32; 4];
         mem dot: [i32; 4];
         mem held: [i32; 4];
+        /// The texel of the dot after (the combiner's "texel 1" in one
+        /// cycle); the combiner's colour at its full 17 bits and its A input;
+        /// the blender's result; the first blend of two cycles; and what
+        /// memory holds a dot on.
+        mem next: [i32; 4];
+        mem tex_out: [i32; 4];
+        mem wide: [i32; 4];
+        mem bypass: [i32; 4];
+        mem out: [i32; 4];
+        mem mixed: [i32; 4];
+        mem ahead: [i32; 4];
+        /// The chroma key's width, centre and scale, a colour each.
+        mem key_w: [i32; 4];
+        mem key_c: [i32; 4];
+        mem key_s: [i32; 4];
+        state rseed: u32 = 3;
+        state noise: i32 = 0;
+        state cdith: i32 = 7;
+        state adith: i32 = 0;
+        state lod_frac: i32 = 0xFF;
+        state cvg_now: i32 = 0;
+        state memcvg: i32 = 7;
+        state blend_on: bool = false;
+        state prewrap: bool = false;
+        state shade_alpha: i32 = 0;
+        state off_x: i32 = 0;
+        state off_y: i32 = 0;
+        state shift_a: i32 = 0;
+        state shift_b: i32 = 0;
+        state past_a: i32 = 0;
+        state past_b: i32 = 0;
+        /// A load of a palette over more than a line stops the processor
+        /// for good (until it is reset): nothing is drawn after.
+        state crashed: bool = false;
         mem fetched: [i32; 4];
         /// The four texels about a coordinate, and four places in texture memory.
         mem quad: [i32; 16];
@@ -529,7 +564,7 @@ component N64Dp {
                             let deh: i32 = de[q] & -512;
                             let dyh: i32 = dy[q] & -512;
                             let diff: i32 = if offset { deh - (deh >> 2) - dyh + (dyh >> 2) } else { 0 };
-                            let dxh: i32 = if copy && q >= 4 && q < 7 { 0 } else { dx[q] >> 8 };
+                            let dxh: i32 = if copy { 0 } else { (dx[q] >> 8) & -2 };
                             span_at[j * 8 + (q as u32)] = (((val[q] >> 9) << 9) + diff - xfrac * dxh) & -1024;
                         }
                     }
@@ -555,15 +590,18 @@ component N64Dp {
         // coverage, no blending.
         fn fill_dot(at: u32) {
             if ci_size == 2 {
-                let v: u16 = if (at & 1) == 1 { fill_color as u16 } else { (fill_color >> 16) as u16 };
-                wr16(ci_addr + at * 2, v);
-                hidden[((ci_addr + at * 2) >> 1) & 0x3FFFFF] = if v[0] == 1 { 3 } else { 0 };
+                let i: u32 = (ci_addr >> 1) + at;
+                let v: u16 = if (i & 1) == 1 { fill_color as u16 } else { (fill_color >> 16) as u16 };
+                wr16(i << 1, v);
+                hid_set(i, if v[0] == 1 { 3 } else { 0 });
             } else if ci_size == 3 {
-                wr32(ci_addr + at * 4, fill_color);
-                hidden[((ci_addr + at * 4) >> 1) & 0x3FFFFF] = if fill_color[16] == 1 { 3 } else { 0 };
-                hidden[(((ci_addr + at * 4) >> 1) + 1) & 0x3FFFFF] = if fill_color[0] == 1 { 3 } else { 0 };
+                let i: u32 = (ci_addr >> 2) + at;
+                wr32(i << 2, fill_color);
+                hid_set(i << 1, if fill_color[16] == 1 { 3 } else { 0 });
+                hid_set((i << 1) + 1, if fill_color[0] == 1 { 3 } else { 0 });
             } else if ci_size == 1 {
-                wr8(ci_addr + at, (fill_color >> (((at & 3) ^ 3) << 3)) as u8);
+                let a: u32 = ci_addr + at;
+                wr8(a, (fill_color >> (((a & 3) ^ 3) << 3)) as u8);
             }
         }
         fn fill_spans() {
@@ -799,11 +837,11 @@ component N64Dp {
                     let up = if c < 2 { upper_rg } else { upper };
                     if weigh {
                         if mode(44) && sf == 16 && tfrac == 16 {
-                            texel[c] = (e + ((((b + d) << 6) - (e << 7) + ((~e + a) << 6) + 0xC0) >> 8)) & 0x1FF;
+                            tex_out[c] = (e + ((((b + d) << 6) - (e << 7) + ((~e + a) << 6) + 0xC0) >> 8)) & 0x1FF;
                         } else if up {
-                            texel[c] = (e + (((32 - sf) * (d - e) + (32 - tfrac) * (b - e) + 16) >> 5)) & 0x1FF;
+                            tex_out[c] = (e + (((32 - sf) * (d - e) + (32 - tfrac) * (b - e) + 16) >> 5)) & 0x1FF;
                         } else {
-                            texel[c] = (a + ((sf * (b - a) + tfrac * (d - a) + 16) >> 5)) & 0x1FF;
+                            tex_out[c] = (a + ((sf * (b - a) + tfrac * (d - a) + 16) >> 5)) & 0x1FF;
                         }
                     }
                 }
@@ -813,61 +851,166 @@ component N64Dp {
                     let y: i32 = if upper { quad[14] } else { quad[2] };
                     let u: i32 = if upper_rg { quad[12] } else { quad[0] };
                     let v: i32 = if upper_rg { quad[13] } else { quad[1] };
-                    texel[0] = (y + ((k0 * v + 0x80) >> 8)) & 0x1FF;
-                    texel[1] = (y + ((k1 * u + k2 * v + 0x80) >> 8)) & 0x1FF;
-                    texel[2] = (y + ((k3 * u + 0x80) >> 8)) & 0x1FF;
-                    texel[3] = y & 0x1FF;
+                    tex_out[0] = (y + ((k0 * v + 0x80) >> 8)) & 0x1FF;
+                    tex_out[1] = (y + ((k1 * u + k2 * v + 0x80) >> 8)) & 0x1FF;
+                    tex_out[2] = (y + ((k3 * u + 0x80) >> 8)) & 0x1FF;
+                    tex_out[3] = y & 0x1FF;
                 }
             } else {
                 let s0 = masked(s, tf(tn, 4, 4), tf(tn, 8, 1) == 1);
                 let t0 = masked(t, tf(tn, 14, 4), tf(tn, 18, 1) == 1);
                 fetch(tn, s0, t0 & 0xFF, s0);
                 if weigh {
-                    texel[0] = fetched[0] & 0x1FF; texel[1] = fetched[1] & 0x1FF; texel[2] = fetched[2]; texel[3] = fetched[3];
+                    tex_out[0] = fetched[0] & 0x1FF; tex_out[1] = fetched[1] & 0x1FF; tex_out[2] = fetched[2]; tex_out[3] = fetched[3];
                 } else {
-                    texel[0] = (fetched[2] + ((k0 * fetched[1] + 0x80) >> 8)) & 0x1FF;
-                    texel[1] = (fetched[2] + ((k1 * fetched[0] + k2 * fetched[1] + 0x80) >> 8)) & 0x1FF;
-                    texel[2] = (fetched[2] + ((k3 * fetched[0] + 0x80) >> 8)) & 0x1FF;
-                    texel[3] = fetched[2] & 0x1FF;
+                    tex_out[0] = (fetched[2] + ((k0 * fetched[1] + 0x80) >> 8)) & 0x1FF;
+                    tex_out[1] = (fetched[2] + ((k1 * fetched[0] + k2 * fetched[1] + 0x80) >> 8)) & 0x1FF;
+                    tex_out[2] = (fetched[2] + ((k3 * fetched[0] + 0x80) >> 8)) & 0x1FF;
+                    tex_out[3] = fetched[2] & 0x1FF;
                 }
             }
         }
 
         // -- a dot --------------------------------------------------------------------
         fn chan(c: u32, ch: u2) -> i32 { return ((c >> (24 - 8 * (ch as u32))) & 0xFF) as i32; }
+        /// What stands for the chip's noise: the oracle's own generator, so
+        /// that the two can be held together where a mode draws on it
+        /// (noise in the combiner, noise for dither, a random threshold
+        /// for the alpha compare). The console's is not this.
+        fn random() -> i32 {
+            rseed = (((rseed as u64) * 0x343FD + 0x269EC3) & 0xFFFFFFFF) as u32;
+            return ((rseed >> 16) & 0x7FFF) as i32;
+        }
+        /// Memory's ninth bits for a 16-bit word: as last written by the
+        /// display processor, or, where it has not written, both as the
+        /// word's low bit (which is how they are found after the main
+        /// processor's writes).
+        fn hid(i: u32, word: i32) -> i32 {
+            let h = hidden[i & 0x3FFFFF];
+            return if h == 0 { if (word & 1) == 1 { 3 } else { 0 } } else { (h & 3) as i32 };
+        }
+        fn hid_set(i: u32, v: i32) { hidden[i & 0x3FFFFF] = ((v & 3) | 4) as u8; }
         /// The combiner's inputs, by number: the six every place has, and
         /// each place's own.
         fn common(sel: i32, ch: u2) -> i32 {
-            return match sel { 0 => comb[ch], 1 => texel[ch], 2 => texel[ch], 3 => chan(prim_color, ch), 4 => shade[ch], _ => chan(env_color, ch) };
+            return match sel { 0 => comb[ch], 1 => texel[ch], 2 => next[ch], 3 => chan(prim_color, ch), 4 => shade[ch], _ => chan(env_color, ch) };
         }
         fn mul_in(sel: i32, ch: u2) -> i32 {
             if sel <= 5 { return common(sel, ch); }
-            return match sel { 7 => comb[3], 8 => texel[3], 9 => texel[3], 10 => chan(prim_color, 3), 11 => shade[3], 12 => chan(env_color, 3), 13 => 0xFF, 14 => prim_lod as i32, 15 => k5, _ => 0 };
+            return match sel { 6 => key_s[ch], 7 => comb[3], 8 => texel[3], 9 => next[3], 10 => chan(prim_color, 3), 11 => shade[3], 12 => chan(env_color, 3), 13 => lod_frac, 14 => prim_lod as i32, 15 => k5, _ => 0 };
         }
         fn alpha_in(sel: i32) -> i32 {
-            return match sel { 0 => comb[3], 1 => texel[3], 2 => texel[3], 3 => chan(prim_color, 3), 4 => shade[3], 5 => chan(env_color, 3), 6 => 0x100, _ => 0 };
+            return match sel { 0 => comb[3], 1 => texel[3], 2 => next[3], 3 => chan(prim_color, 3), 4 => shade[3], 5 => chan(env_color, 3), 6 => 0x100, _ => 0 };
         }
         fn nine(v: i32) -> u9 { return (v & 0x1FF) as u9; }
-        /// The combiner (the second cycle's settings, which one-cycle mode
-        /// goes by): (A - B) * C + D for the colour and for alpha, into
-        /// `dot`; and alpha as the blender will see it.
-        fn combine_dot() {
-            let sa = ((combine >> 37) & 15) as i32;
-            let mu = ((combine >> 32) & 31) as i32;
-            let sb = ((combine >> 24) & 15) as i32;
-            let ad = ((combine >> 6) & 7) as i32;
+        fn sub_a_in(sel: i32, ch: u2) -> i32 { return if sel <= 5 { common(sel, ch) } else if sel == 6 { 0x100 } else if sel == 7 { noise } else { 0 }; }
+        /// A cycle of the combiner (`second`: the second's settings, which
+        /// one-cycle mode goes by): (A - B) * C + D for the colour, kept to
+        /// 17 bits in `wide` (the chroma key wants them), and for alpha.
+        fn combine_cycle(second: bool) {
+            let sa = (if second { combine >> 37 } else { combine >> 52 }) as i32 & 15;
+            let mu = (if second { combine >> 32 } else { combine >> 47 }) as i32 & 31;
+            let sb = (if second { combine >> 24 } else { combine >> 28 }) as i32 & 15;
+            let ad = (if second { combine >> 6 } else { combine >> 15 }) as i32 & 7;
             for c in 0..3 {
-                let a: i32 = if sa <= 5 { common(sa, c as u2) } else if sa == 6 { 0x100 } else { 0 };
-                let b: i32 = if sb <= 5 { common(sb, c as u2) } else if sb == 7 { k4 } else { 0 };
-                let m: i32 = mul_in(mu, c as u2);
+                let a: i32 = sub_a_in(sa, c as u2);
+                let b: i32 = if sb <= 5 { common(sb, c as u2) } else if sb == 6 { key_c[c as u2] } else if sb == 7 { k4 } else { 0 };
+                let m: i32 = mul_in(mu, c as u2) & 0x1FF;
                 let d: i32 = if ad <= 5 { common(ad, c as u2) } else if ad == 6 { 0x100 } else { 0 };
-                held[c] = RdpCombine(nine(a), nine(b), nine(m), nine(d)) as i32;
+                let ms: i32 = if (m & 0x100) != 0 { m - 0x200 } else { m };
+                wide[c] = ((RdpExtend(nine(a)) - RdpExtend(nine(b))) * ms + (RdpExtend(nine(d)) << 8) + 0x80) & 0x1FFFF;
+                bypass[c] = a;
             }
-            let am = ((combine >> 18) & 7) as i32;
-            let m: i32 = if am == 0 { 0xFF } else if am == 6 { prim_lod as i32 } else if am == 7 { 0 } else { alpha_in(am) };
-            held[3] = RdpCombine(nine(alpha_in(((combine >> 21) & 7) as i32)), nine(alpha_in(((combine >> 3) & 7) as i32)), nine(m), nine(alpha_in((combine & 7) as i32))) as i32;
-            for c in 0..4 { comb[c] = held[c]; dot[c] = RdpClamp(nine(held[c])) as i32; }
+            let asa = (if second { combine >> 21 } else { combine >> 44 }) as i32 & 7;
+            let am = (if second { combine >> 18 } else { combine >> 41 }) as i32 & 7;
+            let asb = (if second { combine >> 3 } else { combine >> 12 }) as i32 & 7;
+            let aad = (if second { combine } else { combine >> 9 }) as i32 & 7;
+            let m: i32 = if am == 0 { lod_frac } else if am == 6 { prim_lod as i32 } else if am == 7 { 0 } else { alpha_in(am) };
+            wide[3] = RdpCombine(nine(alpha_in(asa)), nine(alpha_in(asb)), nine(m), nine(alpha_in(aad))) as i32;
+        }
+        /// The combiner's last cycle made the dot: its colour (the combined
+        /// one clamped; or, with the chroma key, the A input, and alpha by
+        /// how near the key the combined colour is), its alpha (by
+        /// coverage where asked, else with the dither's seed), and the
+        /// coverage (by alpha where asked).
+        fn finish_dot() {
+            let mut key_alpha: i32 = 255;
+            if mode(40) {
+                for c in 0..3 {
+                    let mut k: i32 = (wide[c] << 15) >> 15;
+                    if k > 0 { k = if (k & 15) == 8 { 16 - k } else { 0 - k }; }
+                    k = (key_w[c as u2] << 4) + k;
+                    if k < key_alpha { key_alpha = k; }
+                }
+                if key_alpha < 0 { key_alpha = 0; }
+            }
+            for c in 0..3 {
+                comb[c] = wide[c] >> 8;
+                dot[c] = RdpClamp(nine(if mode(40) { bypass[c] } else { comb[c] })) as i32;
+            }
+            comb[3] = wide[3];
+            dot[3] = RdpClamp(nine(comb[3])) as i32;
             if dot[3] == 0xFF { dot[3] = 0x100; }
+            let scaled: i32 = (dot[3] * cvg_now + 4) >> 3;
+            if mode(12) { cvg_now = (scaled >> 5) & 15; }
+            if !mode(13) {
+                if mode(40) { dot[3] = key_alpha; }
+                else { dot[3] = dot[3] + adith; if (dot[3] & 0x100) != 0 { dot[3] = 0xFF; } }
+            } else {
+                dot[3] = if mode(12) { scaled } else { cvg_now << 5 };
+                if dot[3] > 0xFF { dot[3] = 0xFF; }
+            }
+            shade_alpha = shade[3] + adith;
+            if (shade_alpha & 0x100) != 0 { shade_alpha = 0xFF; }
+        }
+        /// The dither for a dot: for colour and for alpha, by the mode's two
+        /// choices (a 4-by-4 pattern of either kind, noise, or none).
+        fn dither(x: i32, y: i32) {
+            let rgb = ((modes >> 38) & 3) as u8;
+            let alpha = ((modes >> 36) & 3) as u8;
+            let uses_noise = alpha == 2 || (((combine >> 37) & 15) == 7) || (cycle_type() == 1 && ((combine >> 52) & 15) == 7);
+            if !uses_noise && rgb == 3 && alpha == 3 { return; }
+            if uses_noise { noise = ((random() & 7) << 6) | 0x20; }
+            let magic: [u8; 16] = [0, 6, 1, 7, 4, 2, 5, 3, 3, 5, 2, 4, 7, 1, 6, 0];
+            let bayer: [u8; 16] = [0, 4, 1, 5, 4, 0, 5, 1, 3, 7, 2, 6, 7, 3, 6, 2];
+            let yy: i32 = if sc_field { y >> 1 } else { y };
+            let i: u4 = (((yy & 3) << 2) | (x & 3)) as u4;
+            // (The pattern alpha goes by: colour's own, or the other where colour has none.)
+            let base: i32 = if rgb == 1 || rgb == 3 { bayer[i] as i32 } else { magic[i] as i32 };
+            cdith = if rgb == 2 { random() } else if rgb == 3 { 7 } else { base };
+            adith = if alpha == 0 { base } else if alpha == 1 { (~base) & 7 } else if alpha == 2 { (noise >> 6) & 7 } else { 0 };
+        }
+        /// Where a dot's shade and depth are taken when it is only partly
+        /// covered: at the first covered point of its first covered quarter
+        /// line, which coverage's eight bits say.
+        fn offsets(mask: u8) {
+            let m: i32 = (mask as i32 & 5) | ((mask as i32 & 0x5A) << 4) | ((mask as i32 & 0xA0) << 8);
+            let ys: [u8; 16] = [0, 0, 1, 0, 2, 0, 1, 0, 3, 0, 1, 0, 2, 0, 1, 0];
+            let xs: [u8; 16] = [0, 3, 2, 2, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+            let mut rows: u4 = 0;
+            for k in 0..4 { if (m & (0xF000 >> (4 * (k as u5)))) != 0 { rows = rows | ((1 as u4) << (k as u2)); } }
+            off_y = ys[rows] as i32;
+            off_x = xs[(((m & (0xF000 >> ((off_y << 2) as u5))) >> (((off_y ^ 3) << 2) as u5)) & 15) as u4] as i32;
+        }
+        /// The shade for the dot at `cur`, into `shade`.
+        fn shade_dot(cvg: i32) {
+            for c in 0..4 {
+                let v: i32 = cur[c] >> 14;
+                let cd: i32 = ((((dx[c] & -32) >> 14) << 19) >> 19);
+                let dyc: i32 = (((dy[c] >> 14) << 19) >> 19);
+                let r: i32 = if cvg == 8 { v >> 2 } else { ((v << 2) + off_x * cd + off_y * dyc) >> 4 };
+                shade[c] = RdpClamp(nine(r)) as i32;
+            }
+        }
+        /// And its depth: 18 bits, held at the ends of the range.
+        fn depth_dot(cvg: i32) -> i32 {
+            let v: i32 = (cur[7] >> 10) & 0x3FFFFF;
+            let flat = mode(2);
+            let cd: i32 = if flat { 0 } else { ((dx[7] >> 10) << 10) >> 10 };
+            let dyc: i32 = if flat { 0 } else { ((dy[7] >> 10) << 10) >> 10 };
+            let z: i32 = if cvg == 8 { v >> 3 } else { ((v << 2) + off_x * cd + off_y * dyc) >> 5 };
+            let top: i32 = (z >> 17) & 3;
+            return if top == 2 { 0x3FFFF } else if top == 3 { 0 } else { z & 0x3FFFF };
         }
         /// Depth, 18 bits, as memory packs it into 14 (and back).
         fn z_pack(z: i32) -> i32 {
@@ -880,108 +1023,200 @@ component N64Dp {
             let e: i32 = (v >> 11) & 7;
             let shift: i32 = if e >= 6 { 0 } else { 6 - e };
             let add: i32 = match e { 0 => 0, 1 => 0x20000, 2 => 0x30000, 3 => 0x38000, 4 => 0x3C000, 5 => 0x3E000, 6 => 0x3F000, _ => 0x3F800 };
-            return ((v & 0x7FF) << (shift as u5)) + add;
+            return (((v & 0x7FF) << (shift as u5)) + add) & 0x3FFFF;
         }
-        /// One dot of a one-cycle span: `at` its place in the picture, `mask`
-        /// its coverage's eight points, `z` its depth (18 bits).
-        fn draw_dot(x: i32, y: i32, at: u32, mask: u8, z: i32) {
-            let mut cvg: i32 = popcount(mask) as i32;
-            if cvg == 0 { return; }
-            combine_dot();
-            // (Coverage by alpha, and alpha from coverage, where asked.)
-            let scaled: i32 = (dot[3] * cvg + 4) >> 3;
-            if mode(12) { cvg = (scaled >> 5) & 15; }
-            if mode(13) { dot[3] = if mode(12) { scaled } else { cvg << 5 }; if dot[3] > 0xFF { dot[3] = 0xFF; } }
-            else if (dot[3] & 0x100) != 0 { dot[3] = 0xFF; }
-            // What memory holds, and its coverage.
-            let deep = ci_size == 3;
-            let fa: u32 = ci_addr + (if deep { at * 4 } else { at * 2 });
-            let mut memcvg: i32 = 7;
-            if deep {
-                let v = rd32(fa);
-                held[0] = (v >> 24) as i32; held[1] = ((v >> 16) & 0xFF) as i32; held[2] = ((v >> 8) & 0xFF) as i32;
-                if mode(6) { memcvg = ((v >> 5) & 7) as i32; }
-            } else {
-                let v = rd16(fa) as i32;
-                held[0] = (v >> 8) & 0xF8; held[1] = (v & 0x7C0) >> 3; held[2] = (v & 0x3E) << 2;
-                if mode(6) { memcvg = ((v & 1) << 2) | (hidden[(fa >> 1) & 0x3FFFFF] as i32); }
-            }
-            held[3] = memcvg << 5;
-            // Depth.
-            let overflow = ((memcvg + cvg) & 8) != 0;
-            let mut blend = mode(14) || (!overflow && mode(3));
-            let za: u32 = zi_addr + at * 2;
-            let dz_enc: i32 = if (dz_pix & 0xFFFF) == 0 { 0 } else { 15 - (clz((dz_pix & 0xFFFF) as u16) as i32) };
-            if mode(4) {
-                let zv: i32 = rd16(za) as i32;
-                let oz: i32 = z_unpack(zv >> 2);
-                let raw: i32 = ((zv & 3) << 2) | (hidden[(za >> 1) & 0x3FFFFF] as i32);
-                let dzmem: i32 = 1 << (raw as u5);
-                let dznew: i32 = (if dzmem > dz_pix { dzmem } else { dz_pix }) << 3;
-                let farther = (z + dznew) >= oz;
-                blend = mode(14) || (!overflow && mode(3) && farther);
-                let infront = z < oz;
-                let nearer = (z - dznew) <= oz;
-                let most = oz == 0x3FFFF;
-                let zmode = ((modes >> 10) & 3) as u8;
-                let pass = if zmode == 0 { most || (if overflow { infront } else { nearer }) }
-                    else if zmode == 1 { most || (if overflow { infront } else { nearer }) }
-                    else if zmode == 2 { infront || most }
-                    else { farther && nearer && !most };
-                if !pass { return; }
-            }
-            // The alpha compare, and whether the dot counts at all.
-            if mode(0) && dot[3] < chan(blend_color, 3) { return; }
-            if (if mode(3) { cvg == 0 } else { (mask & 0x80) == 0 }) { return; }
-            // The blender: P by A and M by B (the first cycle's choices).
-            let mut out_r: i32 = 0; let mut out_g: i32 = 0; let mut out_b: i32 = 0;
-            let p = ((modes >> 30) & 3) as u8;
-            let a_sel = ((modes >> 26) & 3) as u8;
-            let m_sel = ((modes >> 22) & 3) as u8;
-            let b_sel = ((modes >> 18) & 3) as u8;
-            let aw: i32 = if a_sel == 0 { dot[3] } else if a_sel == 1 { chan(fog_color, 3) } else if a_sel == 2 { shade[3] } else { 0 };
-            let bw: i32 = if b_sel == 0 { (~aw) & 0xFF } else if b_sel == 1 { held[3] } else if b_sel == 2 { 0xFF } else { 0 };
-            let whole = b_sel == 0 && a_sel == 0 && dot[3] >= 0xFF;
-            for c in 0..3 {
-                let pv: i32 = if p == 0 { dot[c] } else if p == 1 { held[c] } else if p == 2 { chan(blend_color, c as u2) } else { chan(fog_color, c as u2) };
-                let mv: i32 = if m_sel == 0 { dot[c] } else if m_sel == 1 { held[c] } else if m_sel == 2 { chan(blend_color, c as u2) } else { chan(fog_color, c as u2) };
-                let mut v: i32 = pv;
-                if mode(7) && !overflow { v = mv; }
-                else if blend && !whole {
-                    let a1: i32 = aw >> 3;
-                    let b1: i32 = (bw >> 3) + 1;
-                    let sum: i32 = pv * a1 + mv * b1;
-                    v = if mode(14) { (sum >> 5) & 0xFF } else { let d: i32 = (a1 & -4) + ((bw >> 3) & -4) + 4; let r: i32 = sum / d; if r > 255 { 255 } else { r } };
+        /// A depth step as its power of two's number.
+        fn dz_number(v: i32) -> i32 {
+            return (if (v & 0xFF00) != 0 { 8 } else { 0 }) | (if (v & 0xF0F0) != 0 { 4 } else { 0 }) | (if (v & 0xCCCC) != 0 { 2 } else { 0 }) | (if (v & 0xAAAA) != 0 { 1 } else { 0 });
+        }
+        /// What memory holds at a dot, into `held` (or `ahead`, for the two-
+        /// cycle mode's look a dot on), with its coverage: only where the
+        /// mode reads the picture; else full coverage and the colour as it was.
+        fn read_dot(at: u32, early: bool) {
+            let mut c0: i32 = if early { ahead[0] } else { held[0] };
+            let mut c1: i32 = if early { ahead[1] } else { held[1] };
+            let mut c2: i32 = if early { ahead[2] } else { held[2] };
+            memcvg = 7;
+            if ci_size == 3 {
+                if mode(6) {
+                    let v = rd32(((ci_addr >> 2) + at) << 2);
+                    c0 = (v >> 24) as i32; c1 = ((v >> 16) & 0xFF) as i32; c2 = ((v >> 8) & 0xFF) as i32;
+                    memcvg = ((v >> 5) & 7) as i32;
                 }
-                if c == 0 { out_r = v; } else if c == 1 { out_g = v; } else { out_b = v; }
+            } else if ci_size == 2 {
+                if mode(6) {
+                    let i: u32 = (ci_addr >> 1) + at;
+                    let v = rd16(i << 1) as i32;
+                    if ci_format == 0 {
+                        c0 = (v >> 8) & 0xF8; c1 = (v & 0x7C0) >> 3; c2 = (v & 0x3E) << 2;
+                        memcvg = ((v & 1) << 2) | hid(i, v);
+                    } else { c0 = v >> 8; c1 = v >> 8; c2 = v >> 8; memcvg = (v >> 5) & 7; }
+                }
+            } else if ci_size == 1 {
+                if mode(6) { c0 = rd8(ci_addr + at) as i32; c1 = c0; c2 = c0; }
+            } else { c0 = 0; c1 = 0; c2 = 0; }
+            if early { ahead[0] = c0; ahead[1] = c1; ahead[2] = c2; ahead[3] = memcvg << 5; }
+            else { held[0] = c0; held[1] = c1; held[2] = c2; held[3] = memcvg << 5; }
+        }
+        /// The depth compare for a dot of depth `z`: whether it is to be
+        /// drawn; and with it whether the blender blends, whether coverage
+        /// wraps, and (where the blender weighs by memory's coverage) how
+        /// far its weights are shifted by the two depth steps.
+        fn depth_test(at: u32, z: i32) -> bool {
+            let overflow = ((memcvg + cvg_now) & 8) != 0;
+            prewrap = overflow;
+            let enc = dz_number(dz_pix);
+            if !mode(4) {
+                shift_a = 0;
+                shift_b = if enc < 11 { 4 } else { 15 - enc };
+                blend_on = mode(14) || (!overflow && mode(3));
+                return true;
             }
-            // Dither: a colour's low three bits rounded up where they pass the pattern's.
+            let i: u32 = (zi_addr >> 1) + at;
+            let zv: i32 = rd16(i << 1) as i32;
+            let oz: i32 = z_unpack(zv >> 2);
+            let raw: i32 = ((zv & 3) << 2) | hid(i, zv);
+            shift_a = if enc - raw < 0 { 0 } else if enc - raw > 4 { 4 } else { enc - raw };
+            shift_b = if raw - enc < 0 { 0 } else if raw - enc > 4 { 4 } else { raw - enc };
+            let mut dzmem: i32 = 1 << (raw as u5);
+            let mut coplanar = false;
+            let precision: i32 = (zv >> 13) & 15;
+            if precision < 3 {
+                if dzmem != 0x8000 {
+                    dzmem = dzmem << 1;
+                    if dzmem < (16 >> (precision as u5)) { dzmem = 16 >> (precision as u5); }
+                } else { coplanar = true; dzmem = 0xFFFF; }
+            }
+            let both: i32 = (dz_pix | dzmem) & 0xFFFF;
+            let whole: i32 = if both == 0 { 0 } else { 0x8000 >> (clz(both as u16) as u5) };
+            let dznew: i32 = whole << 3;
+            let farther = coplanar || (z + dznew) >= oz;
+            blend_on = mode(14) || (!overflow && mode(3) && farther);
+            let infront = z < oz;
+            let nearer = coplanar || (z - dznew) <= oz;
+            let most = oz == 0x3FFFF;
+            let zmode = ((modes >> 10) & 3) as u8;
+            if zmode == 0 { return most || (if overflow { infront } else { nearer }); }
+            if zmode == 1 {
+                if !infront || !farther || !overflow { return most || (if overflow { infront } else { nearer }); }
+                let e = dz_number(whole & 0xFFFF);
+                cvg_now = ((((oz >> (e as u5)) - (z >> (e as u5))) & 15) * cvg_now >> 3) & 15;
+                return true;
+            }
+            if zmode == 2 { return infront || most; }
+            return farther && nearer && !most;
+        }
+        /// The blender's divide, as the chip makes it: a quotient of eight
+        /// bits, a bit a step, each step adding the divisor or its inverse.
+        fn divide(d: i32, n: i32) -> i32 {
+            let inv: i32 = (~d) & 15;
+            let mut temp: i32 = inv + (n >> 8) + 1;
+            let mut ps: i32 = temp & 7;
+            let mut res: i32 = 0;
+            for k in 0..8 {
+                let bit: i32 = (n >> (7 - (k as u5))) & 1;
+                temp = if (res & (0x100 >> (k as u5))) != 0 { inv + (ps << 1) + bit + 1 } else { d + (ps << 1) + bit };
+                ps = temp & 7;
+                if (temp & 0x10) != 0 { res = res | (1 << (7 - (k as u5))); }
+            }
+            return res;
+        }
+        /// A cycle of the blender, into `out`: P by A and M by B, over 32
+        /// (or, where the mode does not force the blend, over their sum by
+        /// the divide). `second`: the second cycle's choices, whose P may be
+        /// what the first cycle blended. `past`: the first of two cycles,
+        /// which is never divided and goes by the shifts of the dot before.
+        fn blend_cycle(second: bool, past: bool) {
+            let o: u32 = if second { 2 } else { 0 };
+            let p = ((modes >> (30 - o)) & 3) as u8;
+            let a_sel = ((modes >> (26 - o)) & 3) as u8;
+            let m_sel = ((modes >> (22 - o)) & 3) as u8;
+            let b_sel = ((modes >> (18 - o)) & 3) as u8;
+            let aw: i32 = if a_sel == 0 { dot[3] } else if a_sel == 1 { chan(fog_color, 3) } else if a_sel == 2 { shade_alpha } else { 0 };
+            let bw: i32 = if b_sel == 0 { (~aw) & 0xFF } else if b_sel == 1 { held[3] } else if b_sel == 2 { 0xFF } else { 0 };
+            let mut a1: i32 = aw >> 3;
+            let mut b1: i32 = bw >> 3;
+            if b_sel == 1 {
+                a1 = (a1 >> ((if past { past_a } else { shift_a }) as u5)) & 0x3C;
+                b1 = (b1 >> ((if past { past_b } else { shift_b }) as u5)) | 3;
+            }
+            for c in 0..3 {
+                let pv: i32 = if p == 0 { if second { mixed[c] } else { dot[c] } } else if p == 1 { held[c] } else if p == 2 { chan(blend_color, c as u2) } else { chan(fog_color, c as u2) };
+                let mv: i32 = if m_sel == 0 { if second { mixed[c] } else { dot[c] } } else if m_sel == 1 { held[c] } else if m_sel == 2 { chan(blend_color, c as u2) } else { chan(fog_color, c as u2) };
+                let sum: i32 = pv * a1 + mv * (b1 + 1);
+                out[c] = if mode(14) || past { (sum >> 5) & 0xFF } else { divide((((a1 & -4) + (b1 & -4) + 4) >> 2) & 15, (sum >> 2) & 0x7FF) };
+            }
+        }
+        /// The last cycle of the blender for a dot that is drawn, into `out`:
+        /// the blend, or P alone where nothing is to be blended (or alpha is
+        /// whole and the weights are alpha and its inverse), or M where the
+        /// mode keeps colour to dots whose coverage wraps; then the dither.
+        fn blend_dot(second: bool) {
+            let o: u32 = if second { 2 } else { 0 };
+            let p = ((modes >> (30 - o)) & 3) as u8;
+            let m_sel = ((modes >> (22 - o)) & 3) as u8;
+            let whole = ((modes >> (18 - o)) & 3) == 0 && ((modes >> (26 - o)) & 3) == 0 && dot[3] >= 0xFF;
+            if mode(7) && !prewrap {
+                for c in 0..3 { out[c] = if m_sel == 0 { if second { mixed[c] } else { dot[c] } } else if m_sel == 1 { held[c] } else if m_sel == 2 { chan(blend_color, c as u2) } else { chan(fog_color, c as u2) }; }
+            } else if !blend_on || whole {
+                for c in 0..3 { out[c] = if p == 0 { if second { mixed[c] } else { dot[c] } } else if p == 1 { held[c] } else if p == 2 { chan(blend_color, c as u2) } else { chan(fog_color, c as u2) }; }
+            } else { blend_cycle(second, false); }
             let dsel = ((modes >> 38) & 3) as u8;
             if dsel != 3 {
-                let magic: [u8; 16] = [0, 6, 1, 7, 4, 2, 5, 3, 3, 5, 2, 4, 7, 1, 6, 0];
-                let bayer: [u8; 16] = [0, 4, 1, 5, 4, 0, 5, 1, 3, 7, 2, 6, 7, 3, 6, 2];
-                let i: u4 = (((y & 3) << 2) | (x & 3)) as u4;
-                let d: i32 = if dsel == 0 { magic[i] as i32 } else if dsel == 1 { bayer[i] as i32 } else { 7 };
-                if (out_r & 7) > d { out_r = if out_r > 247 { 255 } else { (out_r & 0xF8) + 8 }; }
-                if (out_g & 7) > d { out_g = if out_g > 247 { 255 } else { (out_g & 0xF8) + 8 }; }
-                if (out_b & 7) > d { out_b = if out_b > 247 { 255 } else { (out_b & 0xF8) + 8 }; }
+                for c in 0..3 {
+                    let d: i32 = if dsel == 2 { (cdith >> (3 * (c as u5))) & 7 } else { cdith };
+                    if (out[c] & 7) > d { out[c] = if out[c] > 247 { 255 } else { (out[c] & 0xF8) + 8 }; }
+                }
             }
-            // The coverage kept, and the dot written.
+        }
+        /// The dot written, with the coverage to keep beside it.
+        fn write_dot(at: u32) {
             let cd = ((modes >> 8) & 3) as u8;
-            let mut keep: i32 = if cd == 0 { if blend { cvg + memcvg } else { cvg - 1 } } else if cd == 1 { (cvg + memcvg) & 7 } else if cd == 2 { 7 } else { memcvg };
+            let mut keep: i32 = if cd == 0 { if blend_on { cvg_now + memcvg } else { cvg_now - 1 } } else if cd == 1 { (cvg_now + memcvg) & 7 } else if cd == 2 { 7 } else { memcvg };
             if cd == 0 { keep = if (keep & 8) != 0 { 7 } else { keep & 7 }; }
-            if deep {
-                wr32(fa, ((out_r as u32) << 24) | (((out_g & 0xFF) as u32) << 16) | (((out_b & 0xFF) as u32) << 8) | ((keep as u32) << 5));
-                hidden[(fa >> 1) & 0x3FFFFF] = if (out_g & 1) == 1 { 3 } else { 0 };
-                hidden[((fa >> 1) + 1) & 0x3FFFFF] = 0;
-            } else {
-                wr16(fa, ((((out_r & 0xF8) << 8) | ((out_g & 0xF8) << 3) | ((out_b & 0xF8) >> 2) | ((keep >> 2) & 1)) as u16));
-                hidden[(fa >> 1) & 0x3FFFFF] = (keep & 3) as u8;
-            }
-            if mode(5) {
-                wr16(za, ((z_pack(z) << 2) | (dz_enc >> 2)) as u16);
-                hidden[(za >> 1) & 0x3FFFFF] = (dz_enc & 3) as u8;
-            }
+            if ci_size == 3 {
+                let i: u32 = (ci_addr >> 2) + at;
+                wr32(i << 2, (((out[0] & 0xFF) as u32) << 24) | (((out[1] & 0xFF) as u32) << 16) | (((out[2] & 0xFF) as u32) << 8) | ((keep as u32) << 5));
+                hid_set(i << 1, if (out[1] & 1) == 1 { 3 } else { 0 });
+                hid_set((i << 1) + 1, 0);
+            } else if ci_size == 2 {
+                let i: u32 = (ci_addr >> 1) + at;
+                if ci_format == 0 {
+                    wr16(i << 1, ((((out[0] & 0xF8) << 8) | ((out[1] & 0xF8) << 3) | ((out[2] & 0xF8) >> 2) | ((keep >> 2) & 1)) as u16));
+                    hid_set(i, keep);
+                } else {
+                    wr16(i << 1, ((((out[0] & 0xFF) << 8) | (keep << 5)) as u16));
+                    hid_set(i, 0);
+                }
+            } else if ci_size == 1 {
+                let a: u32 = ci_addr + at;
+                wr8(a, (if (a & 1) == 1 { out[1] } else { out[0] }) as u8);
+            } else { wr8(ci_addr + at, 0); }
+        }
+        fn store_depth(at: u32, z: i32) {
+            let i: u32 = (zi_addr >> 1) + at;
+            let enc = dz_number(dz_pix);
+            wr16(i << 1, ((z_pack(z) << 2) | (enc >> 2)) as u16);
+            hid_set(i, enc);
+        }
+        /// One dot of a one-cycle span: `at` its place in the picture, `mask`
+        /// its coverage's eight points. (A dot with no coverage still goes
+        /// through the compares, which is seen where they draw on noise.)
+        fn draw_dot(x: i32, y: i32, at: u32, mask: u8) {
+            cvg_now = popcount(mask) as i32;
+            offsets(mask);
+            shade_dot(cvg_now);
+            let z = depth_dot(cvg_now);
+            dither(x, y);
+            combine_cycle(true);
+            finish_dot();
+            read_dot(at, false);
+            if !depth_test(at, z) { return; }
+            if mode(0) && dot[3] < (if mode(1) { random() & 0xFF } else { chan(blend_color, 3) }) { return; }
+            if (if mode(3) { cvg_now == 0 } else { (mask & 0x80) == 0 }) { return; }
+            blend_dot(false);
+            write_dot(at);
+            if mode(5) { store_depth(at, z); }
         }
         /// One dot of a copy-mode span: the texel as texture memory has it
         /// (16 bits), kept out where its alpha bit is clear and the compare is on.
@@ -996,12 +1231,18 @@ component N64Dp {
             let fa: u32 = ci_addr + at * 2;
             let v: i32 = ((fetched[0] & 0xF8) << 8) | ((fetched[1] & 0xF8) << 3) | ((fetched[2] & 0xF8) >> 2) | (if fetched[3] != 0 { 1 } else { 0 });
             wr16(fa, v as u16);
-            hidden[(fa >> 1) & 0x3FFFFF] = if (v & 1) == 1 { 3 } else { 0 };
+            hid_set(fa >> 1, if (v & 1) == 1 { 3 } else { 0 });
         }
-        /// The spans drawn, a dot at a time from the major edge's end.
+        /// The spans drawn, a dot at a time from the major edge's end. The
+        /// texel is made a dot ahead (the chip's pipeline has it so, and the
+        /// combiner may ask for the next dot's as "texel 1").
         fn spans() {
             let copy = cycle_type() == 2;
             let step: i32 = if flipped { 1 } else { -1 };
+            for q in 0..8 {
+                let d: i32 = if q == 7 { if mode(2) { 0 } else { dx[q] } } else if copy && q >= 4 { (dx[q] & -32) >> 2 } else { dx[q] & -32 };
+                inc[q] = if flipped { d } else { 0 - d };
+            }
             let mut y: i32 = first_line;
             while y <= last_line {
                 let j: u32 = (y & 0x3FF) as u32;
@@ -1011,28 +1252,27 @@ component N64Dp {
                     if !copy { cover_line(j); }
                     let from: i32 = if flipped { left } else { right };
                     let away: i32 = (if flipped { from - span_edge[j] } else { span_edge[j] - from }) & 0xFFF;
-                    for q in 0..8 {
-                        let d: i32 = if q == 7 { dx[q] } else if copy && q >= 4 { (dx[q] & -32) >> 2 } else { dx[q] & -32 };
-                        held[0] = if flipped { d } else { 0 - d };
-                        cur[q] = span_at[j * 8 + (q as u32)] + held[0] * away;
-                    }
+                    for q in 0..8 { cur[q] = span_at[j * 8 + (q as u32)] + inc[q] * away; }
+                    if mode(2) { cur[7] = ((prim_z & 0x7FFF) << 16) as i32; }
                     let mut x: i32 = from;
                     let mut n: i32 = right - left;
+                    let mut first = true;
                     while n >= 0 {
-                        let at: u32 = ci_width * j + ((x & 0x3FF) as u32);
-                        if copy { copy_dot(at, cur[4] >> 16, cur[5] >> 16); }
-                        else {
-                            for c in 0..4 { shade[c] = RdpClamp(nine(cur[c] >> 16)) as i32; }
+                        let place: u32 = ci_width * j + ((x & 0x3FF) as u32);
+                        if copy {
+                            copy_dot(place, cur[4] >> 16, cur[5] >> 16);
+                            for q in 4..7 { cur[q] = cur[q] + inc[q]; }
+                        } else {
+                            if first { texture(tile_now, cur[4] >> 16, cur[5] >> 16); for c in 0..4 { texel[c] = tex_out[c]; } }
+                            else { for c in 0..4 { texel[c] = next[c]; } }
+                            first = false;
+                            for q in 4..7 { cur[q] = cur[q] + inc[q]; }
                             texture(tile_now, cur[4] >> 16, cur[5] >> 16);
-                            let mut z: i32 = if mode(2) { (prim_z as i32) << 3 } else { (cur[7] >> 13) & 0x7FFFF };
-                            let top: i32 = (z >> 17) & 3;
-                            z = if top == 2 { 0x3FFFF } else if top == 3 { 0 } else { z & 0x3FFFF };
-                            draw_dot(x, y, at, cover[(x & 0x3FF) as u32], z);
+                            for c in 0..4 { next[c] = tex_out[c]; }
+                            draw_dot(x, y, place, cover[(x & 0x3FF) as u32]);
                         }
-                        for q in 0..8 {
-                            let d: i32 = if q == 7 { dx[q] } else if copy && q >= 4 { (dx[q] & -32) >> 2 } else { dx[q] & -32 };
-                            cur[q] = cur[q] + (if flipped { d } else { 0 - d });
-                        }
+                        for q in 0..4 { cur[q] = cur[q] + inc[q]; }
+                        cur[7] = cur[7] + inc[7];
                         x = x + step;
                         n = n - 1;
                     }
@@ -1057,7 +1297,7 @@ component N64Dp {
             let tl: i32 = ((w >> 32) & 0xFFF) as i32;
             let sh: i32 = ((w >> 12) & 0xFFF) as i32;
             let th: i32 = (w & 0xFFF) as i32;
-            if ti_size == 0 { return; }
+            if ti_size == 0 { crashed = true; return; }
             let block = kind == 2;
             let first: i32 = if block { tl & 0x3FF } else { tl >> 2 };
             let last: i32 = if block { tl & 0x3FF } else { (th | 3) >> 2 };
@@ -1066,6 +1306,8 @@ component N64Dp {
             let ds: i32 = (if block { 0x80 >> ti_size } else { 0x200 >> ti_size }) << 16;
             let dt: i32 = if block { (th << 8) & -32 } else { 0 };
             let step: i32 = if ti_size == 1 { 8 } else if ti_size == 3 { 2 } else if kind == 1 { 1 } else { 4 };
+            let narrow = kind == 1 && ti_size == 2;
+            if kind == 1 && last > first { crashed = true; return; }
             let format = tf(tn, 53, 3);
             let size = tf(tn, 51, 2);
             let yuv = format == 1;
@@ -1097,7 +1339,7 @@ component N64Dp {
                     let third = ((words & 2) != 0) != odd;
                     // The 64 bits, as four words (a palette's: one, four times).
                     for n in 0..4 {
-                        let at: u32 = if kind == 1 { from & 0xFFFFFE } else { from + (n as u32) * 2 };
+                        let at: u32 = if kind == 1 && (from & 1) == 0 { from } else { from + (n as u32) * 2 };
                         held[n] = rd16(at) as i32;
                     }
                     if yuv || deep {
@@ -1117,7 +1359,7 @@ component N64Dp {
                     }
                     s = (s + (ds & -32)) & -32;
                     t = (t + dt) & -32;
-                    from = from + (if kind == 1 { 2 } else { 8 });
+                    from = from + (if narrow { 2 } else { 8 });
                     j = j + step;
                 }
                 line = line + 1;
@@ -1229,6 +1471,12 @@ component N64Dp {
                 sc_odd = w[24] == 1;
             }
             if op == 0x2E { prim_z = ((w >> 16) & 0xFFFF) as u32; prim_dz = (w & 0xFFFF) as u32; }
+            if op == 0x2A {
+                key_w[1] = ((w >> 44) & 0xFFF) as i32; key_w[2] = ((w >> 32) & 0xFFF) as i32;
+                key_c[1] = ((w >> 24) & 0xFF) as i32; key_s[1] = ((w >> 16) & 0xFF) as i32;
+                key_c[2] = ((w >> 8) & 0xFF) as i32; key_s[2] = (w & 0xFF) as i32;
+            }
+            if op == 0x2B { key_w[0] = ((w >> 16) & 0xFFF) as i32; key_c[0] = ((w >> 8) & 0xFF) as i32; key_s[0] = (w & 0xFF) as i32; }
             if op == 0x2F { modes = w; }
             if op == 0x32 { tile_size[((w >> 24) & 7) as u3] = w; }
             if op == 0x35 { tile[((w >> 24) & 7) as u3] = w; }
@@ -1257,7 +1505,7 @@ component N64Dp {
                             if (i as u32) < count { cmd[i] = list_word(current + (i as u32) * 8); }
                         }
                         current = current + count * 8;
-                        command(op);
+                        if !crashed { command(op); }
                     }
                 }
             }

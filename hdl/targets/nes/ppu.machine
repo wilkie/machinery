@@ -74,7 +74,7 @@ component NesPpu {
         state nmi_raised: bool = false;
         /// Dots since that edge: the processor acts on one it saw before
         /// its instruction's last cycle, three dots.
-        state nmi_age: u8 = 0;
+        state nmi_age: u16 = 0;
         /// A read of the status just before the flag is set keeps it
         /// from being set at all.
         state skip_vblank: bool = false;
@@ -108,9 +108,9 @@ component NesPpu {
         /// The line that gets ready for the next frame: the last.
         fn last_line() -> u16 { return if tv_pal { 311 } else { 261 }; }
 
-        on irq.take(line: u3) -> (raised: bool, wait: u8) {
+        on irq.take(line: u3, ago: u16) -> (raised: bool, wait: u8) {
             if line != 0 { decline; }
-            let r = nmi_raised && nmi_age >= 5;
+            let r = nmi_raised && nmi_age >= 2 + 3 * ago;
             if r { nmi_raised = false; }
             return (raised: r, wait: 0);
         }
@@ -286,7 +286,7 @@ component NesPpu {
                 if pre && dot == 1 { vblank = false; hit = false; overflow = false; }
             }
             if line == 241 && dot == 1 { if !skip_vblank { vblank = true; } skip_vblank = false; frames = frames + 1; }
-            if nmi_raised && nmi_age < 200 { nmi_age = nmi_age + 1; }
+            if nmi_raised && nmi_age < 4000 { nmi_age = nmi_age + 1; }
             nmi_check();
             dot = dot + 1;
             // (An odd frame in which it draws is a dot short.)

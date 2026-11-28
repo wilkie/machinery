@@ -37,7 +37,10 @@ bus NesIrq {
     clock clk;
     wires { lines: [bool; 3] driven_by Device; ready: bool wired_and; }
     roles { Controller; Device; }
-    transaction take(line: u3) -> (raised: bool) {
+    /// (`ago`: the line as it was so many processor cycles before now.
+    /// The processor acts on what it saw before an instruction's last
+    /// cycle.)
+    transaction take(line: u3, ago: u16) -> (raised: bool) {
         Controller {
             wait until ready;
         }

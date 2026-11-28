@@ -33,13 +33,21 @@ isa N6502 {
     /// `IWAS` the old flag).
     register IHELD: u1;
     register IWAS: u1;
+    /// A taken branch that crosses no page looks at the interrupt lines
+    /// only in its first cycle, a cycle sooner than other instructions do
+    /// (`LATE`: the lines are asked as they were a cycle further back).
+    /// And after an interrupt is entered the lines are not looked at:
+    /// the handler's first instruction always runs (`ENTERED`).
+    register LATE: u1;
+    register ENTERED: u1;
 
     fault UD { vector: 0, class: Fault }
 
-    /// The interrupt lines, from the processor component: NMI's falling
-    /// edge since last asked, and IRQ's level.
-    extern fn nmi() -> bool;
-    extern fn irq() -> bool;
+    /// The interrupt lines, from the processor component, as they were
+    /// `ago` cycles before now: NMI's falling edge since last asked, and
+    /// IRQ's level.
+    extern fn nmi(ago: u16) -> bool;
+    extern fn irq(ago: u16) -> bool;
 
     // -- the instruction stream ------------------------------------------------------
 
@@ -61,17 +69,24 @@ isa N6502 {
         push(PC as u8);
         push((P & 0xEF) | 0x20);
         IF = 1;
-        let lo = mem.read_u8(vector);
-        let hi = mem.read_u8(vector + 1);
+        // (An NMI that comes while an IRQ is being entered takes its place:
+        // the vector is chosen only now.)
+        let v: u16 = if vector == 0xFFFE && nmi(1) { 0xFFFA } else { vector };
+        let lo = mem.read_u8(v);
+        let hi = mem.read_u8(v + 1);
         PC = ((hi as u16) << 8) | (lo as u16);
+        ENTERED = 1;
     }
     /// Before each instruction: NMI, else IRQ while I (as the processor
     /// last saw it) is clear.
     fn boundary() -> bool {
         let masked: u1 = if IHELD == 1 { IWAS } else { IF };
         IHELD = 0;
-        if nmi() { interrupt(0xFFFA); return true; }
-        if masked == 0 && irq() { interrupt(0xFFFE); return true; }
+        let ago: u16 = 1 + (LATE as u16);
+        LATE = 0;
+        if ENTERED == 1 { ENTERED = 0; return false; }
+        if nmi(ago) { interrupt(0xFFFA); return true; }
+        if masked == 0 && irq(ago) { interrupt(0xFFFE); return true; }
         return false;
     }
 
@@ -202,7 +217,7 @@ isa N6502 {
         if !taken { return; }
         let _ = mem.read_u8(PC);
         let t = PC + ((d as i16) as u16);
-        if ((t ^ PC) & 0xFF00) != 0 { let _ = mem.read_u8((PC & 0xFF00) | (t & 0x00FF)); }
+        if ((t ^ PC) & 0xFF00) != 0 { let _ = mem.read_u8((PC & 0xFF00) | (t & 0x00FF)); } else { LATE = 1; }
         PC = t;
     }
 
@@ -449,8 +464,12 @@ isa N6502 {
             push(PC as u8);
             push(P | 0x30);
             IF = 1;
-            let lo = mem.read_u8(0xFFFE);
-            let hi = mem.read_u8(0xFFFF);
+            // (An NMI that comes by now takes the BRK's place: its vector,
+            // with B set in the flags pushed.)
+            let v: u16 = if nmi(1) { 0xFFFA } else { 0xFFFE };
+            let lo = mem.read_u8(v);
+            let hi = mem.read_u8(v + 1);
+            ENTERED = 1;
             PC = ((hi as u16) << 8) | (lo as u16);
         }
     }

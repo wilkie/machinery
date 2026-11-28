@@ -31,13 +31,31 @@ component CpuN6502 {
         bus ir: NesIrq::Controller;
     }
     model {
-        on nmi() -> bool { return ir.take(line: 0).raised; }
-        on irq() -> bool { return ir.take(line: 1).raised || ir.take(line: 2).raised; }
+        /// The cycles the sprite memory's copy held the processor after
+        /// its instruction's last: it looked at the interrupt lines before
+        /// them, and does not look again until the next instruction.
+        state held: u16 = 0;
 
-        on mem.read_u8(addr: u16) -> u8 { return bus.read(space: Space::Mem, addr: addr).data; }
+        on nmi(ago: u16) -> bool { return ir.take(line: 0, ago: ago + held).raised; }
+        on irq(ago: u16) -> bool { return ir.take(line: 1, ago: ago + held).raised || ir.take(line: 2, ago: ago + held).raised; }
+
+        /// Whether the cycle in hand is an odd one (every cycle is an access).
+        state odd: bool = false;
+
+        on mem.read_u8(addr: u16) -> u8 { held = 0; odd = !odd; return bus.read(space: Space::Mem, addr: addr).data; }
         on mem.write_u8(addr: u16, data: u8) {
+            held = 0;
+            odd = !odd;
             bus.write(space: Space::Mem, addr: addr, data: data);
             if addr == 0x4014 {
+                // (The copy waits a cycle, and one more to start on an even one.)
+                held = 513;
+                if odd {
+                    let _ = bus.read(space: Space::Mem, addr: addr).data;
+                    held = 514;
+                    odd = !odd;
+                }
+                odd = !odd;
                 let _ = bus.read(space: Space::Mem, addr: addr).data;
                 let page: u16 = (data as u16) << 8;
                 let mut i: u16 = 0;
@@ -214,13 +232,16 @@ component NesIo {
         state dmc_shift: u8 = 0;
         state dmc_silent: bool = true;
         state dmc_irq: bool = false;
-        state irq_before: bool = false;
+        /// The line at the start of each of the last eight cycles (bit 0 the latest).
+        state irq_was: u8 = 0;
+        /// The cycles it has been raised without a break.
+        state irq_for: u16 = 0;
 
-        on irq.take(line: u3) -> (raised: bool, wait: u8) {
+        on irq.take(line: u3, ago: u16) -> (raised: bool, wait: u8) {
             if line != 1 { decline; }
-            // (As the line was a cycle ago: the processor acts on what it
-            // saw before its instruction's last cycle.)
-            return (raised: irq_before, wait: 0);
+            // (The line follows the flag a cycle on.)
+            if ago >= 8 { return (raised: irq_for > ago, wait: 0); }
+            return (raised: ((irq_was >> ago) & 1) != 0, wait: 0);
         }
 
         /// A pulse's sweep target, and whether the channel is silenced by
@@ -290,7 +311,8 @@ component NesIo {
         /// One processor cycle.
         fn step() {
             cycle = cycle + 1;
-            irq_before = frame_irq || dmc_irq;
+            irq_was = (irq_was << 1) | (if frame_irq || dmc_irq { 1 } else { 0 });
+            if !(frame_irq || dmc_irq) { irq_for = 0; } else if irq_for < 60000 { irq_for = irq_for + 1; }
             // The frame counter.
             if reset_in > 0 {
                 reset_in = reset_in - 1;
@@ -525,7 +547,7 @@ component NesCart {
 
         on tick (n: u32) -> u32 {
             if a12_low < 1000 { a12_low = a12_low + n; }
-            if irq_age < 1000 { irq_age = irq_age + n; }
+            if irq_age < 4000 { irq_age = irq_age + n; }
             return 0xFFFFFFFF;
         }
         /// An address on the video chip's bus, as the MMC3 watches it.
@@ -540,11 +562,11 @@ component NesCart {
             a12 = high;
         }
 
-        on irq.take(line: u3) -> (raised: bool, wait: u8) {
+        on irq.take(line: u3, ago: u16) -> (raised: bool, wait: u8) {
             if line != 2 { decline; }
             // (Five dots old at the least: the processor acts on what it
             // saw before its instruction's last cycle.)
-            return (raised: mmc3_irq && irq_age + irq_behind >= 5, wait: 0);
+            return (raised: mmc3_irq && irq_age + irq_behind >= 2 + 3 * (ago as u32), wait: 0);
         }
 
         fn prg_at(addr: u16) -> u32 {

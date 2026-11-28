@@ -159,6 +159,19 @@ fn vblank_and_nmi() {
     ], 60.0);
 }
 
+/// Interrupts to the cycle (Blargg's `cpu_interrupts_v2`, all five): CLI's
+/// and SEI's late effect, an NMI taking the place of a BRK or of an IRQ
+/// being entered, an IRQ about the sprite memory's copy, and the taken
+/// branch that looks a cycle sooner.
+#[test]
+fn interrupts() {
+    passes(&[
+        "cpu_interrupts_v2/rom_singles/1-cli_latency.nes", "cpu_interrupts_v2/rom_singles/2-nmi_and_brk.nes",
+        "cpu_interrupts_v2/rom_singles/3-nmi_and_irq.nes", "cpu_interrupts_v2/rom_singles/4-irq_and_dma.nes",
+        "cpu_interrupts_v2/rom_singles/5-branch_delays_irq.nes",
+    ], 30.0);
+}
+
 /// The MMC3 (Blargg's `mmc3_test_2`): its counter's clocking by A12, the
 /// details of reload, and the mapper as a whole. (Not `4-scanline_timing`:
 /// the interrupt's dot is right for sprites in the upper table and a dot

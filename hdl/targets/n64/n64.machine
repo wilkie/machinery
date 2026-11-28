@@ -446,6 +446,7 @@ component N64Dp {
         /// The four texels about a coordinate, and four places in texture memory.
         mem quad: [i32; 16];
         mem ix: [u32; 4];
+        mem loaded: [i32; 4];
         /// The convert command's constants: four for YUV to colour, two for the combiner.
         state k0: i32 = 0;
         state k1: i32 = 0;
@@ -1681,22 +1682,22 @@ component N64Dp {
                     // The 64 bits, as four words (a palette's: one, four times).
                     for n in 0..4 {
                         let at: u32 = if kind == 1 && (from & 1) == 0 { from } else { from + (n as u32) * 2 };
-                        held[n] = rd16(at) as i32;
+                        loaded[n] = rd16(at) as i32;
                     }
                     if yuv || deep {
-                        let w0: u32 = if yuv { (((held[0] >> 8) << 8) | (held[1] >> 8)) as u32 } else { held[0] as u32 };
-                        let w1: u32 = if yuv { (((held[2] >> 8) << 8) | (held[3] >> 8)) as u32 } else { held[2] as u32 };
-                        let w2: u32 = if yuv { (((held[0] & 0xFF) << 8) | (held[1] & 0xFF)) as u32 } else { held[1] as u32 };
-                        let w3: u32 = if yuv { (((held[2] & 0xFF) << 8) | (held[3] & 0xFF)) as u32 } else { held[3] as u32 };
+                        let w0: u32 = if yuv { (((loaded[0] >> 8) << 8) | (loaded[1] >> 8)) as u32 } else { loaded[0] as u32 };
+                        let w1: u32 = if yuv { (((loaded[2] >> 8) << 8) | (loaded[3] >> 8)) as u32 } else { loaded[2] as u32 };
+                        let w2: u32 = if yuv { (((loaded[0] & 0xFF) << 8) | (loaded[1] & 0xFF)) as u32 } else { loaded[1] as u32 };
+                        let w3: u32 = if yuv { (((loaded[2] & 0xFF) << 8) | (loaded[3] & 0xFF)) as u32 } else { loaded[3] as u32 };
                         let p: u32 = if third { ix[2] } else { ix[0] };
                         let q: u32 = if third { ix[3] } else { ix[1] };
                         tm16_set(p, w0); tm16_set(q, w1); tm16_set(p | 0x400, w2); tm16_set(q | 0x400, w3);
                     } else if !odd {
-                        tm16_set(ix[0] | high, held[0] as u32); tm16_set(ix[1] | high, held[1] as u32);
-                        tm16_set(ix[2] | high, held[2] as u32); tm16_set(ix[3] | high, held[3] as u32);
+                        tm16_set(ix[0] | high, loaded[0] as u32); tm16_set(ix[1] | high, loaded[1] as u32);
+                        tm16_set(ix[2] | high, loaded[2] as u32); tm16_set(ix[3] | high, loaded[3] as u32);
                     } else {
-                        tm16_set(ix[0] | high, held[2] as u32); tm16_set(ix[1] | high, held[3] as u32);
-                        tm16_set(ix[2] | high, held[0] as u32); tm16_set(ix[3] | high, held[1] as u32);
+                        tm16_set(ix[0] | high, loaded[2] as u32); tm16_set(ix[1] | high, loaded[3] as u32);
+                        tm16_set(ix[2] | high, loaded[0] as u32); tm16_set(ix[3] | high, loaded[1] as u32);
                     }
                     s = (s + (ds & -32)) & -32;
                     t = (t + dt) & -32;

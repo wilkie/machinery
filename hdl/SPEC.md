@@ -2790,12 +2790,47 @@ write sends it out again. It is `derived` state in spirit (section
 is the description's. The saved state holds the bytes, wherever they
 were.
 
-**More than one processor.** A system has one processor today. The
-N64 has two, one starting and stopping the other through a register;
-both are isas, both want the translated core. A `system` names several
-`processor` components; each has its own clock and its own runs, and
-they are stepped as devices are caught up: to the next time one of
-them touches what another can see.
+**More than one processor.** A system is run around one processor.
+The N64 has two, one starting and stopping the other through a
+register; both are isas. What is built: a component with an isa
+whose model calls `step_processor(n)` is a device with a processor in
+it, not the system's. The call runs that isa's processor for `n`
+cycles of its timing table, or until it halts (`halt`), and gives the
+cycles spent; the isa's spaces and `extern fn`s are answered by the
+component's own handlers, as the system's processor's are by its
+component, and those handlers have the component's ports (they may
+master a bus, drive a wire). Between runs the processor's registers
+are the model's to read and write, by the isa's name (`RSP::PC`). So
+when the second processor runs, and how far behind the first it may
+fall, is the description's: the N64's signal processor runs in its
+component's `on tick`, a few dozen cycles a turn (`targets/n64`,
+`N64Sp`).
+
+```
+component N64Sp {
+    isa RSP;
+    ...
+    model {
+        on mem.read_u8(addr: u13) -> u8 { ... }         // the isa's space
+        on broke() { halted = true; ... }               // an extern fn of the isa
+        on port.write(space: Space, addr: u32, data: u8) -> (wait: u8) {
+            ... RSP::PC = word & 0xFFC; ...             // its register, between runs
+        }
+        on tick @ clk (n: u32) -> u32 {
+            if halted { return 64; }
+            let spent = step_processor(n * 2 / 3);
+            return 32;
+        }
+    }
+}
+```
+
+The generated crate holds the second isa's processor in a module
+(`isa_rsp`) and the component holds it parked; for the time of a run
+it is moved onto a bus made of the component and its ports. It runs
+on the interpreter. Not built: the translated core for it, and
+stepping "to the next time one of them touches what another can see"
+(the turn's length is the description's guess at that).
 
 **A program replaced by what it does, under a contract.** The second
 processor runs microcode that games load from a small set of

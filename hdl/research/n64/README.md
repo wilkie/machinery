@@ -227,6 +227,32 @@ to the eye). The graphics processor's own time a frame is not measured.
 
    To come: the audio interface, the accessories and the cartridge's
    EEPROM, memory's registers.
+
+   **The signal processor** is described (`rsp.machine`: the 32-bit
+   integer core, the vector unit's 61 instructions with its
+   accumulator, flags and divider, the vector loads and stores) and
+   runs on the board (`N64Sp`: its two memories, its registers, its
+   copies to and from memory, started and stopped by the main
+   processor). It is the first second processor in a system: the
+   component steps it (`step_processor`, SPEC 12.4). Of the
+   collection's tests of it, the 56 that need no display processor:
+   50 pass (the integer instructions; of the vector unit the
+   multiplies and accumulations, the MPEG pair, adds, selects, clips,
+   logic, reciprocals, the accumulator's read, LTV, LWV and the
+   transposes, four of the reserved numbers; a sort; instruction
+   memory; the copies' alignment and stride), 39 of their pictures
+   the collection's in every dot and the other eleven the same text
+   in a frame captured a line or two lower. Six are disputed and
+   counted neither way: tests of reserved instruction numbers (`VACC`, `VSUC`,
+   `VNULL`, `VEXT*`, `VSAC`) that expect an accumulator added to or
+   cleared, where the description has what ares has (the sum of the
+   operands left in the accumulator's low bits and a zero result, or
+   nothing), ares being held to tests run on the console. Which is
+   the hardware's is not settled here.
+
+   Not checked by any test: the vector unit's VCH, the square roots,
+   most of the vector loads and stores (LPV, LUV, LHV, LFV, LRV and
+   the stores of their kinds), which are from memory of ares.
 4. **The RSP, exactly**; then **the RDP as units and a kernel in
    Rust**, compared frame for frame with a software rasteriser.
 5. **The kernel on the host**, `picture: equal` on a corpus.

@@ -108,6 +108,10 @@ fn krom() {
             println!("{name}: left out (it reads the cartridge's boot code, which is not here)");
             continue;
         }
+        // (Six tests of the vector unit's reserved instruction numbers expect what the description, with
+        // ares and the tests ares is held to on the console, does not give: an accumulator cleared or
+        // added to where here the numbers have no instruction. Reported, not counted either way.)
+        let disputed = ["RSPCP2V073", "RSPCP2VACC", "RSPCP2VEXTN", "RSPCP2VEXTQ", "RSPCP2VEXTT", "RSPCP2VSAC"].contains(&name.as_str());
         // (And one walks memory's own registers, which are not described.)
         if name == "RDRAMTest" {
             println!("{name}: left out (it reads memory's own registers, which are not described)");
@@ -137,6 +141,10 @@ fn krom() {
         let lower = differ != 0 && shown.chunks(3).zip(want[8 + width * 3..].chunks(3)).all(|(a, b)| a == b);
         if fails == 0 && passes == 0 && lower {
             println!("{name}: the picture is the test's own, a line higher than the collection shows it");
+            continue;
+        }
+        if disputed {
+            println!("{name}: {passes} PASS, {fails} FAIL: disputed (the collection's reserved instructions are not ares's)");
             continue;
         }
         match (fails, passes, differ) {

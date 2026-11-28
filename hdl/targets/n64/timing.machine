@@ -118,6 +118,10 @@ timing on VR4300 {
     Dmfc0 => 1;
     Mtc0 => 1;
     Dmtc0 => 1;
+    Tlbr => 1;
+    Tlbwi => 1;
+    Tlbwr => 1;
+    Tlbp => 1;
     Eret => 1;
     Cop1 => 1;
 }

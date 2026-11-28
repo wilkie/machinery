@@ -40,6 +40,12 @@ bus NesIrq {
     /// (`ago`: the line as it was so many processor cycles before now.
     /// The processor acts on what it saw before an instruction's last
     /// cycle.)
+    /// The reset line is pulled: told to each line's device.
+    transaction reset(line: u3) {
+        Controller {
+            wait until ready;
+        }
+    }
     transaction take(line: u3, ago: u16) -> (raised: bool) {
         Controller {
             wait until ready;

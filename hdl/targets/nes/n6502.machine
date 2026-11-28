@@ -46,6 +46,9 @@ isa N6502 {
     /// The interrupt lines, from the processor component, as they were
     /// `ago` cycles before now: NMI's falling edge since last asked, and
     /// IRQ's level.
+    /// The reset line, pulled since last asked (at power; the console's
+    /// button).
+    extern fn reset_asked() -> bool;
     extern fn nmi(ago: u16) -> bool;
     extern fn irq(ago: u16) -> bool;
 
@@ -77,9 +80,30 @@ isa N6502 {
         PC = ((hi as u16) << 8) | (lo as u16);
         ENTERED = 1;
     }
-    /// Before each instruction: NMI, else IRQ while I (as the processor
-    /// last saw it) is clear.
+    /// Reset is an interrupt's sequence with the stack's three writes made
+    /// reads: S three lower, I set, the vector at FFFCh taken, and nothing
+    /// else touched (at power the registers are zero: S comes to FDh).
+    fn reset_sequence() {
+        let _ = mem.read_u8(PC);
+        let _ = mem.read_u8(PC);
+        let _ = mem.read_u8(0x0100 | (S as u16));
+        S = S - 1;
+        let _ = mem.read_u8(0x0100 | (S as u16));
+        S = S - 1;
+        let _ = mem.read_u8(0x0100 | (S as u16));
+        S = S - 1;
+        IF = 1;
+        let lo = mem.read_u8(0xFFFC);
+        let hi = mem.read_u8(0xFFFD);
+        PC = ((hi as u16) << 8) | (lo as u16);
+        IHELD = 0;
+        LATE = 0;
+        ENTERED = 1;
+    }
+    /// Before each instruction: reset, else NMI, else IRQ while I (as the
+    /// processor last saw it) is clear.
     fn boundary() -> bool {
+        if reset_asked() { reset_sequence(); return true; }
         let masked: u1 = if IHELD == 1 { IWAS } else { IF };
         IHELD = 0;
         let ago: u16 = 1 + (LATE as u16);

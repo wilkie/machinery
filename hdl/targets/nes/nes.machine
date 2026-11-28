@@ -36,6 +36,19 @@ component CpuN6502 {
         /// them, and does not look again until the next instruction.
         state held: u16 = 0;
 
+        /// The reset line pulled and not yet acted on (it is at power).
+        /// A host sets it: the console's button.
+        state resetting: bool = true;
+        on reset_asked() -> bool {
+            if !resetting { return false; }
+            resetting = false;
+            held = 0;
+            ir.reset(line: 0);
+            ir.reset(line: 1);
+            ir.reset(line: 2);
+            return true;
+        }
+
         on nmi(ago: u16) -> bool { return ir.take(line: 0, ago: ago + held).raised; }
         on irq(ago: u16) -> bool { return ir.take(line: 1, ago: ago + held).raised || ir.take(line: 2, ago: ago + held).raised; }
 
@@ -234,9 +247,25 @@ component NesIo {
         state dmc_irq: bool = false;
         /// The line at the start of each of the last eight cycles (bit 0 the latest).
         state irq_was: u8 = 0;
+        /// What 4017h was last written with (reset writes it again).
+        state frame_mode: u8 = 0;
         /// The cycles it has been raised without a break.
         state irq_for: u16 = 0;
 
+        /// Reset: the channels off as by a write of 0 to 4015h, the frame
+        /// counter as by 4017h written again with what it last was (at
+        /// power 0), a couple of cycles before the processor starts.
+        on irq.reset(line: u3) -> (wait: u8) {
+            if line != 1 { decline; }
+            for c in 0..4 { on[c as u8] = false; len[c as u8] = 0; }
+            dmc_irq = false;
+            dmc_left = 0;
+            frame_irq = false;
+            five = (frame_mode & 0x80) != 0;
+            inhibit = (frame_mode & 0x40) != 0;
+            reset_in = 1;
+            return (wait: 0);
+        }
         on irq.take(line: u3, ago: u16) -> (raised: bool, wait: u8) {
             if line != 1 { decline; }
             // (The line follows the flag a cycle on.)
@@ -412,6 +441,7 @@ component NesIo {
                 return (wait: 0);
             }
             if addr == 0x4017 {
+                frame_mode = data;
                 five = (data & 0x80) != 0;
                 inhibit = (data & 0x40) != 0;
                 if inhibit { frame_irq = false; }
@@ -562,6 +592,10 @@ component NesCart {
             a12 = high;
         }
 
+        on irq.reset(line: u3) -> (wait: u8) {
+            if line != 2 { decline; }
+            return (wait: 0);
+        }
         on irq.take(line: u3, ago: u16) -> (raised: bool, wait: u8) {
             if line != 2 { decline; }
             // (Five dots old at the least: the processor acts on what it

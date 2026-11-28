@@ -44,6 +44,8 @@ component NesPpu {
         state frames: u32 = 0;
 
         mem oam: [u8; 256];
+        /// Frames since each bit of the bus's last value was given one.
+        mem stale: [u8; 8];
         state pal: [u8; 32];
         state ctrl: u8 = 0;
         state mask: u8 = 0;
@@ -108,6 +110,18 @@ component NesPpu {
         /// The line that gets ready for the next frame: the last.
         fn last_line() -> u16 { return if tv_pal { 311 } else { 261 }; }
 
+        /// Reset: the control and mask registers, the scroll's latch and
+        /// the read buffer cleared; the picture's place and the sprite
+        /// memory are not touched.
+        on irq.reset(line: u3) -> (wait: u8) {
+            if line != 0 { decline; }
+            ctrl = 0;
+            mask = 0;
+            w = false;
+            buffer = 0;
+            nmi_check();
+            return (wait: 0);
+        }
         on irq.take(line: u3, ago: u16) -> (raised: bool, wait: u8) {
             if line != 0 { decline; }
             let r = nmi_raised && nmi_age >= 2 + 3 * ago;
@@ -285,7 +299,7 @@ component NesPpu {
                 }
                 if pre && dot == 1 { vblank = false; hit = false; overflow = false; }
             }
-            if line == 241 && dot == 1 { if !skip_vblank { vblank = true; } skip_vblank = false; frames = frames + 1; }
+            if line == 241 && dot == 1 { if !skip_vblank { vblank = true; } skip_vblank = false; frames = frames + 1; fade(); }
             if nmi_raised && nmi_age < 4000 { nmi_age = nmi_age + 1; }
             nmi_check();
             dot = dot + 1;
@@ -310,10 +324,30 @@ component NesPpu {
             return 341 - (dot as u32);
         }
 
+        /// The bus's bits given a value anew: they hold it some 600 ms.
+        fn refresh(bits: u8) {
+            let mut i: u8 = 0;
+            while i < 8 {
+                if ((bits >> i) & 1) != 0 { stale[i] = 0; }
+                i = i + 1;
+            }
+        }
+        /// A frame gone by: a bit not given a value for 36 of them fades to 0.
+        fn fade() {
+            let mut i: u8 = 0;
+            while i < 8 {
+                if stale[i] < 36 {
+                    stale[i] = stale[i] + 1;
+                    if stale[i] == 36 { last = last & ~((1 as u8) << i); }
+                }
+                i = i + 1;
+            }
+        }
         on port.read(space: Space, addr: u16) -> (data: u8, wait: u8) {
             let r = addr & 7;
             if r == 2 {
                 last = (if vblank { 0x80 } else { 0 }) | (if hit { 0x40 } else { 0 }) | (if overflow { 0x20 } else { 0 }) | (last & 0x1F);
+                refresh(0xE0);
                 vblank = false;
                 w = false;
                 // (Read as it is set, or just before: no NMI, and before,
@@ -322,13 +356,17 @@ component NesPpu {
                 nmi_check();
             } else if r == 4 {
                 last = oam[oam_addr];
+                refresh(0xFF);
             } else if r == 7 {
                 let a = v & 0x3FFF;
                 if a >= 0x3F00 {
-                    last = pal[PalAt(a)];
+                    // (A colour has six bits: the top two are the bus's.)
+                    last = (pal[PalAt(a)] & 0x3F) | (last & 0xC0);
+                    refresh(0x3F);
                     buffer = get(a - 0x1000);
                 } else {
                     last = buffer;
+                    refresh(0xFF);
                     buffer = get(a);
                 }
                 v = (v + (if (ctrl & 4) != 0 { 32 } else { 1 })) & 0x7FFF;
@@ -339,11 +377,13 @@ component NesPpu {
         }
         on port.write(space: Space, addr: u16, data: u8) -> (wait: u8) {
             last = data;
+            refresh(0xFF);
             match addr & 7 {
                 0 => { ctrl = data; t = (t & 0x73FF) | (((data & 3) as u16) << 10); nmi_check(); }
                 1 => { mask = data; }
                 3 => { oam_addr = data; }
-                4 => { oam[oam_addr] = data; oam_addr = oam_addr + 1; }
+                // (A sprite's third byte has no bits 2 to 4: they read as 0.)
+                4 => { oam[oam_addr] = if (oam_addr & 3) == 2 { data & 0xE3 } else { data }; oam_addr = oam_addr + 1; }
                 5 => {
                     if !w { t = (t & 0x7FE0) | ((data >> 3) as u16); fx = data & 7; }
                     else { t = (t & 0x0C1F) | (((data & 7) as u16) << 12) | (((data & 0xF8) as u16) << 2); }

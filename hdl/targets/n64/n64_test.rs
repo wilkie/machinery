@@ -40,6 +40,10 @@ pub fn boot(rom: &[u8]) -> System {
     // (As the boot code leaves the system coprocessor's Status: the floating-point unit usable, its
     // registers 64 bits each.)
     sys.cpu.r.C0[12] = 0x3400_0000;
+    // (And Cause as krom's test of it finds it on the console.)
+    sys.cpu.r.C0[13] = 0xB000_007C;
+    // (And LLAddr as the test of LL and SC shows it before any LL.)
+    sys.cpu.r.C0[17] = 0xFFFF_FFFF;
     sys
 }
 
@@ -63,11 +67,15 @@ fn dillon() {
 }
 
 /// The picture: what memory holds from where the video interface's registers say, so many dots wide,
-/// as red, green and blue bytes (32 bits a dot; 16 as five bits a gun).
-fn picture(sys: &mut System, height: usize) -> (usize, Vec<u8>) {
+/// as red, green and blue bytes (32 bits a dot; 16 as five bits a gun). `height` is the lines of the
+/// picture to compare with; a frame of half as many lines (by the interface's vertical scale) is that
+/// many, and the collection's pictures show each of its lines twice.
+fn picture(sys: &mut System, height: usize) -> (usize, usize, Vec<u8>) {
     let b = sys.board();
     let reg = |r: usize| u32::from_be_bytes([b.vi.regs[r], b.vi.regs[r + 1], b.vi.regs[r + 2], b.vi.regs[r + 3]]);
     let (origin, width, deep) = ((reg(4) & 0x7F_FFFF) as usize, (reg(8) & 0xFFF) as usize, reg(0) & 3 == 3);
+    let lines = ((reg(0x28) & 0x3FF).saturating_sub((reg(0x28) >> 16) & 0x3FF) / 2 * (reg(0x34) & 0xFFF) / 1024) as usize;
+    let height = if lines > 0 && lines * 2 <= height + 16 { height / 2 } else { height };
     let mut out = Vec::with_capacity(width * height * 3);
     for i in 0..width * height {
         let at = (origin + i * if deep { 4 } else { 2 }) & 0x7F_FFFF;
@@ -78,7 +86,7 @@ fn picture(sys: &mut System, height: usize) -> (usize, Vec<u8>) {
             out.extend([(v >> 11) as u8 & 31, (v >> 6) as u8 & 31, (v >> 1) as u8 & 31].map(|c| (c << 3) | (c >> 2)));
         }
     }
-    (width, out)
+    (width, height, out)
 }
 
 #[test]
@@ -95,26 +103,34 @@ fn krom() {
         rom.extend(std::fs::read(p).unwrap());
         let want = std::fs::read(p.with_extension("rgb")).unwrap();
         let (w, h) = (u32::from_le_bytes(want[0..4].try_into().unwrap()) as usize, u32::from_le_bytes(want[4..8].try_into().unwrap()) as usize);
+        // (One test copies from the boot code, which is Nintendo's and not among the files here.)
+        if name == "DMAAlignment-PI-ROM-FROM" {
+            println!("{name}: left out (it reads the cartridge's boot code, which is not here)");
+            continue;
+        }
         let mut sys = boot(&rom);
         sys.run_until(40_000_000, |_| false).unwrap();
-        let (width, got) = picture(&mut sys, h);
+        let (width, lines, got) = picture(&mut sys, h);
+        let _ = w;
         // (`KROM_SHOTS`: each picture written there, as red, green and blue bytes.)
         if let Some(d) = std::env::var_os("KROM_SHOTS") {
-            std::fs::write(std::path::Path::new(&d).join(format!("{name}.{width}x{h}.rgb")), &got).unwrap();
+            std::fs::write(std::path::Path::new(&d).join(format!("{name}.{width}x{lines}.rgb")), &got).unwrap();
         }
         // What the test says of itself: PASS in its green font, FAIL in its red, wherever they are.
         let count = |word: &str, font: &[u8]| {
             let glyph = |c: u8, x: usize, y: usize| &font[c as usize * 256 + (y * 8 + x) * 4..][..3];
             let at = |x: usize, y: usize| &got[(y * width + x) * 3..][..3];
-            (0..h.saturating_sub(7)).flat_map(|y| (0..width.saturating_sub(31)).map(move |x| (x, y))).filter(|&(x, y)| word.bytes().enumerate().all(|(k, c)| (0..8).all(|gy| (0..8).all(|gx| at(x + k * 8 + gx, y + gy) == glyph(c, gx, gy))))).count()
+            (0..lines.saturating_sub(7)).flat_map(|y| (0..width.saturating_sub(31)).map(move |x| (x, y))).filter(|&(x, y)| word.bytes().enumerate().all(|(k, c)| (0..8).all(|gy| (0..8).all(|gx| at(x + k * 8 + gx, y + gy) == glyph(c, gx, gy))))).count()
         };
         let (passes, fails) = (count("PASS", &green), count("FAIL", &red));
-        let differ = got.chunks(3).zip(want[8..].chunks(3)).filter(|(a, b)| a != b).count();
+        let shown: Vec<u8> = (0..h).flat_map(|y| got[(y * lines / h) * width * 3..][..width * 3].iter().copied()).collect();
+        let differ = shown.chunks(3).zip(want[8..].chunks(3)).filter(|(a, b)| a != b).count();
         match (fails, passes, differ) {
             (0, 1.., 0) => println!("{name}: {passes} PASS, no FAIL; the picture is the test's own in every dot"),
             // (Some of the collection's pictures were taken of an earlier build of their test: laid out otherwise.)
             (0, 1.., n) => println!("{name}: {passes} PASS, no FAIL ({n} dots are not the collection's picture's)"),
-            (0, 0, _) => failed.push(format!("{name}: no PASS and no FAIL on the screen")),
+            (0, 0, 0) => println!("{name}: the picture is the test's own in every dot (it writes no PASS or FAIL)"),
+            (0, 0, n) => failed.push(format!("{name}: no PASS and no FAIL on the screen, and {n} dots are not the collection's picture's")),
             (f, p, _) => failed.push(format!("{name}: {f} FAIL ({p} PASS)")),
         }
     }

@@ -192,6 +192,9 @@ component N64Vi {
 /// 04h the address in the cartridge, 0Ch how many bytes less one to copy
 /// from the cartridge to memory (the write of its last byte starts the
 /// copy), 10h the status (bit 0: a copy is under way).
+/// A register's byte at an address: the most significant first.
+unit N64RegByte(v: u32, r: u8) -> u8 { return (v >> (24 - 8 * ((r & 3) as u32))) as u8; }
+
 component N64Pi {
     ports {
         clock clk;
@@ -206,11 +209,19 @@ component N64Pi {
         /// The cartridge's ROM, from 10000000h on the bus.
         mem rom: [u8; 0x4000000] { media };
         mem regs: [u8; 64];
-        /// A copy under way: the bytes left, where the next goes and
-        /// where it comes from.
-        state left: u32 = 0;
-        state to: u32 = 0;
-        state from: u32 = 0;
+        /// The four registers of a copy: where in memory (24 bits, even),
+        /// where on the cartridge's bus (even), and the two lengths, which
+        /// read 7Fh once a copy is over.
+        state dram: u32 = 0;
+        state caddr: u32 = 0;
+        state rdlen: u32 = 0x7F;
+        state wrlen: u32 = 0x7F;
+        /// A copy from the cartridge asked for, made when the interface
+        /// next has the bus.
+        state asked: bool = false;
+        /// A block of the copy: the interface takes the cartridge's words
+        /// into a buffer of 128 bytes and writes that to memory.
+        mem block: [u8; 128];
 
         fn reg(r: u8) -> u32 {
             return ((regs[r] as u32) << 24) | ((regs[r + 1] as u32) << 16) | ((regs[r + 2] as u32) << 8) | (regs[r + 3] as u32);
@@ -218,7 +229,11 @@ component N64Pi {
 
         on port.read(space: Space, addr: u32) -> (data: u8, wait: u8) {
             let r = (addr & 63) as u8;
-            if r == 0x13 { return (data: (if left > 0 { 1 } else { 0 }) | (if intr { 8 } else { 0 }), wait: 0); }
+            if r < 4 { return (data: N64RegByte(dram, r), wait: 0); }
+            if r < 8 { return (data: N64RegByte(caddr, r), wait: 0); }
+            if r < 12 { return (data: N64RegByte(rdlen, r), wait: 0); }
+            if r < 16 { return (data: N64RegByte(wrlen, r), wait: 0); }
+            if r == 0x13 { return (data: (if asked { 1 } else { 0 }) | (if intr { 8 } else { 0 }), wait: 0); }
             if r >= 0x10 && r < 0x13 { return (data: 0, wait: 0); }
             return (data: regs[r], wait: 0);
         }
@@ -229,24 +244,64 @@ component N64Pi {
                 return (wait: 0);
             }
             regs[r] = data;
-            if r == 0x0F {
-                to = reg(0) & 0x00FFFFFF;
-                from = reg(4) & 0x03FFFFFF;
-                left = (reg(0x0C) & 0x00FFFFFF) + 1;
+            // (A register is taken when its last byte is written.)
+            if r == 0x03 { dram = reg(0) & 0x00FFFFFE; }
+            if r == 0x07 { caddr = reg(4) & 0xFFFFFFFE; }
+            if r == 0x0B {
+                // (To the cartridge: a ROM takes nothing; the copy is over at once.)
+                rdlen = 0x7F;
+                intr = true;
             }
+            if r == 0x0F { wrlen = reg(0x0C) & 0x00FFFFFF; asked = true; }
             return (wait: 0);
         }
         on cart.read(space: Space, addr: u32) -> (data: u8, wait: u8) { return (data: rom[addr & 0x3FFFFFF], wait: 0); }
         on cart.write(space: Space, addr: u32, data: u8) -> (wait: u8) { return (wait: 0); }
 
-        /// The copy, made when the interface next has the bus.
+        /// The cartridge's byte at an address of its bus (the ROM from
+        /// 10000000h; nothing elsewhere).
+        fn cart_byte(a: u32) -> u8 { return if (a >> 26) == 4 { rom[a & 0x3FFFFFF] } else { 0 }; }
+
+        /// The copy from the cartridge, as the interface makes it: in
+        /// blocks that end where memory's addresses are whole multiples
+        /// of eight (a first block from an address that is not is that
+        /// much shorter, and its bytes that many fewer: the interface
+        /// counts from the multiple below) and at the ends of memory's
+        /// rows of 800h; whole words taken from the cartridge, so an odd
+        /// length takes a byte more; and of a short first block only the
+        /// bytes asked for written, of the others whole words. (As ares
+        /// has it, which passes the hardware's tests of this; checked
+        /// here by krom's DMA alignment tests.)
         on tick @ clk (n: u32) -> u32 {
-            if left > 0 {
-                while left > 0 {
-                    dma.write(space: Space::Mem, addr: to & 0x7FFFFF, data: rom[from & 0x3FFFFFF]);
-                    to = to + 1;
-                    from = from + 1;
-                    left = left - 1;
+            if asked {
+                asked = false;
+                let mut length: i32 = (wrlen as i32) + 1;
+                let mut first = true;
+                let mut most: i32 = 128;
+                while length > 0 {
+                    let misalign: i32 = (dram & 7) as i32;
+                    let row: i32 = 0x800 - ((dram & 0x7FF) as i32);
+                    let room: i32 = if most - misalign < row { most - misalign } else { row };
+                    let cur: i32 = if length < room { length } else { room };
+                    let mut i: i32 = 0;
+                    while i < cur {
+                        block[i as u8] = cart_byte(caddr);
+                        block[(i + 1) as u8] = cart_byte(caddr + 1);
+                        caddr = caddr + 2;
+                        length = length - 2;
+                        i = i + 2;
+                    }
+                    let bytes: i32 = if first && cur < 127 - misalign { cur - misalign } else { ((cur - misalign) + 1) & -2 };
+                    let mut k: i32 = 0;
+                    while k < bytes {
+                        dma.write(space: Space::Mem, addr: dram & 0x7FFFFF, data: block[k as u8]);
+                        dram = (dram + 1) & 0x00FFFFFF;
+                        k = k + 1;
+                    }
+                    dram = (dram + 7) & 0x00FFFFF8;
+                    wrlen = if cur <= 8 { (127 - misalign) as u32 } else { 127 };
+                    first = false;
+                    most = if row < 8 { 128 - misalign } else { 128 };
                 }
                 intr = true;
             }

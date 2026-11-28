@@ -61,10 +61,14 @@ def rgb(png):
             out += pal[px[0] * 3:px[0] * 3 + 3] if colour == 3 else px[:3]
     return w, h, bytes(out)
 
-def tests(parts):
+def tests(parts, kept):
     """Every test under the parts named: a cartridge with a picture of its name beside it. (One
-    request for the whole collection's list of files: the service allows few an hour.)"""
-    tree = json.loads(get(TREE))["tree"]
+    request for the whole collection's list of files, and that kept in `kept`: the service
+    allows few an hour.)"""
+    if not os.path.exists(kept):
+        os.makedirs(os.path.dirname(kept), exist_ok=True)
+        open(kept, "wb").write(get(TREE))
+    tree = json.loads(open(kept, "rb").read())["tree"]
     paths = {t["path"] for t in tree if t["type"] == "blob"}
     for path in sorted(paths):
         if not path.endswith(".N64") or not any(path.startswith(f"CPUTest/{p}/") for p in parts):
@@ -81,7 +85,7 @@ def main():
     # (The tests' two fonts, by which the harness finds PASS and FAIL on a screen.)
     for font in ["FontGreen8x8.bin", "FontRed8x8.bin"]:
         open(os.path.join(out, font), "wb").write(get(f"{RAW}/CPU/ADD/{font}"))
-    for test in tests(sys.argv[2:] or ["CPU"]):
+    for test in tests(sys.argv[2:] or ["CPU"], os.path.join(os.path.abspath(out), "..", "krom-tree", "tree.json")):
         name = os.path.basename(test)
         if os.path.exists(os.path.join(out, name + ".body")):
             continue

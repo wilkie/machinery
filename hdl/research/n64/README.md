@@ -182,23 +182,35 @@ to the eye). The graphics processor's own time a frame is not measured.
    FAIL written on a 640 by 480 screen. The harness reads the picture
    from memory where the video interface says, looks for those words
    in the tests' own fonts, and compares the picture with the
-   collection's: 56 tests (the adds and subtracts at both widths, the
-   logic, the multiplies and divides, the loads and stores, LL and SC,
-   every shift; and of the floating-point unit its arithmetic, square
-   root, conversions and roundings), 1171 PASS and no FAIL; 53 pictures
-   the collection's in every dot (three of its pictures are of earlier
-   builds, laid out otherwise). Since: the timer and interrupts, the interrupt
-   interface (the video and peripheral interfaces' two), and the TLB
-   with its exceptions and instructions; of these only the isa's own
-   tests, for now. And the floating-point unit, on IEEE units
-   (`targets/fp/ieee.machine`, checked against a host's arithmetic in
-   every rounding mode, some 35,000 cases) with the VR4300's own rules
-   around them (what it calls unimplemented, its NaNs), those rules
-   from memory of the emulators that pass the hardware's tests and
-   not yet checked here. To come: the collection's tests of the
-   floating-point comparisons, of the system coprocessor and of
-   exceptions (their names are not known until the collection can be
-   listed again); the other interfaces.
+   collection's (a frame of 240 lines is shown there with each line
+   twice). All of the collection's processor tests that have a
+   picture beside them: 94 (the adds and subtracts at both widths,
+   the logic, the multiplies and divides, the loads and stores, LL
+   and SC, every shift; of the floating-point unit its arithmetic,
+   square root, conversions, roundings, every comparison, and its
+   registers in both of Status's modes; Cause, with the timer's
+   interrupt; the cartridge's copies to memory from addresses and of
+   lengths that are not whole words). 1,515 PASS and no FAIL; 91
+   pictures the collection's in every dot, two of its pictures of
+   earlier builds laid out otherwise, and one test left out: it copies
+   from the cartridge's boot code, which is Nintendo's and not among
+   the files here.
+
+   What those found: the cartridge interface's copy was a plain one,
+   and is now the hardware's (blocks that end on memory's multiples of
+   eight and its rows, whole words from the cartridge, the registers
+   read back as the copy leaves them); and three values the boot code
+   leaves, which the harness, standing in for it, now sets (Status
+   with the floating-point unit usable, Cause, LLAddr).
+
+   Still on the isa's own tests alone: the TLB and its exceptions, and
+   interrupts other than the timer's. The floating-point unit is on
+   IEEE units (`targets/fp/ieee.machine`, checked against a host's
+   arithmetic in every rounding mode, some 35,000 cases) with the
+   VR4300's own rules around them (what it calls unimplemented, its
+   NaNs); those rules are from memory of the emulators that pass the
+   hardware's tests, and the collection's tests do not reach them. To
+   come: the other interfaces.
 4. **The RSP, exactly**; then **the RDP as units and a kernel in
    Rust**, compared frame for frame with a software rasteriser.
 5. **The kernel on the host**, `picture: equal` on a corpus.

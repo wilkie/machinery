@@ -55,6 +55,20 @@ pub fn boot(file: &[u8], pc: Option<u16>) -> System {
     sys
 }
 
+/// What a ROM that reports on the screen alone has written there (the
+/// first name table's tiles as characters: the tests' fonts are ASCII),
+/// after so many seconds.
+fn screen(name: &str, seconds: f64) -> Option<String> {
+    let file = std::fs::read(roms()?.join(name)).ok()?;
+    let mut sys = boot(&file, None);
+    while sys.seconds() < seconds {
+        sys.run_until(200_000, |_| false).unwrap();
+    }
+    let t = &sys.board().cart.nametables;
+    let rows: Vec<String> = (0..30).map(|r| (0..32).map(|c| match t[r * 32 + c] { b @ 0x21..=0x7E => b as char, _ => ' ' }).collect::<String>().trim().to_string()).collect();
+    Some(rows.into_iter().filter(|r| !r.is_empty()).collect::<Vec<_>>().join(" | "))
+}
+
 /// Runs a ROM that reports at 6000h: its result and its text.
 fn report(name: &str, seconds: f64) -> Option<(u8, String)> {
     let file = std::fs::read(roms()?.join(name)).ok()?;
@@ -216,6 +230,23 @@ fn power_and_reset() {
 #[test]
 fn bus_and_sprite_memory() {
     passes(&["ppu_open_bus/ppu_open_bus.nes", "oam_stress/oam_stress.nes", "oam_read/oam_read.nes"], 60.0);
+}
+
+/// The sample channel's read stopping the processor (Blargg's
+/// `dmc_dma_during_read4`, which report on the screen): the address the
+/// processor was about to read is read again two or three times first,
+/// which a read of 2007h or of a controller shows. (Not
+/// `double_2007_read`: a read of 2007h in the cycle after another gives
+/// the first's value on the hardware. Nor `sprdma_and_dmc_dma`: its
+/// counts come out a cycle over in every other row.)
+#[test]
+fn sample_reads() {
+    let Some(s) = screen("dmc_dma_during_read4/dma_2007_read.nes", 6.0) else { return eprintln!("no ROM; skipping") };
+    assert!(s.ends_with("159A7A8F") || s.ends_with("5E3DF9C4"), "dma_2007_read: {s}");
+    for n in ["dma_2007_write", "dma_4016_read", "read_write_2007"] {
+        let s = screen(&format!("dmc_dma_during_read4/{n}.nes"), 6.0).unwrap();
+        assert!(s.ends_with("Passed"), "{n}: {s}");
+    }
 }
 
 /// The MMC3 (Blargg's `mmc3_test_2`): its counter's clocking by A12, the

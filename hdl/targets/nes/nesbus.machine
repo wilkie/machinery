@@ -40,6 +40,22 @@ bus NesIrq {
     /// (`ago`: the line as it was so many processor cycles before now.
     /// The processor acts on what it saw before an instruction's last
     /// cycle.)
+    /// The sound chip's sample channel (line 1): whether it wants its
+    /// next byte now and from where, and whether it has more to play (the
+    /// processor, which it stops to make the read, need ask no more when
+    /// it has not), with which half of the chip's own cycle this is (the
+    /// reads that stop the processor are made on one of them); and the
+    /// byte handed over.
+    transaction sample(line: u3) -> (want: bool, addr: u16, more: bool, odd: bool) {
+        Controller {
+            wait until ready;
+        }
+    }
+    transaction sampled(line: u3, data: u8) {
+        Controller {
+            wait until ready;
+        }
+    }
     /// The reset line is pulled: told to each line's device.
     transaction reset(line: u3) {
         Controller {

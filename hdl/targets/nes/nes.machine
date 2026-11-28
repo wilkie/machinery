@@ -52,30 +52,98 @@ component CpuN6502 {
         on nmi(ago: u16) -> bool { return ir.take(line: 0, ago: ago + held).raised; }
         on irq(ago: u16) -> bool { return ir.take(line: 1, ago: ago + held).raised || ir.take(line: 2, ago: ago + held).raised; }
 
-        /// Whether the cycle in hand is an odd one (every cycle is an access).
-        state odd: bool = false;
+        /// Whether the sample channel is to be asked each cycle (a
+        /// write of 4015h starts it; it says when it has no more).
+        state sampling: bool = false;
 
-        on mem.read_u8(addr: u16) -> u8 { held = 0; odd = !odd; return bus.read(space: Space::Mem, addr: addr).data; }
+        /// A cycle in which the processor is stopped: the address it was
+        /// about to read stays on the bus and is read (the controllers'
+        /// ports take reads on end as one: there, after the first, a
+        /// cycle goes by with nothing read that matters).
+        fn stopped(addr: u16, first: bool) {
+            let quiet = !first && (addr == 0x4016 || addr == 0x4017);
+            let _ = bus.read(space: Space::Mem, addr: if quiet { 0 } else { addr }).data;
+            held = held + 1;
+        }
+        /// The sample channel's read, if it wants one, before a read of
+        /// `addr`: the processor is stopped for a cycle, another goes by,
+        /// one more if the read would not then fall on the cycle such
+        /// reads are made on, and the byte is fetched and handed over.
+        fn sample(addr: u16) {
+            let s = ir.sample(line: 1);
+            sampling = s.more;
+            if !s.want { return; }
+            stopped(addr, true);
+            stopped(addr, false);
+            if !s.odd { stopped(addr, false); }
+            let v = bus.read(space: Space::Mem, addr: s.addr).data;
+            held = held + 1;
+            ir.sampled(line: 1, data: v);
+        }
+
+        on mem.read_u8(addr: u16) -> u8 {
+            held = 0;
+            if sampling { sample(addr); held = 0; }
+            return bus.read(space: Space::Mem, addr: addr).data;
+        }
         on mem.write_u8(addr: u16, data: u8) {
             held = 0;
-            odd = !odd;
             bus.write(space: Space::Mem, addr: addr, data: data);
+            if addr == 0x4015 { sampling = (data & 0x10) != 0; }
             if addr == 0x4014 {
-                // (The copy waits a cycle, and one more to start on an even one.)
-                held = 513;
-                if odd {
-                    let _ = bus.read(space: Space::Mem, addr: addr).data;
-                    held = 514;
-                    odd = !odd;
-                }
-                odd = !odd;
+                // (The copy waits a cycle, and one more to start on an even
+                // one; the processor does not look at the interrupt lines
+                // again until its next instruction: `held` counts the cycles.)
+                let phase = ir.sample(line: 1).odd;
                 let _ = bus.read(space: Space::Mem, addr: addr).data;
+                held = 1;
+                if phase {
+                    let _ = bus.read(space: Space::Mem, addr: addr).data;
+                    held = 2;
+                }
                 let page: u16 = (data as u16) << 8;
                 let mut i: u16 = 0;
                 while i < 256 {
+                    // (The sample channel's read in the copy's: its byte
+                    // fetched where the copy's would be, and a cycle for
+                    // the copy to fall in step again; asked for at the
+                    // copy's last byte but one, fetched after the last
+                    // with no cycle more.)
+                    let mut after = false;
+                    if sampling {
+                        let s = ir.sample(line: 1);
+                        sampling = s.more;
+                        if s.want && i < 255 {
+                            let b = bus.read(space: Space::Mem, addr: s.addr).data;
+                            ir.sampled(line: 1, data: b);
+                            let _ = bus.read(space: Space::Mem, addr: page + i).data;
+                            held = held + 2;
+                        }
+                        after = s.want && i == 255;
+                    }
                     let v = bus.read(space: Space::Mem, addr: page + i).data;
                     bus.write(space: Space::Mem, addr: 0x2004, data: v);
+                    held = held + 2;
+                    if after {
+                        let s = ir.sample(line: 1);
+                        let b = bus.read(space: Space::Mem, addr: s.addr).data;
+                        ir.sampled(line: 1, data: b);
+                        held = held + 1;
+                    }
                     i = i + 1;
+                }
+                // (Asked for in the copy's last cycle: two cycles go by
+                // before its read.)
+                if sampling {
+                    let s = ir.sample(line: 1);
+                    sampling = s.more;
+                    if s.want {
+                        let _ = bus.read(space: Space::Mem, addr: page + 255).data;
+                        let _ = bus.read(space: Space::Mem, addr: page + 255).data;
+                        let b = bus.read(space: Space::Mem, addr: s.addr).data;
+                        ir.sampled(line: 1, data: b);
+                        held = held + 3;
+                    }
                 }
             }
         }
@@ -170,7 +238,6 @@ component NesIo {
         bus port: NesBus::Slave;
         bus irq: NesIrq::Device;
         /// The sample channel's reads.
-        bus dmc: NesBus::Master;
         /// The PAL chip (the 2A07): its own periods, and a frame counter
         /// that steps about fifty times a second's worth.
         in pal: bool;
@@ -325,9 +392,15 @@ component NesIo {
                 if dmc_full { dmc_shift = dmc_buffer; dmc_full = false; }
             }
         }
-        fn dmc_fill() {
-            if dmc_full || dmc_left == 0 { return; }
-            dmc_buffer = dmc.read(space: Space::Mem, addr: dmc_at).data;
+        /// The sample channel asks the processor for its next byte, and
+        /// takes it.
+        on irq.sample(line: u3) -> (want: bool, addr: u16, more: bool, odd: bool, wait: u8) {
+            if line != 1 { decline; }
+            return (want: !dmc_full && dmc_left > 0, addr: dmc_at, more: dmc_left > 0, odd: (cycle & 1) != 0, wait: 0);
+        }
+        on irq.sampled(line: u3, data: u8) -> (wait: u8) {
+            if line != 1 { decline; }
+            dmc_buffer = data;
             dmc_full = true;
             dmc_at = if dmc_at == 0xFFFF { 0x8000 } else { dmc_at + 1 };
             dmc_left = dmc_left - 1;
@@ -335,6 +408,7 @@ component NesIo {
                 if dmc_loop { dmc_at = dmc_start; dmc_left = dmc_size; }
                 else if dmc_irq_on { dmc_irq = true; }
             }
+            return (wait: 0);
         }
 
         /// One processor cycle.
@@ -385,7 +459,6 @@ component NesIo {
             } else {
                 timer[2] = timer[2] - 1;
             }
-            dmc_fill();
             if dmc_timer <= 1 { dmc_timer = dmc_rate; dmc_clock(); } else { dmc_timer = dmc_timer - 1; }
             // A sample out.
             phase = phase + 1;
@@ -713,7 +786,6 @@ system Nes {
 
     bus bus: NesBus @ cpu_clk {
         master cpu.bus;
-        master io.dmc;
         slave ram.port @ mem 0x0000..=0x1FFF;
         slave ppu.port @ mem 0x2000..=0x3FFF;
         slave io.port @ mem 0x4000..=0x401F;
@@ -759,7 +831,6 @@ system NesPal {
 
     bus bus: NesBus @ cpu_clk {
         master cpu.bus;
-        master io.dmc;
         slave ram.port @ mem 0x0000..=0x1FFF;
         slave ppu.port @ mem 0x2000..=0x3FFF;
         slave io.port @ mem 0x4000..=0x401F;

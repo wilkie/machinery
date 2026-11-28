@@ -1964,6 +1964,7 @@ component N64Dp {
                 if cycle_type() >= 2 { yl = yl | 3; }
                 clear_steps();
                 max_level = 0;
+                tile_now = 0;
                 dz_pix = if mode(2) { prim_dz as i32 } else { 1 };
                 let xlf: i32 = ((((xl >> 2) & 0x3FF) << 16) | ((xl & 3) << 14)) as i32;
                 let xhf: i32 = ((((xh >> 2) & 0x3FF) << 16) | ((xh & 3) << 14)) as i32;

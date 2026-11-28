@@ -165,11 +165,16 @@ to the eye). The graphics processor's own time a frame is not measured.
 3. **The VR4300 with RDRAM and the simple interfaces.** Begun
    (`targets/n64/vr4300.machine`): the MIPS III integer instructions,
    branches with their delay slots, loads and stores, HI and LO, an
-   exception and its return; 110 instructions, 24 tests of its own
-   (written from the architecture's manual as remembered: no
-   independent check yet). To come: the board (RDRAM, the cartridge's
-   and the video interfaces) and a public test cartridge run on it,
-   which is the check; then the FPU, the TLB, the timer.
+   exception and its return; 110 instructions, 24 tests of its own.
+   Checked 2026-11-28 against Dillon's N64 tests (26 ROMs, each one
+   instruction over some 100,000 cases, its verdict in r30;
+   `targets/n64/vr4300_test.rs`): all 26 pass, on the interpreter
+   alone with the harness standing in for the cartridge interface's
+   DMA, by which the tests fetch their cases. To come: the board
+   (RDRAM, the cartridge's and the video interfaces), so that
+   nothing stands in; then the FPU, the TLB, the timer, and tests of
+   the instructions those 26 do not cover (multiply and divide, the
+   loads and stores, branches, exceptions).
 4. **The RSP, exactly**; then **the RDP as units and a kernel in
    Rust**, compared frame for frame with a software rasteriser.
 5. **The kernel on the host**, `picture: equal` on a corpus.

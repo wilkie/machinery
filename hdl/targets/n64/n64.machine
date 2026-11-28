@@ -813,7 +813,7 @@ component N64Dp {
             let overflow = ((memcvg + cvg) & 8) != 0;
             let mut blend = mode(14) || (!overflow && mode(3));
             let za: u32 = zi_addr + at * 2;
-            let dz_enc: i32 = 15 - (clz((dz_pix & 0xFFFF) as u16) as i32);
+            let dz_enc: i32 = if (dz_pix & 0xFFFF) == 0 { 0 } else { 15 - (clz((dz_pix & 0xFFFF) as u16) as i32) };
             if mode(4) {
                 let zv: i32 = rd16(za) as i32;
                 let oz: i32 = z_unpack(zv >> 2);

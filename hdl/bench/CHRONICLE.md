@@ -3710,6 +3710,9 @@ bus cycles, the devices caught up to it) and the hops between runs.
     shows no canvas: the worker's side alone), Enter every six seconds,
     the second 35 s of 70, twice each: 42% and 40% with the machine
     drawing, 25% and 28% with the kernel.
+  - `loose`, 486DX2, the user's browser and graphics processor: 41 to
+    55% with the machine drawing, 23 to 38% with the kernel, with
+    spikes in both (the translator's compiles).
   Not host instructions: the page's own measure, of a browser's worker.
 - Not measured: the graphics processor's own time a frame.
 - Outcome: kept (ef98440), behind the page's checkbox, off by default.

@@ -12,7 +12,11 @@
 // least significant byte first), the signal processor's data memory
 // (4 KB), and memory (8 MB) before the list and after ours made it.
 // ("DPTR2" and a 32-bit size: only so much of memory, the rest nothing; the
-// harness's `fuzz` writes these.) THEIRS gets memory after angrylion made each list. The rasteriser
+// harness's `fuzz` writes these, with more after the registers: the board's
+// random state after the list and 18 numbers a dot leaves behind for the
+// next (the combined colour, the two texels, memory's colour, the level's
+// fraction, the noise) and texture memory's 4 KB, which the rasteriser's
+// are held to as well.) THEIRS gets memory after angrylion made each list. The rasteriser
 // keeps its own state (modes, texture memory, the ninth bits) from list
 // to list, as ours does; memory before each list is ours.
 #include <stdarg.h>
@@ -20,8 +24,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "n64video.h"
-#include "parallel.h"
+// (The rasteriser as part of this file, for a look at its random state.)
+#include "n64video.c"
 
 #define SIZE 0x800000
 static uint8_t rdram[SIZE], dmem[0x1000], before[SIZE], after[SIZE];
@@ -57,9 +61,12 @@ int main(int argc, char **argv) {
     config.gfx.vi_reg = vi_ptr; config.gfx.dp_reg = dp_ptr; config.gfx.mi_intr_reg = &mi_intr; config.gfx.mi_intr_cb = interrupt;
     config.parallel = false; config.num_workers = 1;
     n64video_init(&config);
-    uint32_t regs[4];
+    uint32_t regs[4], seed_after = 0;
+    int32_t left[18];
+    static uint8_t texture[0x1000];
     static uint8_t raw[0x1000];
     for (int list = 0; fread(regs, 4, 4, in) == 4; list++) {
+        if (magic[4] == '2' && (fread(&seed_after, 4, 1, in) != 1 || fread(left, 4, 18, in) != 18 || fread(texture, 1, sizeof texture, in) != sizeof texture)) return 1;
         if (fread(raw, 1, sizeof raw, in) != sizeof raw || fread(before, 1, part, in) != part || fread(after, 1, part, in) != part) { fprintf(stderr, "a list cut short\n"); return 1; }
         words(rdram, before, SIZE);
         words(dmem, raw, sizeof raw);
@@ -70,6 +77,15 @@ int main(int argc, char **argv) {
         for (size_t i = 0; i < part; i++) if (before[i] != after[i]) { if (!differ) first = i; last = i; differ++; }
         printf("list %d (%06x to %06x): %zu bytes of memory differ", list, regs[2], regs[1], differ);
         if (differ) printf(" (%06zx to %06zx)", first, last);
+        if (magic[4] == '2' && seed_after != state[0].rseed) printf("; and the random states part (%08x here, %08x the board's)", state[0].rseed, seed_after);
+        if (magic[4] == '2') {
+            struct rdp_state *w = &state[0];
+            int32_t mine[18] = { w->combined_color.r, w->combined_color.g, w->combined_color.b, w->combined_color.a, w->texel0_color.r, w->texel0_color.g, w->texel0_color.b, w->texel0_color.a,
+                w->texel1_color.r, w->texel1_color.g, w->texel1_color.b, w->texel1_color.a, w->memory_color.r, w->memory_color.g, w->memory_color.b, w->memory_color.a, w->lod_frac, w->noise };
+            // (Not the level's fraction: where no level is taken it is left as it fell, and is not used.)
+            for (int k = 0; k < 0x1000; k++) if (w->tmem[k ^ 3] != texture[k]) { printf("; and texture memory parts (at %03x: %02x here, %02x the board's)", k, w->tmem[k ^ 3], texture[k]); break; }
+            for (int k = 0; k < 18; k++) if (k != 16 && mine[k] != left[k]) { printf("; and what is left behind parts (number %d: %x here, %x the board's)", k, mine[k], left[k]); break; }
+        }
         printf("\n");
         fwrite(before, 1, part, out);
     }

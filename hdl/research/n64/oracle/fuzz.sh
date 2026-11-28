@@ -13,7 +13,7 @@ while [ "$seed" -lt $((first + count)) ]; do
     f="$t/fuzz$seed.dptrace"
     if [ -f "$f" ]; then
         r=$("$hdl/target/work/n64/angrylion_oracle" "$f" "$t/fuzz$seed.theirs")
-        if echo "$r" | grep -qv ": 0 bytes"; then other=$((other + 1)); echo "seed $seed: $(echo "$r" | grep -v ': 0 bytes' | head -1)"; else same=$((same + 1)); rm -f "$f" "$t/fuzz$seed.theirs" "$t/fuzz$seed.lists"; fi
+        if echo "$r" | grep -qv ": 0 bytes of memory differ$"; then other=$((other + 1)); echo "seed $seed: $(echo "$r" | grep -v ': 0 bytes of memory differ$' | head -1)"; else same=$((same + 1)); rm -f "$f" "$t/fuzz$seed.theirs" "$t/fuzz$seed.lists"; fi
     fi
     seed=$((seed + 1))
 done

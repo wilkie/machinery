@@ -722,8 +722,15 @@ component N64Dp {
                 let a: i32 = ((base << 3) + s) ^ swap;
                 if size == 2 || size == 3 {
                     let c = tm16(((((base << 3) + chroma) >> 1) ^ (swap >> 1)) & 0x3FF);
-                    let y: i32 = tmem[(((a & 0x7FF) | 0x800) as u32)] as i32;
-                    fetched[0] = (c >> 8) - 0x80; fetched[1] = (c & 0xFF) - 0x80; fetched[2] = y; fetched[3] = y;
+                    fetched[0] = (c >> 8) - 0x80; fetched[1] = (c & 0xFF) - 0x80;
+                    if size == 2 || (s & 1) == 1 {
+                        let y: i32 = tmem[(((a & 0x7FF) | 0x800) as u32)] as i32;
+                        fetched[2] = y; fetched[3] = y;
+                    } else {
+                        // (32 bits: an even texel's brightness is a word of the upper half, its alpha two of that word's nibbles.)
+                        let y = tm16(((a >> 1) & 0x3FF) | 0x400);
+                        fetched[2] = y >> 8; fetched[3] = ((y >> 8) & 15) | (y & 0xF0);
+                    }
                 } else {
                     let mut v: i32 = tmem[(a & 0x7FF) as u32] as i32;
                     if size == 0 { v = (v & 0xF0) | (v >> 4); }
@@ -757,6 +764,11 @@ component N64Dp {
             let size = tf(tn, 51, 2);
             let base: i32 = tf(tn, 41, 9) * tl + tf(tn, 32, 9);
             let swap: i32 = if (tl & 1) == 1 { 4 } else { 0 };
+            // (A tile said to be YUV: a byte a texel whatever its size, a 4-bit one's the upper nibble.)
+            if tf(tn, 53, 3) == 1 {
+                let b: i32 = tmem[((((base << 3) + s) ^ swap) as u32) & 0x7FF] as i32;
+                return if size == 0 { ((tf(tn, 20, 4) << 4) | (b >> 4)) << 2 } else { b << 2 };
+            }
             if size == 0 {
                 let b: i32 = tmem[(((((base << 4) + s) >> 1) ^ swap) as u32) & 0x7FF] as i32;
                 return ((tf(tn, 20, 4) << 4) | (if (s & 1) == 1 { b & 15 } else { b >> 4 })) << 2;
@@ -847,13 +859,23 @@ component N64Dp {
                     let e = entry(tn, cs.c, ct.c);
                     for k in 0..4 { palette((e + (k as i32)) ^ (if upper_rg { 3 } else { 0 }), k as u32); }
                 } else if mode(47) {
-                    let s1: i32 = cs.c + cs.step;
+                    let s1: i32 = cs.c + (if yuv { cs.step << 1 } else { cs.step });
                     palette(entry(tn, cs.c, t0) ^ (if upper_rg { 3 } else { 0 }), 0);
                     palette((entry(tn, s1, t0) + 1) ^ (if upper_rg { 3 } else { 0 }), 1);
                     palette((entry(tn, cs.c, t1) + 2) ^ (if upper_rg { 3 } else { 0 }), 2);
                     palette((entry(tn, s1, t1) + 3) ^ (if upper_rg { 3 } else { 0 }), 3);
-                } else {
-                    let s1: i32 = cs.c + cs.step;
+                }
+                if mode(47) && upper != upper_rg {
+                    // (On a YUV tile the two halves of the weighing may fall on
+                    // different sides: blue and alpha then come from the entries
+                    // in the opposite order.)
+                    for c in 2..4 {
+                        let a: i32 = quad[c as u32]; quad[c as u32] = quad[12 + (c as u32)]; quad[12 + (c as u32)] = a;
+                        let b: i32 = quad[4 + (c as u32)]; quad[4 + (c as u32)] = quad[8 + (c as u32)]; quad[8 + (c as u32)] = b;
+                    }
+                }
+                if !mode(47) && mode(45) {
+                    let s1: i32 = cs.c + (if yuv && tf(tn, 51, 2) < 2 { cs.step << 1 } else { cs.step });
                     fetch(tn, cs.c, t0, cs.c); keep(0);
                     fetch(tn, s1, t0, s1 + cs.step); keep(1);
                     fetch(tn, cs.c, t1, cs.c); keep(2);
@@ -1794,7 +1816,14 @@ component N64Dp {
                 let mut s: i32 = (((sl << 3) & 0xFFFF) << 16) & -1024;
                 let mut t: i32 = ((((tl << 3) & 0xFFFF) << 16) + (line - first) * 0x200000) & -1024;
                 let mut from: u32 = ti_addr + ((((ti_width as i32) * line + left) as u32) << (ti_size as u5) >> 1);
-                let length: i32 = (right - left + 1) & 0xFFF;
+                // (The line's right end counts only if one of its quarter lines lies
+                // within the load's two ys; if none does it is taken for dot 0,
+                // and the count of steps wraps round to a very long one.)
+                let y_from: i32 = if block { (tl & 0x3FF) << 2 } else { tl };
+                let y_to: i32 = if block { ((tl & 0x3FF) << 2) | 3 } else { th | 3 };
+                let mut within = false;
+                for q in 0..4 { let k: i32 = (line << 2) + (q as i32); if k >= y_from && k < y_to { within = true; } }
+                let length: i32 = ((if within { right } else { 0 }) - left + 1) & 0xFFF;
                 let coarse: u5 = if kind == 0 { 5 } else { 3 };
                 let mut j: i32 = 0;
                 while j < length {

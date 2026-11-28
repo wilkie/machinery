@@ -334,7 +334,9 @@ fn fuzz() {
         let (xh, yh) = (r.below(160), r.below(160));
         list.push(op(0x2D) | xh << 44 | yh << 32 | r.below(8) / 7 << 25 | r.below(2) << 24 | (xh + 4 + r.below(1280 - xh - 4)) << 12 | (yh + 4 + r.below(960 - yh - 4)));
         let count = 4 + r.below(28);
+        let mut starts: Vec<usize> = Vec::new();
         for n in 0..count {
+            starts.push(list.len());
             let pick = if n < 4 { [0x3F, 0x2F, 0x3C, 32][n as usize] } else { r.below(100) };
             match pick {
                 0x3F | 0..=3 => {
@@ -363,7 +365,11 @@ fn fuzz() {
                 38..=47 => {
                     let size = if r.chance(3) { r.below(4) } else { ti_size };
                     let (lines, places) = (if r.chance(4) { 512 } else { 9 }, if r.chance(3) { 512 } else { 64 });
-                    list.push(op(0x35) | r.below(5) << 53 | size << 51 | r.below(lines) << 41 | r.below(places) << 32 | r.below(8) << 24 | r.next() & 0x00FF_FFFF);
+                    // (Not a 4-bit YUV tile: with a palette and no filter the oracle takes entry 0 for every
+                    // texel, by what reads as a slip; the description goes by the texel. Left uncompared.)
+                    let format = r.below(5);
+                    let size = if format == 1 && size == 0 { 1 } else { size };
+                    list.push(op(0x35) | format << 53 | size << 51 | r.below(lines) << 41 | r.below(places) << 32 | r.below(8) << 24 | r.next() & 0x00FF_FFFF);
                 }
                 48..=51 => list.push(op(0x32) | r.below(8) << 24 | r.below(256) << 44 | r.below(256) << 32 | r.below(512) << 12 | r.below(512)),
                 52..=57 => {
@@ -401,12 +407,20 @@ fn fuzz() {
                 }
             }
         }
+        // (`FUZZ_CUT`, with `FUZZ_CASE`: that list cut short to so many commands, and the run ended
+        // there: for finding the command a difference starts at.)
+        let cut = std::env::var("FUZZ_CASE").ok().and_then(|s| s.parse::<usize>().ok()) == Some(case);
+        if cut {
+            if let Some(k) = std::env::var("FUZZ_CUT").ok().and_then(|s| s.parse::<usize>().ok()) { if k < starts.len() { list.truncate(starts[k]); } }
+        }
         list.push(op(0x29));
         let b = sys.board();
         let at = 0x1_0000usize;
         for (k, w) in list.iter().enumerate() { b.rdram.cells[at + k * 8..at + k * 8 + 8].copy_from_slice(&w.to_be_bytes()); }
         let end = (at + list.len() * 8) as u32;
         for v in [at as u32, end, at as u32, 0] { trace.extend(v.to_le_bytes()); }
+        let seed_at = trace.len();
+        trace.extend([0u8; 4 * 19 + 0x1000]);
         trace.extend(&b.sp.dmem);
         trace.extend(&b.rdram.cells[..PART]);
         (b.dp.start, b.dp.current, b.dp.end, b.dp.start_valid, b.dp.asked) = (at as u32, at as u32, end, false, true);
@@ -414,7 +428,13 @@ fn fuzz() {
         assert!(!sys.board().dp.asked, "the list was not made");
         assert!(!sys.board().dp.crashed, "list {case} stopped the processor: the lists are to keep clear of that");
         trace.extend(&sys.board().rdram.cells[..PART]);
+        let d = &sys.board().dp;
+        let left: Vec<i32> = [d.rseed as i32].into_iter().chain(d.comb.iter().copied()).chain(d.texel.iter().copied()).chain(d.next.iter().copied()).chain(d.held.iter().copied()).chain([d.lod_frac, d.noise]).collect();
+        for (k, v) in left.iter().enumerate() { trace[seed_at + k * 4..seed_at + k * 4 + 4].copy_from_slice(&v.to_le_bytes()); }
+        let texture = sys.board().dp.tmem.clone();
+        trace[seed_at + 76..seed_at + 76 + 0x1000].copy_from_slice(&texture);
         text.push_str(&format!("list {case}:{}\n", list.iter().map(|w| format!(" {w:016x}")).collect::<String>()));
+        if cut { break; }
     }
     let dir = std::path::Path::new(&out);
     std::fs::write(dir.join(format!("fuzz{seed}.dptrace")), &trace).unwrap();

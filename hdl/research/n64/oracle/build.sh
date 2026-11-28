@@ -12,5 +12,5 @@ out="${1:-$here/../../../target/work/n64/angrylion_oracle}"
 # chosen by the address's low two bits (the shift is by whole bytes; as fetched,
 # the expression shifts by bits and then by three, which no picture bears out).
 sed -i 's/(wstate->fill_color >> ((fb \& 3) ^ 3) << 3) \& 0xff/(wstate->fill_color >> (((fb \& 3) ^ 3) << 3)) \& 0xff/' "$core/n64video/rdp/fbuffer.c"
-gcc -O2 -w -I "$core" -o "$out" "$here/angrylion_oracle.c" "$core/n64video.c" -lm
+gcc -O2 -w -I "$core" -o "$out" "$here/angrylion_oracle.c" -lm
 echo "built $out"

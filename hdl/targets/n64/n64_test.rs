@@ -11,7 +11,8 @@
 //! And krom's CPU tests (`media/cache/krom-n64`, fetched by `research/n64/krom.py`: each test's
 //! program without the cartridge's first 4 KB, and the picture it is to show). Each tests an
 //! instruction over a few cases and writes what it got, and PASS or FAIL, on the screen: the
-//! picture the machine's memory holds where the video interface says is compared with the test's own.
+//! picture the machine's memory holds where the video interface says is searched for those words in
+//! the tests' own fonts (none may be FAIL), and compared with the test's own picture.
 use machine_n64::system::System;
 
 fn roms() -> Option<std::path::PathBuf> {
@@ -83,6 +84,7 @@ fn krom() {
     let Some(dir) = std::env::var_os("KROM_N64").map(std::path::PathBuf::from).or(dir) else { return eprintln!("no tests; skipping") };
     let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "body")).collect();
     names.sort();
+    let (Ok(green), Ok(red)) = (std::fs::read(dir.join("FontGreen8x8.bin")), std::fs::read(dir.join("FontRed8x8.bin"))) else { return eprintln!("no fonts; skipping") };
     let mut failed = Vec::new();
     for p in &names {
         let name = p.file_stem().unwrap().to_string_lossy().to_string();
@@ -97,14 +99,20 @@ fn krom() {
         if let Some(d) = std::env::var_os("KROM_SHOTS") {
             std::fs::write(std::path::Path::new(&d).join(format!("{name}.{width}x{h}.rgb")), &got).unwrap();
         }
-        if width != w {
-            failed.push(format!("{name}: the picture is {width} dots wide, not {w}"));
-            continue;
-        }
+        // What the test says of itself: PASS in its green font, FAIL in its red, wherever they are.
+        let count = |word: &str, font: &[u8]| {
+            let glyph = |c: u8, x: usize, y: usize| &font[c as usize * 256 + (y * 8 + x) * 4..][..3];
+            let at = |x: usize, y: usize| &got[(y * width + x) * 3..][..3];
+            (0..h.saturating_sub(7)).flat_map(|y| (0..width.saturating_sub(31)).map(move |x| (x, y))).filter(|&(x, y)| word.bytes().enumerate().all(|(k, c)| (0..8).all(|gy| (0..8).all(|gx| at(x + k * 8 + gx, y + gy) == glyph(c, gx, gy))))).count()
+        };
+        let (passes, fails) = (count("PASS", &green), count("FAIL", &red));
         let differ = got.chunks(3).zip(want[8..].chunks(3)).filter(|(a, b)| a != b).count();
-        match differ {
-            0 => println!("{name}: the picture is the test's own, every dot of {w} by {h}"),
-            n => failed.push(format!("{name}: {n} dots of {} differ from the test's own picture", w * h)),
+        match (fails, passes, differ) {
+            (0, 1.., 0) => println!("{name}: {passes} PASS, no FAIL; the picture is the test's own in every dot"),
+            // (Some of the collection's pictures were taken of an earlier build of their test: laid out otherwise.)
+            (0, 1.., n) => println!("{name}: {passes} PASS, no FAIL ({n} dots are not the collection's picture's)"),
+            (0, 0, _) => failed.push(format!("{name}: no PASS and no FAIL on the screen")),
+            (f, p, _) => failed.push(format!("{name}: {f} FAIL ({p} PASS)")),
         }
     }
     assert!(failed.is_empty(), "failed: {failed:#?}");

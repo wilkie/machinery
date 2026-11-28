@@ -43,8 +43,9 @@ isa VR4300 {
     /// The system coprocessor's registers, by number: 12 Status, 13
     /// Cause, 14 EPC, 30 ErrorEPC among them.
     register C0: [u64; 32];
-    /// Set by LL, cleared by an exception's return: SC stores only while
-    /// it is set.
+    /// Set by LL (which also leaves the address it read, less its low four
+    /// bits, in the coprocessor's LLAddr, register 17), cleared by an
+    /// exception's return: SC stores only while it is set.
     register LLBIT: u1;
 
     fault RI { vector: 10, class: Fault }
@@ -249,8 +250,8 @@ isa VR4300 {
     instruction Ldr { mnemonic "ldr"; encoding { opcode ["011011ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); let a = R[rs] + sx16(n); let k = (7 - ((a & 7) as u7)) * 8; let w = load64(a & 0xFFFFFFFFFFFFFFF8); let m: u64 = 0xFFFFFFFFFFFFFFFF >> k; set(t, (R[t] & ~m) | (w >> k)); } }
     instruction Sdl { mnemonic "sdl"; encoding { opcode ["101100ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); let a = R[rs] + sx16(n); let k = ((a & 7) as u7) * 8; let b = a & 0xFFFFFFFFFFFFFFF8; let w = load64(b); let m: u64 = 0xFFFFFFFFFFFFFFFF >> k; store64(b, (w & ~m) | (R[t] >> k)); } }
     instruction Sdr { mnemonic "sdr"; encoding { opcode ["101101ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); let a = R[rs] + sx16(n); let k = (7 - ((a & 7) as u7)) * 8; let b = a & 0xFFFFFFFFFFFFFFF8; let w = load64(b); let m: u64 = 0xFFFFFFFFFFFFFFFF << k; store64(b, (w & ~m) | (R[t] << k)); } }
-    instruction Ll { mnemonic "ll"; encoding { opcode ["110000ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); set(t, sx32(load32(R[rs] + sx16(n)))); LLBIT = 1; } }
-    instruction Lld { mnemonic "lld"; encoding { opcode ["110100ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); set(t, load64(R[rs] + sx16(n))); LLBIT = 1; } }
+    instruction Ll { mnemonic "ll"; encoding { opcode ["110000ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); let a = R[rs] + sx16(n); set(t, sx32(load32(a))); LLBIT = 1; C0[17] = (phys(a) as u64) >> 4; } }
+    instruction Lld { mnemonic "lld"; encoding { opcode ["110100ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); let a = R[rs] + sx16(n); set(t, load64(a)); LLBIT = 1; C0[17] = (phys(a) as u64) >> 4; } }
     instruction Sc { mnemonic "sc"; encoding { opcode ["111000ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); if LLBIT == 1 { store32(R[rs] + sx16(n), R[t] as u32); } set(t, LLBIT as u64); } }
     instruction Scd { mnemonic "scd"; encoding { opcode ["111100ss", "qqqttttt"] { s: rs_hi, q: rs_lo, t: rt }; Imm16 } operands (s: rs_hi, q: rs_lo, t: rt, n: imm16); semantics { let rs = rs_of(s, q); if LLBIT == 1 { store64(R[rs] + sx16(n), R[t]); } set(t, LLBIT as u64); } }
     /// The caches are not described: nothing.

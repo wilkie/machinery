@@ -7,12 +7,15 @@ test's own program, which the boot code would copy to memory), and the picture e
 which is turned into plain red, green and blue bytes (NAME.rgb, 640 by 480) for the harness to compare
 with. Run with -I; it reads what it fetched as data only.
 
-    python3 -I research/n64/krom.py [DIRECTORY]
+    python3 -I research/n64/krom.py [DIRECTORY [PART...]]
+
+PART: a directory of the collection's CPUTest (CPU by default; CP0, CP1, Exceptions), taken with
+all beneath it.
 """
 import json, os, struct, sys, urllib.request, zlib
 
-API = "https://api.github.com/repos/PeterLemon/N64/contents/CPUTest/CPU"
-RAW = "https://raw.githubusercontent.com/PeterLemon/N64/master/CPUTest/CPU"
+API = "https://api.github.com/repos/PeterLemon/N64/contents/CPUTest"
+RAW = "https://raw.githubusercontent.com/PeterLemon/N64/master/CPUTest"
 
 def get(url, first=None):
     r = urllib.request.Request(url, headers={"User-Agent": "curl"})
@@ -58,22 +61,33 @@ def rgb(png):
             out += pal[px[0] * 3:px[0] * 3 + 3] if colour == 3 else px[:3]
     return w, h, bytes(out)
 
+def walk(path, out):
+    """Every test under `path`: a cartridge with a picture of its name beside it."""
+    files = json.loads(get(f"{API}/{path}"))
+    files = [f for f in files if f["type"] == "dir" or f["name"].endswith((".N64", ".png"))]
+    names = [f["name"] for f in files]
+    for f in files:
+        if f["type"] == "dir" and f["name"] != "LIB":
+            walk(f"{path}/{f['name']}", out)
+    for rom in [n for n in names if n.endswith(".N64")]:
+        name = rom[:-4]
+        if name + ".png" not in names:
+            print(f"{name}: no picture beside it; left")
+            continue
+        body = get(f"{RAW}/{path}/{rom}", first=0x1000)
+        w, h, dots = rgb(get(f"{RAW}/{path}/{name}.png"))
+        open(os.path.join(out, name + ".body"), "wb").write(body)
+        open(os.path.join(out, name + ".rgb"), "wb").write(struct.pack("<II", w, h) + dots)
+        print(f"{name}: {len(body)} bytes of program, a picture of {w} by {h}")
+
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(here, "..", "..", "..", "media", "cache", "krom-n64")
     os.makedirs(out, exist_ok=True)
-    for d in json.loads(get(API)):
-        if d["type"] != "dir":
-            continue
-        files = [f["name"] for f in json.loads(get(f"{API}/{d['name']}"))]
-        for rom in [f for f in files if f.endswith(".N64")]:
-            name = rom[:-4]
-            if name + ".png" not in files:
-                continue
-            body = get(f"{RAW}/{d['name']}/{rom}", first=0x1000)
-            w, h, dots = rgb(get(f"{RAW}/{d['name']}/{name}.png"))
-            open(os.path.join(out, name + ".body"), "wb").write(body)
-            open(os.path.join(out, name + ".rgb"), "wb").write(struct.pack("<II", w, h) + dots)
-            print(f"{name}: {len(body)} bytes of program, a picture of {w} by {h}")
+    # (The tests' two fonts, by which the harness finds PASS and FAIL on a screen.)
+    for font in ["FontGreen8x8.bin", "FontRed8x8.bin"]:
+        open(os.path.join(out, font), "wb").write(get(f"{RAW}/CPU/ADD/{font}"))
+    for part in sys.argv[2:] or ["CPU"]:
+        walk(part, out)
 
 main()

@@ -439,6 +439,7 @@ component N64Dp {
         state shift_b: i32 = 0;
         state past_a: i32 = 0;
         state past_b: i32 = 0;
+        state past_raw: i32 = 0;
         /// A load of a palette over more than a line stops the processor
         /// for good (until it is reset): nothing is drawn after.
         state crashed: bool = false;
@@ -1130,9 +1131,18 @@ component N64Dp {
             let overflow = ((memcvg + cvg_now) & 8) != 0;
             prewrap = overflow;
             let enc = dz_number(dz_pix);
+            // (The shifts are worked out only where a blend weighs by memory's
+            // coverage: this dot's for the cycle that does, the dot before's for
+            // the first cycle of two; else they stay as they were.)
+            let two = cycle_type() == 1;
+            let by_first = ((modes >> 18) & 3) == 1;
+            let by_second = ((modes >> 16) & 3) == 1;
+            let now = (by_first && !two) || (by_second && two);
+            let before = by_first && two;
             if !mode(4) {
-                shift_a = 0;
-                shift_b = if enc < 11 { 4 } else { 15 - enc };
+                if now { shift_a = 0; shift_b = if enc < 11 { 4 } else { 15 - enc }; }
+                if before { past_a = 0; past_b = if enc < 11 { 4 } else { 15 - enc }; }
+                past_raw = 15;
                 blend_on = mode(14) || (!overflow && mode(3));
                 return true;
             }
@@ -1140,8 +1150,15 @@ component N64Dp {
             let zv: i32 = rd16(i << 1) as i32;
             let oz: i32 = z_unpack(zv >> 2);
             let raw: i32 = ((zv & 3) << 2) | hid(i, zv);
-            shift_a = if enc - raw < 0 { 0 } else if enc - raw > 4 { 4 } else { enc - raw };
-            shift_b = if raw - enc < 0 { 0 } else if raw - enc > 4 { 4 } else { raw - enc };
+            if now {
+                shift_a = if enc - raw < 0 { 0 } else if enc - raw > 4 { 4 } else { enc - raw };
+                shift_b = if raw - enc < 0 { 0 } else if raw - enc > 4 { 4 } else { raw - enc };
+            }
+            if before {
+                past_a = if enc - past_raw < 0 { 0 } else if enc - past_raw > 4 { 4 } else { enc - past_raw };
+                past_b = if past_raw - enc < 0 { 0 } else if past_raw - enc > 4 { 4 } else { past_raw - enc };
+            }
+            past_raw = raw;
             let mut dzmem: i32 = 1 << (raw as u5);
             let mut coplanar = false;
             let precision: i32 = (zv >> 13) & 15;
@@ -1733,7 +1750,6 @@ component N64Dp {
                 wen = if mode(3) { cvg_now > 0 } else { (mask_now & 0x80) != 0 };
                 if wen { blend_cycle(false, true); for c in 0..3 { mixed[c] = out[c]; } }
             }
-            past_a = shift_a; past_b = shift_b;
             for c in 0..4 { held[c] = ahead[c]; }
             // The first cycle of the next.
             for q in 0..4 { cur[q] = cur[q] + inc[q]; }
@@ -1742,23 +1758,18 @@ component N64Dp {
             let next_cvg: i32 = popcount(ahead_mask) as i32;
             offsets(ahead_mask);
             mask_now = ahead_mask;
-            let keep_alpha = dot[3];
-            let keep_shade = shade_alpha;
             shade_dot(next_cvg);
             lod_frac = pre_fraction;
             for c in 0..4 { texel[c] = ntex[c]; next[c] = ntex1[c]; }
             first_cycle(next_cvg);
             if wen && mode(0) && ac_alpha < (if mode(1) { random() & 0xFF } else { chan(blend_color, 3) }) { wen = false; }
             if wen {
-                let s_now = shade_alpha;
-                shade_alpha = keep_shade;
+                // (The second blend sees the shade's alpha of the dot after: the first cycle has run on.)
                 cvg_now = keep_cvg;
                 blend_dot(true);
                 write_dot(place);
                 if mode(5) { store_depth(place, z); }
-                shade_alpha = s_now;
             }
-            let _ = keep_alpha;
             dither(x + step, y);
             cvg_now = next_cvg;
             for q in 0..4 { cur[q] = cur[q] - inc[q]; }

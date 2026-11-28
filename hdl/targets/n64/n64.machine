@@ -400,6 +400,25 @@ component N64Dp {
         mem out: [i32; 4];
         mem mixed: [i32; 4];
         mem ahead: [i32; 4];
+        /// Two-cycle mode's texels a dot on, the first cycle's texel as the
+        /// second's constants, and coordinates looked ahead to.
+        mem ntex: [i32; 4];
+        mem ntex1: [i32; 4];
+        mem tprev: [i32; 4];
+        mem far: [i32; 8];
+        state dv_s: i32 = 0;
+        state dv_t: i32 = 0;
+        state level: i32 = 0;
+        state magnified: bool = false;
+        state distant: bool = false;
+        state fraction: i32 = 0;
+        state pre_fraction: i32 = 0;
+        state min_level: i32 = 0;
+        state max_level: i32 = 0;
+        state tile_a: u32 = 0;
+        state tile_b: u32 = 0;
+        state ac_alpha: i32 = 0;
+        state mask_now: u8 = 0;
         /// The chroma key's width, centre and scale, a colour each.
         mem key_w: [i32; 4];
         mem key_c: [i32; 4];
@@ -408,7 +427,7 @@ component N64Dp {
         state noise: i32 = 0;
         state cdith: i32 = 7;
         state adith: i32 = 0;
-        state lod_frac: i32 = 0xFF;
+        state lod_frac: i32 = 0;
         state cvg_now: i32 = 0;
         state memcvg: i32 = 7;
         state blend_on: bool = false;
@@ -781,7 +800,7 @@ component N64Dp {
         /// that is asked); else the one. Where the mode does not weigh
         /// (`bi_lerp` clear), the texel is taken for YUV and turned to red,
         /// green and blue by the convert command's constants.
-        fn texture(tn: u32, s_in: i32, t_in: i32) {
+        fn texture(tn: u32, s_in: i32, t_in: i32, second: bool) {
             let mut s: i32 = shifted(s_in, tf(tn, 0, 4));
             let mut t: i32 = shifted(t_in, tf(tn, 10, 4));
             let maxs = (s >> 3) >= ts(tn, 12);
@@ -801,7 +820,12 @@ component N64Dp {
                 else if (t & 0x10000) != 0 { t = 0; tfrac = 0; }
                 else { t = t >> 5; }
             } else { t = t >> 5; }
-            let weigh = mode(43);
+            let weigh = if second { mode(42) } else { mode(43) };
+            // (The second cycle may take the first's texel for the constants.)
+            let convert = second && mode(41);
+            let pr: i32 = (tprev[0] << 23) >> 23;
+            let pg: i32 = (tprev[1] << 23) >> 23;
+            let pb: i32 = (tprev[2] << 23) >> 23;
             let yuv = tf(tn, 53, 3) == 1;
             if mode(45) || mode(47) {
                 let cs = coupled(s, tf(tn, 4, 4), tf(tn, 8, 1) == 1, false);
@@ -835,7 +859,15 @@ component N64Dp {
                     let e: i32 = quad[12 + (c as u32)];
                     let sf: i32 = if c < 2 { sfrac_rg } else { sfrac };
                     let up = if c < 2 { upper_rg } else { upper };
-                    if weigh {
+                    if weigh && convert {
+                        if mode(44) && sf == 16 && tfrac == 16 {
+                            tex_out[c] = (pb + ((pr * (d - e) + pg * (b - e) + ((~e + a) << 6) + 0xC0) >> 8)) & 0x1FF;
+                        } else if up {
+                            tex_out[c] = (pb + ((pr * (d - e) + pg * (b - e) + 0x80) >> 8)) & 0x1FF;
+                        } else {
+                            tex_out[c] = (pb + ((pr * (b - a) + pg * (d - a) + 0x80) >> 8)) & 0x1FF;
+                        }
+                    } else if weigh {
                         if mode(44) && sf == 16 && tfrac == 16 {
                             tex_out[c] = (e + ((((b + d) << 6) - (e << 7) + ((~e + a) << 6) + 0xC0) >> 8)) & 0x1FF;
                         } else if up {
@@ -848,9 +880,9 @@ component N64Dp {
                 if !weigh {
                     // (y from the texel on the coordinate's side for blue's
                     // weights, u and v from the one for red's.)
-                    let y: i32 = if upper { quad[14] } else { quad[2] };
-                    let u: i32 = if upper_rg { quad[12] } else { quad[0] };
-                    let v: i32 = if upper_rg { quad[13] } else { quad[1] };
+                    let y: i32 = if convert { pb } else if upper { quad[14] } else { quad[2] };
+                    let u: i32 = if convert { pr } else if upper_rg { quad[12] } else { quad[0] };
+                    let v: i32 = if convert { pg } else if upper_rg { quad[13] } else { quad[1] };
                     tex_out[0] = (y + ((k0 * v + 0x80) >> 8)) & 0x1FF;
                     tex_out[1] = (y + ((k1 * u + k2 * v + 0x80) >> 8)) & 0x1FF;
                     tex_out[2] = (y + ((k3 * u + 0x80) >> 8)) & 0x1FF;
@@ -860,7 +892,10 @@ component N64Dp {
                 let s0 = masked(s, tf(tn, 4, 4), tf(tn, 8, 1) == 1);
                 let t0 = masked(t, tf(tn, 14, 4), tf(tn, 18, 1) == 1);
                 fetch(tn, s0, t0 & 0xFF, s0);
-                if weigh {
+                if convert { fetched[0] = pr; fetched[1] = pg; fetched[2] = pb; }
+                if weigh && convert {
+                    for c in 0..4 { tex_out[c] = tprev[2]; }
+                } else if weigh {
                     tex_out[0] = fetched[0] & 0x1FF; tex_out[1] = fetched[1] & 0x1FF; tex_out[2] = fetched[2]; tex_out[3] = fetched[3];
                 } else {
                     tex_out[0] = (fetched[2] + ((k0 * fetched[1] + 0x80) >> 8)) & 0x1FF;
@@ -1233,12 +1268,145 @@ component N64Dp {
             wr16(fa, v as u16);
             hid_set(fa >> 1, if (v & 1) == 1 { 3 } else { 0 });
         }
+        // -- the coordinates on their way to a texel -------------------------------------
+        //
+        // s, t and w as stepped are divided (s and t by w, where the mode has
+        // perspective), then held to 16 bits; and where a level of detail is
+        // wanted (the mode asks, or the combiner uses its fraction), it is
+        // taken from how far the coordinates move to the dots beside.
+        /// s and t by w: w's reciprocal from a table of 64 points and the
+        /// slopes between them, the products shifted by w's size; bits 17 and
+        /// 18 of a result say it went over or under.
+        fn divide_st(ss: i32, st: i32, sw: i32) {
+            let s16: i32 = (ss << 16) >> 16;
+            let t16: i32 = (st << 16) >> 16;
+            if !mode(51) { dv_s = s16 & 0x1FFFF; dv_t = t16 & 0x1FFFF; return; }
+            let point: [u16; 65] = [
+                0x4000, 0x3f04, 0x3e10, 0x3d22, 0x3c3c, 0x3b5d, 0x3a83, 0x39b1, 0x38e4, 0x381c, 0x375a, 0x369d, 0x35e5, 0x3532, 0x3483, 0x33d9,
+                0x3333, 0x3291, 0x31f4, 0x3159, 0x30c3, 0x3030, 0x2fa1, 0x2f15, 0x2e8c, 0x2e06, 0x2d83, 0x2d03, 0x2c86, 0x2c0b, 0x2b93, 0x2b1e,
+                0x2aab, 0x2a3a, 0x29cc, 0x2960, 0x28f6, 0x288e, 0x2828, 0x27c4, 0x2762, 0x2702, 0x26a4, 0x2648, 0x25ed, 0x2594, 0x253d, 0x24e7,
+                0x2492, 0x243f, 0x23ee, 0x239e, 0x234f, 0x2302, 0x22b6, 0x226c, 0x2222, 0x21da, 0x2193, 0x214d, 0x2108, 0x20c5, 0x2082, 0x2041, 0x2000];
+            let carry = ((sw << 16) >> 16) <= 0;
+            let w: i32 = sw & 0x7FFF;
+            // (w brought up until its top bit of 15 is set: by so many places.)
+            let mut shift: i32 = 14;
+            for k in 0..14 { if shift == 14 && ((w << ((k as u5) + 1)) & 0x8000) != 0 { shift = k as i32; } }
+            let norm: i32 = (w << (shift as u5)) & 0x3FFF;
+            let n: u7 = (norm >> 8) as u7;
+            let rcp: i32 = ((((point[n + 1] as i32) - (point[n] as i32)) * ((norm & 0xFF) << 2)) >> 10) + (point[n] as i32) & 0x7FFF;
+            let sprod: i32 = s16 * rcp;
+            let tprod: i32 = t16 * rcp;
+            let mask: i32 = 0x3FFFFFFF & (0 - (0x20000000 >> (shift as u5)));
+            let outs: i32 = sprod & mask;
+            let outt: i32 = tprod & mask;
+            let rs: i32 = if shift != 14 { sprod >> ((13 - shift) as u5) } else { sprod << 1 };
+            let rt: i32 = if shift != 14 { tprod >> ((13 - shift) as u5) } else { tprod << 1 };
+            // (Out of range is seen in the product as shifted, where there was a shift.)
+            let ps: i32 = if shift != 14 { rs } else { sprod };
+            let pt: i32 = if shift != 14 { rt } else { tprod };
+            let mut os: i32 = if outs != mask && outs != 0 { if (ps & 0x20000000) == 0 { 0x40000 } else { 0x20000 } } else { 0 };
+            let mut ot: i32 = if outt != mask && outt != 0 { if (pt & 0x20000000) == 0 { 0x40000 } else { 0x20000 } } else { 0 };
+            if carry { os = os | 0x40000; ot = ot | 0x40000; }
+            dv_s = (rs & 0x1FFFF) | os;
+            dv_t = (rt & 0x1FFFF) | ot;
+        }
+        /// A divided coordinate held to 16 bits: the most or the least where it went over or under.
+        fn held16(v: i32) -> i32 {
+            if (v & 0x40000) != 0 { return 0x7FFF; }
+            if (v & 0x20000) != 0 { return 0x8000; }
+            let top: i32 = v & 0x18000;
+            return if top == 0x8000 { 0x7FFF } else if top == 0x10000 { 0x8000 } else { v & 0xFFFF };
+        }
+        /// How far two coordinates move between two dots: the larger of the
+        /// two moves (and of `before`), 15 bits, the top one for "too far".
+        fn moved(s0: i32, s1: i32, t0: i32, t1: i32, before: i32) -> i32 {
+            let mut ds: i32 = ((s1 << 15) >> 15) - ((s0 << 15) >> 15);
+            if (ds & 0x20000) != 0 { ds = (~ds) & 0x1FFFF; }
+            let mut dt: i32 = ((t1 << 15) >> 15) - ((t0 << 15) >> 15);
+            if (dt & 0x20000) != 0 { dt = (~dt) & 0x1FFFF; }
+            if dt > ds { ds = dt; }
+            if before > ds { ds = before; }
+            return (ds & 0x7FFF) | (if (ds & 0x1C000) != 0 { 0x4000 } else { 0 });
+        }
+        /// From that, the level (`level`), whether the texture is magnified
+        /// (`magnified`) or beyond its last level (`distant`), and the
+        /// fraction between levels (`fraction`: with detail or sharpen, a
+        /// magnified texture's own).
+        fn levels(clamped: bool, lod: i32) {
+            let plain = !mode(49) && !mode(50);
+            if (lod & 0x4000) != 0 || clamped {
+                magnified = false; level = 0; distant = true; fraction = 0xFF;
+            } else if lod < 32 {
+                magnified = true; level = 0; distant = max_level == 0;
+                let l: i32 = if lod < min_level { min_level } else { lod };
+                fraction = if plain { if distant { 0xFF } else { 0 } } else { (l << 3) | (if mode(49) { 0x100 } else { 0 }) };
+            } else {
+                magnified = false;
+                level = 7 - (clz(((lod >> 5) & 0xFF) as u8) as i32);
+                if ((lod >> 5) & 0xFF) < 2 { level = 0; }
+                distant = max_level == 0 || (lod & 0x6000) != 0 || level >= max_level;
+                fraction = if plain && distant { 0xFF } else { ((lod << 3) >> (level as u5)) & 0xFF };
+            }
+        }
+        fn uses_lod() -> bool {
+            let second = ((combine >> 32) & 31) == 13 || ((combine >> 18) & 7) == 0;
+            let first = ((combine >> 47) & 31) == 13 || ((combine >> 41) & 7) == 0;
+            return mode(48) || second || (cycle_type() == 1 && first);
+        }
+        fn far_clamped(a: i32, b: i32, c: i32, d: i32) -> bool { return ((a | b | c | d) & 0x60000) != 0; }
+        /// One-cycle mode's level for a dot: from the dot after it (`ns`,
+        /// `nt`, divided) and one further along the span (or, at a span's
+        /// end, back along it or on the next line: the chip's pipeline
+        /// shows through). The tile it picks is `tile_a`.
+        fn level_one(ns: i32, nt: i32, line: u32, far_kind: u8, to_next: bool) {
+            // (far_kind: 0 two steps on, 1 a step back, 2 the next line's start and a step, 3 and two.)
+            let j8: u32 = ((line + 1) & 0x3FF) * 8;
+            for q in 4..7 {
+                far[q] = if far_kind == 0 { cur[q] + (inc[q] << 1) } else if far_kind == 1 { cur[q] - inc[q] } else if far_kind == 2 { span_at[j8 + (q as u32)] + inc[q] } else { span_at[j8 + (q as u32)] + (inc[q] << 1) };
+            }
+            divide_st(far[4] >> 16, far[5] >> 16, far[6] >> 16);
+            let clamped = far_clamped(dv_s, dv_t, ns, nt);
+            let lod: i32 = if clamped { 0 } else { moved(ns, dv_s, nt, dv_t, 0) };
+            levels(clamped, lod);
+            if to_next { pre_fraction = fraction; } else { lod_frac = fraction; }
+            if mode(48) {
+                let l: i32 = if distant { max_level } else { level };
+                tile_a = ((tile_now as i32) + l + (if mode(50) && !magnified { 1 } else { 0 })) as u32 & 7;
+            }
+        }
+        /// Two-cycle mode's: from the dot after and the dot below. Its two
+        /// tiles are `tile_a` and `tile_b` (the level's and the next; with
+        /// detail, the level above the base and the one after).
+        fn level_two(ss: i32, st: i32, to_next: bool) {
+            for q in 4..7 { far[q] = cur[q] + inc[q]; }
+            divide_st(far[4] >> 16, far[5] >> 16, far[6] >> 16);
+            let ns = dv_s;
+            let nt = dv_t;
+            divide_st((cur[4] + (dy[4] & -32768)) >> 16, (cur[5] + (dy[5] & -32768)) >> 16, (cur[6] + (dy[6] & -32768)) >> 16);
+            let clamped = far_clamped(ss, st, ns, nt) || far_clamped(dv_s, dv_t, 0, 0);
+            let lod: i32 = if clamped { 0 } else { moved(ss, dv_s, st, dv_t, moved(ss, ns, st, nt, 0)) };
+            levels(clamped, lod);
+            if to_next { pre_fraction = fraction; } else { lod_frac = fraction; }
+            if mode(48) {
+                let l: i32 = (tile_now as i32) + (if distant { max_level } else { level });
+                if !mode(50) {
+                    tile_a = (l as u32) & 7;
+                    tile_b = if distant || (!mode(49) && magnified) { tile_a } else { (tile_a + 1) & 7 };
+                } else {
+                    tile_a = ((l + (if magnified { 0 } else { 1 })) as u32) & 7;
+                    tile_b = ((l + (if !distant && !magnified { 2 } else { 1 })) as u32) & 7;
+                }
+            }
+        }
+
         /// The spans drawn, a dot at a time from the major edge's end. The
         /// texel is made a dot ahead (the chip's pipeline has it so, and the
         /// combiner may ask for the next dot's as "texel 1").
         fn spans() {
-            let copy = cycle_type() == 2;
+            let kind = cycle_type();
+            let copy = kind == 2;
             let step: i32 = if flipped { 1 } else { -1 };
+            let lod = uses_lod();
             for q in 0..8 {
                 let d: i32 = if q == 7 { if mode(2) { 0 } else { dx[q] } } else if copy && q >= 4 { (dx[q] & -32) >> 2 } else { dx[q] & -32 };
                 inc[q] = if flipped { d } else { 0 - d };
@@ -1251,34 +1419,207 @@ component N64Dp {
                     let right: i32 = span_right[j] as i32;
                     if !copy { cover_line(j); }
                     let from: i32 = if flipped { left } else { right };
-                    let away: i32 = (if flipped { from - span_edge[j] } else { span_edge[j] - from }) & 0xFFF;
+                    let raw: i32 = if flipped { from - span_edge[j] } else { span_edge[j] - from };
+                    let away: i32 = if raw == 0 { 0 } else { raw & 0xFFF };
                     for q in 0..8 { cur[q] = span_at[j * 8 + (q as u32)] + inc[q] * away; }
                     if mode(2) { cur[7] = ((prim_z & 0x7FFF) << 16) as i32; }
+                    let length: i32 = right - left;
+                    let below = span_valid[(j + 1) & 0x3FF] == 1;
+                    let j8: u32 = ((j + 1) & 0x3FF) * 8;
+                    let reach: i32 = length + away;
                     let mut x: i32 = from;
-                    let mut n: i32 = right - left;
-                    let mut first = true;
-                    while n >= 0 {
+                    let mut n: i32 = 0;
+                    tile_a = tile_now;
+                    tile_b = (tile_now + 1) & 7;
+                    while n <= length {
                         let place: u32 = ci_width * j + ((x & 0x3FF) as u32);
                         if copy {
                             copy_dot(place, cur[4] >> 16, cur[5] >> 16);
                             for q in 4..7 { cur[q] = cur[q] + inc[q]; }
-                        } else {
-                            if first { texture(tile_now, cur[4] >> 16, cur[5] >> 16); for c in 0..4 { texel[c] = tex_out[c]; } }
-                            else { for c in 0..4 { texel[c] = next[c]; } }
-                            first = false;
+                        } else if kind == 0 {
+                            let at_end = n == length;
+                            let pre = n == length - 1;
+                            // The next dot's coordinates: along the span, or the next line's first.
+                            let hop = at_end && reach > 7 && below;
+                            for q in 4..7 { far[q] = if hop { span_at[j8 + (q as u32)] } else { cur[q] + inc[q] }; }
+                            divide_st(far[4] >> 16, far[5] >> 16, far[6] >> 16);
+                            let mut ns = dv_s;
+                            let mut nt = dv_t;
+                            if n > 0 { for c in 0..4 { texel[c] = next[c]; } lod_frac = pre_fraction; }
+                            else {
+                                divide_st(cur[4] >> 16, cur[5] >> 16, cur[6] >> 16);
+                                let ss = dv_s;
+                                let st = dv_t;
+                                if lod {
+                                    level_one(ns, nt, j, if !below { 0 } else if !at_end || reach <= 7 { if (pre && reach > 7) || (at_end && reach == 7) { 1 } else { 0 } } else { 2 }, false);
+                                }
+                                texture(tile_a, held16(ss), held16(st), false);
+                                for c in 0..4 { texel[c] = tex_out[c]; }
+                            }
+                            // (The signals move on a dot before the next texel's level is taken.)
+                            let nextspan = at_end;
+                            let end2 = pre;
+                            let pre2 = n == length - 2;
                             for q in 4..7 { cur[q] = cur[q] + inc[q]; }
-                            texture(tile_now, cur[4] >> 16, cur[5] >> 16);
+                            let mut tile_n = tile_a;
+                            if lod {
+                                // The dot after the next and one beyond it, by where
+                                // in the span this is: along it, back along it, or on
+                                // the next line (the pipeline again).
+                                let long = reach > 7;
+                                let mut near: u8 = 0;
+                                let mut beyond: u8 = 0;
+                                if below {
+                                    if !nextspan {
+                                        if !end2 || !long { beyond = if (pre2 && long) || (end2 && reach == 7) { 1 } else { 0 }; }
+                                        else { near = 1; beyond = 2; }
+                                    } else if long { near = 2; beyond = 3; }
+                                    else if reach == 7 { near = 1; beyond = 2; }
+                                    else if reach == 6 { beyond = 1; }
+                                }
+                                for q in 4..7 { far[q] = if near == 0 { cur[q] + inc[q] } else if near == 1 { span_at[j8 + (q as u32)] } else { span_at[j8 + (q as u32)] + inc[q] }; }
+                                divide_st(far[4] >> 16, far[5] >> 16, far[6] >> 16);
+                                let keep_tile = tile_a;
+                                tile_a = tile_now;
+                                level_one(dv_s, dv_t, j, beyond, true);
+                                tile_n = tile_a;
+                                tile_a = keep_tile;
+                            }
+                            ns = held16(ns);
+                            nt = held16(nt);
+                            texture(tile_n, ns, nt, false);
                             for c in 0..4 { next[c] = tex_out[c]; }
                             draw_dot(x, y, place, cover[(x & 0x3FF) as u32]);
+                        } else {
+                            two_cycle_dot(x, y, place, j, n, length, below, reach);
                         }
                         for q in 0..4 { cur[q] = cur[q] + inc[q]; }
                         cur[7] = cur[7] + inc[7];
                         x = x + step;
-                        n = n - 1;
+                        n = n + 1;
                     }
                 }
                 y = y + 1;
             }
+        }
+        /// One dot of a two-cycle span. The two cycles are a dot apart in the
+        /// chip, and it shows: the first blend goes by what memory held at
+        /// the dot before, the alpha compare by the first cycle's alpha of
+        /// the dot after, and the second cycle's texels are the first's
+        /// second and the next dot's first.
+        fn two_cycle_dot(x: i32, y: i32, place: u32, j: u32, n: i32, length: i32, below: bool, reach: i32) {
+            let lod = uses_lod();
+            let step: i32 = if flipped { 1 } else { -1 };
+            let j8: u32 = ((j + 1) & 0x3FF) * 8;
+            if n == 0 {
+                divide_st(cur[4] >> 16, cur[5] >> 16, cur[6] >> 16);
+                let ss = dv_s; let st = dv_t;
+                if lod { level_two(ss, st, false); }
+                texture(tile_a, held16(ss), held16(st), false);
+                for c in 0..4 { texel[c] = tex_out[c]; tprev[c] = tex_out[c]; }
+                texture(tile_b, held16(ss), held16(st), true);
+                for c in 0..4 { next[c] = tex_out[c]; }
+                mask_now = cover[(x & 0x3FF) as u32];
+                cvg_now = popcount(mask_now) as i32;
+                offsets(mask_now);
+                shade_dot(cvg_now);
+                dither(x, y);
+                first_cycle(cvg_now);
+            }
+            let z_raw = cur[7];
+            for q in 4..7 { cur[q] = cur[q] + inc[q]; }
+            divide_st(cur[4] >> 16, cur[5] >> 16, cur[6] >> 16);
+            let ss = dv_s; let st = dv_t;
+            if n < length || !below || reach < 3 {
+                if lod { level_two(ss, st, true); }
+                texture(tile_a, held16(ss), held16(st), false);
+                for c in 0..4 { ntex[c] = tex_out[c]; tprev[c] = tex_out[c]; }
+                texture(tile_b, held16(ss), held16(st), true);
+                for c in 0..4 { ntex1[c] = tex_out[c]; }
+            } else {
+                // (At a span's end the second texel is the next line's first dot's.)
+                divide_st(span_at[j8 + 4] >> 16, span_at[j8 + 5] >> 16, span_at[j8 + 6] >> 16);
+                let s2 = dv_s; let t2 = dv_t;
+                let mut tile_c = tile_now;
+                if lod {
+                    divide_st((span_at[j8 + 4] + (dy[4] & -32768)) >> 16, (span_at[j8 + 5] + (dy[5] & -32768)) >> 16, (span_at[j8 + 6] + (dy[6] & -32768)) >> 16);
+                    let mut clamped = far_clamped(s2, t2, dv_s, dv_t);
+                    let mut l: i32 = if clamped { 0 } else { moved(s2, dv_s, t2, dv_t, 0) };
+                    levels(clamped, l);
+                    pre_fraction = fraction;
+                    if mode(48) {
+                        tile_a = (((tile_now as i32) + (if distant { max_level } else { level }) + (if mode(50) && !magnified { 1 } else { 0 })) as u32) & 7;
+                        divide_st((span_at[j8 + 4] + inc[4]) >> 16, (span_at[j8 + 5] + inc[5]) >> 16, (span_at[j8 + 6] + inc[6]) >> 16);
+                        clamped = clamped || far_clamped(dv_s, dv_t, 0, 0);
+                        l = if clamped { l } else { moved(s2, dv_s, t2, dv_t, l) };
+                        levels(clamped, l);
+                        tile_c = (((tile_now as i32) + (if distant { max_level } else { level }) + (if mode(50) && !magnified { 1 } else { 0 })) as u32) & 7;
+                    }
+                }
+                texture(tile_a, held16(ss), held16(st), false);
+                for c in 0..4 { ntex[c] = tex_out[c]; }
+                texture(tile_c, held16(s2), held16(t2), false);
+                for c in 0..4 { ntex1[c] = tex_out[c]; }
+            }
+            // The second cycle of this dot.
+            let keep7 = cur[7];
+            cur[7] = z_raw;
+            let z = depth_dot(cvg_now);
+            cur[7] = keep7;
+            for c in 0..4 { texel[c] = next[c]; next[c] = ntex[c]; }
+            combine_cycle(true);
+            finish_dot();
+            read_dot(place, true);
+            let mut wen = depth_test(place, z);
+            if wen {
+                wen = if mode(3) { cvg_now > 0 } else { (mask_now & 0x80) != 0 };
+                if wen { blend_cycle(false, true); for c in 0..3 { mixed[c] = out[c]; } }
+            }
+            past_a = shift_a; past_b = shift_b;
+            for c in 0..4 { held[c] = ahead[c]; }
+            // The first cycle of the next.
+            for q in 0..4 { cur[q] = cur[q] + inc[q]; }
+            let ahead_mask: u8 = if n < length { cover[((x + step) & 0x3FF) as u32] } else { 0 };
+            let keep_cvg = cvg_now;
+            let next_cvg: i32 = popcount(ahead_mask) as i32;
+            offsets(ahead_mask);
+            mask_now = ahead_mask;
+            let keep_alpha = dot[3];
+            let keep_shade = shade_alpha;
+            shade_dot(next_cvg);
+            lod_frac = pre_fraction;
+            for c in 0..4 { texel[c] = ntex[c]; next[c] = ntex1[c]; }
+            first_cycle(next_cvg);
+            if wen && mode(0) && ac_alpha < (if mode(1) { random() & 0xFF } else { chan(blend_color, 3) }) { wen = false; }
+            if wen {
+                let s_now = shade_alpha;
+                shade_alpha = keep_shade;
+                cvg_now = keep_cvg;
+                blend_dot(true);
+                write_dot(place);
+                if mode(5) { store_depth(place, z); }
+                shade_alpha = s_now;
+            }
+            let _ = keep_alpha;
+            dither(x + step, y);
+            cvg_now = next_cvg;
+            for q in 0..4 { cur[q] = cur[q] - inc[q]; }
+        }
+        /// The combiner's first cycle of two, for a dot of coverage `cvg`: the
+        /// combined colour, and the alpha the compare will go by.
+        fn first_cycle(cvg: i32) {
+            combine_cycle(false);
+            for c in 0..3 { comb[c] = wide[c] >> 8; }
+            comb[3] = wide[3];
+            if mode(0) {
+                let mut a: i32 = RdpClamp(nine(comb[3])) as i32;
+                if a == 0xFF { a = 0x100; }
+                if !mode(13) { a = a + adith; if (a & 0x100) != 0 { a = 0xFF; } }
+                else { a = if mode(12) { (a * cvg + 4) >> 3 } else { cvg << 5 }; if a > 0xFF { a = 0xFF; } }
+                ac_alpha = a;
+            }
+            shade_alpha = shade[3] + adith;
+            if (shade_alpha & 0x100) != 0 { shade_alpha = 0xFF; }
         }
 
         // -- the loads ----------------------------------------------------------------
@@ -1406,6 +1747,7 @@ component N64Dp {
                 dz_pix = if (sum & 0xC000) != 0 { 0x8000 } else if (sum & 0xFFFF) == 0 { 1 } else if sum == 1 { 3 } else { (0x8000 >> (clz((sum & 0xFFFF) as u16) as u5)) << 1 };
                 if mode(2) { dz_pix = prim_dz as i32; }
                 tile_now = ((w >> 48) & 7) as u32;
+                max_level = ((w >> 51) & 7) as i32;
                 walk(w[55] == 1, sx(w >> 32, 14), sx(w >> 16, 14), sx(w, 14),
                     sx(cmd[1] >> 32, 28), sx(cmd[3] >> 32, 28), sx(cmd[2] >> 32, 28),
                     sx(cmd[1], 30), sx(cmd[3], 30), sx(cmd[2], 30));
@@ -1421,6 +1763,7 @@ component N64Dp {
                 let xh: u32 = ((w >> 12) as u32) & 0xFFF;
                 if cycle_type() >= 2 { yl = yl | 3; }
                 tile_now = ((w >> 24) & 7) as u32;
+                max_level = 0;
                 let v = cmd[1];
                 val[4] = (((v >> 48) & 0xFFFF) << 16) as i32;
                 val[5] = (((v >> 32) & 0xFFFF) << 16) as i32;
@@ -1455,6 +1798,7 @@ component N64Dp {
                 let xh: u32 = ((w >> 12) as u32) & 0xFFF;
                 if cycle_type() >= 2 { yl = yl | 3; }
                 clear_steps();
+                max_level = 0;
                 dz_pix = if mode(2) { prim_dz as i32 } else { 1 };
                 let xlf: i32 = ((((xl >> 2) & 0x3FF) << 16) | ((xl & 3) << 14)) as i32;
                 let xhf: i32 = ((((xh >> 2) & 0x3FF) << 16) | ((xh & 3) << 14)) as i32;
@@ -1483,7 +1827,7 @@ component N64Dp {
             if op == 0x37 { fill_color = w as u32; }
             if op == 0x38 { fog_color = w as u32; }
             if op == 0x39 { blend_color = w as u32; }
-            if op == 0x3A { prim_color = w as u32; prim_lod = ((w >> 32) & 0xFF) as u32; }
+            if op == 0x3A { prim_color = w as u32; prim_lod = ((w >> 32) & 0xFF) as u32; min_level = ((w >> 40) & 31) as i32; }
             if op == 0x3B { env_color = w as u32; }
             if op == 0x3C { combine = w; }
             if op == 0x3D { ti_format = ((w >> 53) & 7) as u8; ti_size = ((w >> 51) & 3) as u8; ti_width = (((w >> 32) & 0x3FF) as u32) + 1; ti_addr = (w as u32) & 0xFFFFFF; }

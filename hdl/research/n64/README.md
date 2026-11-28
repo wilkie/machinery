@@ -250,6 +250,51 @@ to the eye). The graphics processor's own time a frame is not measured.
    nothing), ares being held to tests run on the console. Which is
    the hardware's is not settled here.
 
+   **The display processor** is begun (`N64Dp`, in `n64.machine`,
+   on `rdp.machine`'s units): its registers and command list (from
+   memory, or the signal processor's, whose coprocessor 0 now
+   reaches it), the edge walker with a dot's coverage, fill mode,
+   copy mode, one-cycle mode (shade, textures of the tiles' sizes
+   and formats with palettes, the three loads, the combiner, alpha
+   compare, depth, the blender, dither, coverage kept), rectangles
+   and triangles. It draws through the bus a byte at a time, in the
+   reference: nothing of it is a kernel or a shader yet.
+
+   The collection has 93 tests of it with pictures. Those pictures
+   are an emulator's, not the console's, which shows where textures
+   are filtered or blended (its in-between dots are half as bright as
+   any weighing of texels gives; a palette of intensity and alpha
+   comes out a colour its data does not hold) and in two other ways
+   the harness now allows for: most were taken with the 237 lines the
+   tests show stretched over 240, each a little differently placed,
+   and some 32-bit tests' pictures are their 16-bit twins' files. So
+   the harness holds a picture as far as it can be held:
+
+   - 22 are the collection's in every dot: the fill, the copy-mode
+     rectangles and triangles in three formats, the one-cycle fills,
+     depth compared and stored, the plain triangles of both hands,
+     plotted lines, the prim colour, and the two tests that write
+     PASS (one drawn from the signal processor's memory);
+   - 1 within a step of five-bit colour (the shaded triangle: 4,783
+     dots a step off, which is dither or the shade's last bit);
+   - 50 by their shapes alone (the same dots drawn, within a
+     twentieth): the one-cycle textured rectangles and triangles,
+     whose colours differ in a few hundred to a few thousand dots,
+     and the fill-mode and one-cycle triangles' edges (about 400 dots
+     each: here a fill-mode triangle's right edge counts, as a
+     rectangle's does). Their colours are checked by nothing;
+   - 4 of lines a dot wide, which differ and are not held to;
+   - 3 not compared (a twin's picture), 13 left out (8 that move, 4
+     of YUV textures and 1 of an 8-bit picture, neither described).
+
+   What that leaves unchecked is most of what makes the processor
+   hard: the filter's weights, the blender and its divide, coverage
+   at edges, perspective, levels of detail, two-cycle mode (drawn as
+   one). They are from memory of angrylion's rasteriser, and a
+   reference that is the console's (angrylion itself, or dumps from
+   hardware) is what the next step needs before any of it is trusted
+   or handed to a shader.
+
    Not checked by any test: the vector unit's VCH, the square roots,
    most of the vector loads and stores (LPV, LUV, LHV, LFV, LRV and
    the stores of their kinds), which are from memory of ares.

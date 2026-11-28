@@ -5,11 +5,12 @@
 // What is described: RDRAM, 8 MB (with the expansion); the peripheral
 // interface's registers, and its copy from the cartridge to memory
 // (which is how a cartridge's program gets anything past its first
-// megabyte); the cartridge's ROM on the bus; the video interface's
+// megabyte); the cartridge's ROM on the bus; the interrupt interface,
+// with the two interrupts there are yet; the video interface's
 // registers and its beam (the picture is memory's: a host reads it
 // there). What is only kept as it is
 // written, and read back as it was (`N64Regs`): the signal processor's
-// memory and registers, the display processor's, the interrupt, audio, memory and serial interfaces', and the boot ROM's RAM. Those
+// memory and registers, the display processor's, the audio, memory and serial interfaces', and the boot ROM's RAM. Those
 // are places for the descriptions to come, and wrong where a program
 // reads what the hardware would have changed.
 //
@@ -44,8 +45,13 @@ bus N64Bus {
 
 component CpuVr4300 {
     isa VR4300;
-    ports { bus bus: N64Bus::Master; }
+    ports {
+        bus bus: N64Bus::Master;
+        /// The interrupt line, from the interrupt interface.
+        in int_line: bool;
+    }
     model {
+        on irq_line() -> bool { return int_line; }
         on mem.read_u8(addr: u29) -> u8 { return bus.read(space: Space::Mem, addr: addr as u32).data; }
         on mem.write_u8(addr: u29, data: u8) { bus.write(space: Space::Mem, addr: addr as u32, data: data); }
     }
@@ -71,18 +77,71 @@ component N64Regs {
     }
 }
 
+/// The interrupt interface: which of the console's parts ask for the
+/// processor (register 08h: bit 3 the video interface, bit 4 the
+/// peripheral one; the others' are to come), which are let through
+/// (0Ch: written as pairs of bits, one to forbid and one to allow each),
+/// and the line to the processor. 04h is the chip's version.
+component N64Mi {
+    ports {
+        bus port: N64Bus::Slave;
+        in vi_int: bool;
+        in pi_int: bool;
+        out irq: bool;
+    }
+    model {
+        mem regs: [u8; 16];
+        state mask: u8 = 0;
+
+        fn asked() -> u8 { return (if vi_int { 8 } else { 0 }) | (if pi_int { 16 } else { 0 }); }
+        fn settle() { irq = (asked() & mask) != 0; }
+        on vi_int(value: bool) { settle(); }
+        on pi_int(value: bool) { settle(); }
+
+        on port.read(space: Space, addr: u32) -> (data: u8, wait: u8) {
+            let r = (addr & 15) as u8;
+            if r >= 4 && r < 8 {
+                let version: [u8; 4] = [0x02, 0x02, 0x01, 0x02];
+                return (data: version[r - 4], wait: 0);
+            }
+            if r == 0x0B { return (data: asked(), wait: 0); }
+            if r == 0x0F { return (data: mask, wait: 0); }
+            if r >= 8 { return (data: 0, wait: 0); }
+            return (data: regs[r], wait: 0);
+        }
+        on port.write(space: Space, addr: u32, data: u8) -> (wait: u8) {
+            let r = (addr & 15) as u8;
+            regs[r] = data;
+            if r == 0x0F {
+                // (Bits 2i and 2i+1 forbid and allow interrupt i.)
+                let v: u16 = ((regs[0x0E] as u16) << 8) | (data as u16);
+                for i in 0..6 {
+                    if v[2 * (i as u4)] == 1 { mask = mask & ~((1 as u8) << (i as u3)); }
+                    if v[2 * (i as u4) + 1] == 1 { mask = mask | ((1 as u8) << (i as u3)); }
+                }
+                settle();
+            }
+            return (wait: 0);
+        }
+    }
+}
+
 /// The video interface, the first of it: its registers, 32 bits each,
 /// most significant byte first (00h control: the low two bits say 16 or
 /// 32 bits a dot; 04h where in memory the picture starts; 08h its width
 /// in dots; 10h the line the beam is on, in half-lines; 18h the half-
-/// lines of a field), and the beam going down the field in time. The
+/// lines of a field; 0Ch the half-line to interrupt at), and the beam
+/// going down the field in time. The
 /// picture itself is what memory holds from the origin: a host reads it
-/// there (`frames` counts the fields gone by). The interrupt at a line,
-/// the scaling and the filters are to come.
+/// there (`frames` counts the fields gone by). The scaling and the
+/// filters are to come.
 component N64Vi {
     ports {
         clock clk;
         bus port: N64Bus::Slave;
+        /// Its interrupt: raised when the beam comes to the line register
+        /// 0Ch names, until the beam's line is written.
+        out intr: bool;
     }
     model {
         mem regs: [u8; 64];
@@ -95,7 +154,7 @@ component N64Vi {
         fn reg(r: u8) -> u32 {
             return ((regs[r] as u32) << 24) | ((regs[r + 1] as u32) << 16) | ((regs[r + 2] as u32) << 8) | (regs[r + 3] as u32);
         }
-        /// The half-lines of a field: as written, or NTSC's 525 until it is.
+        /// The half-lines of a field (VI): as written, or NTSC's 525 until it is.
         fn field() -> u32 {
             let v = reg(0x18) & 0x3FF;
             return if v == 0 { 525 } else { v };
@@ -107,7 +166,10 @@ component N64Vi {
             return (data: regs[r], wait: 0);
         }
         on port.write(space: Space, addr: u32, data: u8) -> (wait: u8) {
-            regs[(addr & 63) as u8] = data;
+            let r = (addr & 63) as u8;
+            // (A write of the beam's line takes the interrupt back.)
+            if r >= 0x10 && r < 0x14 { intr = false; return (wait: 0); }
+            regs[r] = data;
             return (wait: 0);
         }
         /// A half-line is 2,976 of the processor's cycles (93.75 MHz, 60
@@ -118,6 +180,7 @@ component N64Vi {
                 into = into - 2976;
                 line = line + 1;
                 if line >= field() { line = 0; frames = frames + 1; }
+                if line == (reg(0x0C) & 0x3FF) { intr = true; }
             }
             return 2976 - into;
         }
@@ -135,6 +198,9 @@ component N64Pi {
         bus port: N64Bus::Slave;
         bus cart: N64Bus::Slave;
         bus dma: N64Bus::Master;
+        /// Its interrupt: raised when a copy ends, until bit 1 of the
+        /// status is written.
+        out intr: bool;
     }
     model {
         /// The cartridge's ROM, from 10000000h on the bus.
@@ -152,12 +218,16 @@ component N64Pi {
 
         on port.read(space: Space, addr: u32) -> (data: u8, wait: u8) {
             let r = (addr & 63) as u8;
-            if r == 0x13 { return (data: if left > 0 { 1 } else { 0 }, wait: 0); }
+            if r == 0x13 { return (data: (if left > 0 { 1 } else { 0 }) | (if intr { 8 } else { 0 }), wait: 0); }
             if r >= 0x10 && r < 0x13 { return (data: 0, wait: 0); }
             return (data: regs[r], wait: 0);
         }
         on port.write(space: Space, addr: u32, data: u8) -> (wait: u8) {
             let r = (addr & 63) as u8;
+            if r == 0x13 {
+                if data[1] == 1 { intr = false; }
+                return (wait: 0);
+            }
             regs[r] = data;
             if r == 0x0F {
                 to = reg(0) & 0x00FFFFFF;
@@ -171,11 +241,14 @@ component N64Pi {
 
         /// The copy, made when the interface next has the bus.
         on tick @ clk (n: u32) -> u32 {
-            while left > 0 {
-                dma.write(space: Space::Mem, addr: to & 0x7FFFFF, data: rom[from & 0x3FFFFFF]);
-                to = to + 1;
-                from = from + 1;
-                left = left - 1;
+            if left > 0 {
+                while left > 0 {
+                    dma.write(space: Space::Mem, addr: to & 0x7FFFFF, data: rom[from & 0x3FFFFFF]);
+                    to = to + 1;
+                    from = from + 1;
+                    left = left - 1;
+                }
+                intr = true;
             }
             return 64;
         }
@@ -190,7 +263,7 @@ system N64 {
     component pi: N64Pi @ cpu_clk;
     component sp: N64Regs;
     component dp: N64Regs;
-    component mi: N64Regs;
+    component mi: N64Mi;
     component vi: N64Vi @ cpu_clk;
     component ai: N64Regs;
     component ri: N64Regs;
@@ -212,6 +285,10 @@ system N64 {
         slave pi.cart @ mem 0x10000000..=0x1FBFFFFF;
         slave pif.port @ mem 0x1FC00000..=0x1FCFFFFF;
     }
+
+    wire mi.vi_int = vi.intr;
+    wire mi.pi_int = pi.intr;
+    wire cpu.int_line = mi.irq;
 
     /// The reference: the model as described.
     profile reference { default: model; }

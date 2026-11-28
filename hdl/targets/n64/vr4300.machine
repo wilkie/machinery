@@ -11,7 +11,7 @@
 // Not here yet: the floating-point unit (COP1 raises "coprocessor
 // unusable"), the TLB (an address is its low 29 bits, as in the two
 // unmapped kernel segments, wherever it is), address-error exceptions,
-// the timer, and any timing (the table is to come: every instruction is
+// and any timing (the table is to come: every instruction is
 // one cycle of the pipeline but for multiplies, divides and loads'
 // interlocks, and the bus's time is the system's).
 //
@@ -48,7 +48,13 @@ isa VR4300 {
     /// exception's return: SC stores only while it is set.
     register LLBIT: u1;
 
+    /// The half of the timer's count.
+    register HALF: u1;
+
     fault RI { vector: 10, class: Fault }
+
+    /// The interrupt line (on the N64, from the interrupt interface).
+    extern fn irq_line() -> bool;
 
     // -- the instruction stream ------------------------------------------------------
 
@@ -61,8 +67,32 @@ isa VR4300 {
         PC = PC + 1;
         return b;
     }
-    /// Before each instruction: a branch on its way moves along.
+    /// An interrupt, taken between two instructions: as an exception of
+    /// code 0, to come back to the instruction that was next (the branch,
+    /// if that was its delay slot; the target, if the slot was made).
+    fn interrupt() {
+        let mut slot: u64 = 0;
+        if DELAY == 2 { C0[14] = TARGET; }
+        else if DELAY == 1 { C0[14] = PC - 4; slot = 0x80000000; }
+        else { C0[14] = PC; }
+        C0[13] = (C0[13] & 0x7FFFFF83) | slot;
+        C0[12] = C0[12] | 2;
+        PC = 0xFFFFFFFF80000180;
+        DELAY = 0;
+    }
+    /// Before each instruction: the timer (Count goes up every other
+    /// cycle, here every other instruction, and meeting Compare raises
+    /// interrupt 7), the interrupt line (interrupt 2), an interrupt taken
+    /// if one is asked for and let through, and a branch on its way
+    /// moved along.
     fn boundary() -> bool {
+        HALF = HALF + 1;
+        if HALF == 0 {
+            C0[9] = (C0[9] + 1) & 0xFFFFFFFF;
+            if C0[9] == (C0[11] & 0xFFFFFFFF) { C0[13] = C0[13] | 0x8000; }
+        }
+        C0[13] = (C0[13] & 0xFFFFFFFFFFFFFBFF) | (if irq_line() { 0x400 } else { 0 });
+        if (C0[12] & 7) == 1 && (C0[13] & C0[12] & 0xFF00) != 0 { interrupt(); return true; }
         if DELAY == 2 { PC = TARGET; DELAY = 0; }
         else if DELAY == 1 { DELAY = 2; }
         return false;
@@ -98,6 +128,14 @@ isa VR4300 {
         C0[12] = C0[12] | 2;
         PC = 0xFFFFFFFF80000180;
         DELAY = 0;
+    }
+    /// A write to the system coprocessor: Compare's takes back the
+    /// timer's interrupt; of Cause only the two software interrupts are
+    /// written.
+    fn mtc0(r: u5, v: u64) {
+        if r == 13 { C0[13] = (C0[13] & 0xFFFFFFFFFFFFFCFF) | (v & 0x300); return; }
+        C0[r] = v;
+        if r == 11 { C0[13] = C0[13] & 0xFFFFFFFFFFFF7FFF; }
     }
     fn load8(a: u64) -> u8 { return mem.read_u8(phys(a)); }
     fn load16(a: u64) -> u16 { return mem.read_u16(phys(a)); }
@@ -261,8 +299,8 @@ isa VR4300 {
 
     instruction Mfc0 { mnemonic "mfc0"; encoding { opcode ["01000000", "000ttttt", "ddddd---", "--------"] { t: rt, d: rd } } operands (t: rt, d: rd); semantics { set(t, sx32(C0[d] as u32)); } }
     instruction Dmfc0 { mnemonic "dmfc0"; encoding { opcode ["01000000", "001ttttt", "ddddd---", "--------"] { t: rt, d: rd } } operands (t: rt, d: rd); semantics { set(t, C0[d]); } }
-    instruction Mtc0 { mnemonic "mtc0"; encoding { opcode ["01000000", "100ttttt", "ddddd---", "--------"] { t: rt, d: rd } } operands (t: rt, d: rd); semantics { C0[d] = sx32(R[t] as u32); } }
-    instruction Dmtc0 { mnemonic "dmtc0"; encoding { opcode ["01000000", "101ttttt", "ddddd---", "--------"] { t: rt, d: rd } } operands (t: rt, d: rd); semantics { C0[d] = R[t]; } }
+    instruction Mtc0 { mnemonic "mtc0"; encoding { opcode ["01000000", "100ttttt", "ddddd---", "--------"] { t: rt, d: rd } } operands (t: rt, d: rd); semantics { mtc0(d, sx32(R[t] as u32)); } }
+    instruction Dmtc0 { mnemonic "dmtc0"; encoding { opcode ["01000000", "101ttttt", "ddddd---", "--------"] { t: rt, d: rd } } operands (t: rt, d: rd); semantics { mtc0(d, R[t]); } }
     /// ERET: back to where an exception was taken (ErrorEPC if ERL), with
     /// no delay slot.
     instruction Eret {
@@ -409,4 +447,11 @@ test "an exception in a delay slot names the branch" on VR4300 {
     run bytes [0x10, 0x43, 0x00, 0x10];
     run bytes [0x00, 0x00, 0x00, 0x0C];
     expect { C0[14] == 0x80001000; C0[13] & 0x80000000 == 0x80000000; PC == 0xFFFFFFFF80000180; }
+}
+test "the timer: Count meets Compare and the interrupt is taken in place of the next instruction" on VR4300 {
+    given { PC = 0x80001000; C0[9] = 9; C0[11] = 10; C0[12] = 0x8001; }
+    run bytes [0x00, 0x00, 0x00, 0x00];
+    expect { PC == 0x80001004; C0[9] == 9; }
+    run bytes [0x00, 0x00, 0x00, 0x00];
+    expect { C0[9] == 10; C0[13] & 0x8000 == 0x8000; PC == 0xFFFFFFFF80000180; C0[14] == 0x80001004; C0[12] & 2 == 2; }
 }

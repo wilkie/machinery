@@ -14,7 +14,7 @@ all beneath it.
 """
 import json, os, struct, sys, urllib.request, zlib
 
-API = "https://api.github.com/repos/PeterLemon/N64/contents/CPUTest"
+TREE = "https://api.github.com/repos/PeterLemon/N64/git/trees/master?recursive=1"
 RAW = "https://raw.githubusercontent.com/PeterLemon/N64/master/CPUTest"
 
 def get(url, first=None):
@@ -61,24 +61,18 @@ def rgb(png):
             out += pal[px[0] * 3:px[0] * 3 + 3] if colour == 3 else px[:3]
     return w, h, bytes(out)
 
-def walk(path, out):
-    """Every test under `path`: a cartridge with a picture of its name beside it."""
-    files = json.loads(get(f"{API}/{path}"))
-    files = [f for f in files if f["type"] == "dir" or f["name"].endswith((".N64", ".png"))]
-    names = [f["name"] for f in files]
-    for f in files:
-        if f["type"] == "dir" and f["name"] != "LIB":
-            walk(f"{path}/{f['name']}", out)
-    for rom in [n for n in names if n.endswith(".N64")]:
-        name = rom[:-4]
-        if name + ".png" not in names:
-            print(f"{name}: no picture beside it; left")
+def tests(parts):
+    """Every test under the parts named: a cartridge with a picture of its name beside it. (One
+    request for the whole collection's list of files: the service allows few an hour.)"""
+    tree = json.loads(get(TREE))["tree"]
+    paths = {t["path"] for t in tree if t["type"] == "blob"}
+    for path in sorted(paths):
+        if not path.endswith(".N64") or not any(path.startswith(f"CPUTest/{p}/") for p in parts):
             continue
-        body = get(f"{RAW}/{path}/{rom}", first=0x1000)
-        w, h, dots = rgb(get(f"{RAW}/{path}/{name}.png"))
-        open(os.path.join(out, name + ".body"), "wb").write(body)
-        open(os.path.join(out, name + ".rgb"), "wb").write(struct.pack("<II", w, h) + dots)
-        print(f"{name}: {len(body)} bytes of program, a picture of {w} by {h}")
+        if path[:-4] + ".png" in paths:
+            yield path[len("CPUTest/"):-4]
+        else:
+            print(f"{path}: no picture beside it; left")
 
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
@@ -87,7 +81,14 @@ def main():
     # (The tests' two fonts, by which the harness finds PASS and FAIL on a screen.)
     for font in ["FontGreen8x8.bin", "FontRed8x8.bin"]:
         open(os.path.join(out, font), "wb").write(get(f"{RAW}/CPU/ADD/{font}"))
-    for part in sys.argv[2:] or ["CPU"]:
-        walk(part, out)
+    for test in tests(sys.argv[2:] or ["CPU"]):
+        name = os.path.basename(test)
+        if os.path.exists(os.path.join(out, name + ".body")):
+            continue
+        body = get(f"{RAW}/{test}.N64", first=0x1000)
+        w, h, dots = rgb(get(f"{RAW}/{test}.png"))
+        open(os.path.join(out, name + ".body"), "wb").write(body)
+        open(os.path.join(out, name + ".rgb"), "wb").write(struct.pack("<II", w, h) + dots)
+        print(f"{name}: {len(body)} bytes of program, a picture of {w} by {h}")
 
 main()

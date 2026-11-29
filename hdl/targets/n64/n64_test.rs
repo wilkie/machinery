@@ -171,9 +171,6 @@ fn krom() {
         let left = if name.starts_with("Rotate") || name.starts_with("Cube") { Some("it moves: its picture is of a moment not known") }
             else if name.contains("YUV") { Some("YUV textures are not described") }
             else if name == "InternalPalette" { Some("its picture is of 8-bit dots shown as 16-bit ones, twice as wide: not compared (the oracle is)") }
-            // (An open fault: its menus are drawn and its lists leave memory as the oracle does, but the
-            // picture behind the menus is not there. Not found out.)
-            else if name == "RDPModeInput" { Some("FAILS: the picture behind its menus is not drawn; not found out") }
             else { None };
         if let (Some(why), None) = (left, std::env::var_os("KROM_TRACE")) {
             println!("{name}: left out ({why})");
@@ -212,6 +209,17 @@ fn krom() {
             if lists > 0 { std::fs::write(std::path::Path::new(&d).join(format!("{name}.dptrace")), &out).unwrap(); }
         } else {
             sys.run_until(steps, |_| false).unwrap();
+        }
+        // (One test draws its picture only when its menu is moved: down a line and back up here, each
+        // press held through exactly one of its readings of the controller.)
+        if name == "RDPModeInput" {
+            for buttons in [0x0400u16, 0x0800] {
+                sys.board().si.buttons[0] = buttons;
+                let mut seen = false;
+                sys.run_until(60_000_000, |s| { let a = s.board().si.asked == 1; let done = seen && !a; seen |= a; done }).unwrap();
+                sys.board().si.buttons[0] = 0;
+                sys.run_until(40_000_000, |_| false).unwrap();
+            }
         }
         if let Some(why) = left {
             println!("{name}: left out ({why}); traced");

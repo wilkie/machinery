@@ -537,6 +537,8 @@ component N64Dp {
         fn walk(flip: bool, yl: i32, ym: i32, yh: i32, xl: i32, xm: i32, xh: i32, dxldy: i32, dxmdy: i32, dxhdy: i32) {
             flipped = flip;
             last_over = -1;
+            // (A primitive into an 8-bit picture starts with two of the remembered ninth bits taken back.)
+            if ci_size == 1 { hid_old[0] = hid_old[0] & 0xFD; hid_old[4] = hid_old[4] & 0xFD; }
             // (The eight are taken at the quarter line nearest the major edge's
             // dot, and set back to that dot's left edge.)
             let offset = (dxhdy < 0) == flip;

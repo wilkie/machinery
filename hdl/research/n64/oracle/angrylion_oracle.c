@@ -15,8 +15,9 @@
 // harness's `fuzz` writes these, with more after the registers: the board's
 // random state after the list and 18 numbers a dot leaves behind for the
 // next (the combined colour, the two texels, memory's colour, the level's
-// fraction, the noise) and texture memory's 4 KB, which the rasteriser's
-// are held to as well.) THEIRS gets memory after angrylion made each list. The rasteriser
+// fraction, the noise), texture memory's 4 KB, and memory's ninth bits (two
+// to a 16-bit word, a byte each, with the eight the rasteriser remembers for
+// late ones), which the rasteriser's are held to as well.) THEIRS gets memory after angrylion made each list. The rasteriser
 // keeps its own state (modes, texture memory, the ninth bits) from list
 // to list, as ours does; memory before each list is ours.
 #include <stdarg.h>
@@ -68,10 +69,10 @@ int main(int argc, char **argv) {
     state[0].stride = 1; state[0].offset = 0; state[0].rseed = 3;
     uint32_t regs[4], seed_after = 0;
     int32_t left[18];
-    static uint8_t texture[0x1000];
+    static uint8_t texture[0x1000], ninth[SIZE / 2], ninth_old[8];
     static uint8_t raw[0x1000];
     for (int list = 0; fread(regs, 4, 4, in) == 4; list++) {
-        if (magic[4] == '2' && (fread(&seed_after, 4, 1, in) != 1 || fread(left, 4, 18, in) != 18 || fread(texture, 1, sizeof texture, in) != sizeof texture)) return 1;
+        if (magic[4] == '2' && (fread(&seed_after, 4, 1, in) != 1 || fread(left, 4, 18, in) != 18 || fread(texture, 1, sizeof texture, in) != sizeof texture || fread(ninth_old, 1, 8, in) != 8 || fread(ninth, 1, part / 2, in) != part / 2)) return 1;
         if (fread(raw, 1, sizeof raw, in) != sizeof raw || fread(before, 1, part, in) != part || fread(after, 1, part, in) != part) { fprintf(stderr, "a list cut short\n"); return 1; }
         words(rdram, before, SIZE);
         words(dmem, raw, sizeof raw);
@@ -87,6 +88,10 @@ int main(int argc, char **argv) {
             struct rdp_state *w = &state[0];
             int32_t mine[18] = { w->combined_color.r, w->combined_color.g, w->combined_color.b, w->combined_color.a, w->texel0_color.r, w->texel0_color.g, w->texel0_color.b, w->texel0_color.a,
                 w->texel1_color.r, w->texel1_color.g, w->texel1_color.b, w->texel1_color.a, w->memory_color.r, w->memory_color.g, w->memory_color.b, w->memory_color.a, w->lod_frac, w->noise };
+            for (int k = 0; k < 0x1000; k++) if (w->tmem[k ^ 3] != texture[k]) { printf("; and texture memory parts (at %03x: %02x here, %02x the board's)", k, w->tmem[k ^ 3], texture[k]); break; }
+            // (The board keeps "not yet written" as 0 and the rasteriser as 4: the bit the other way up.)
+            for (uint32_t k = 0; k < part / 2; k++) if ((rdram_hidden[k] ^ 4) != ninth[k]) { printf("; and memory's ninth bits part (word %06x: %x here, %x the board's)", k << 1, rdram_hidden[k] ^ 4, ninth[k]); break; }
+            for (int k = 0; k < 8; k++) if (rdram_hidden_old[k] != ninth_old[k]) { printf("; and the remembered ninth bits part (%d: %x here, %x the board's)", k, rdram_hidden_old[k], ninth_old[k]); break; }
             // (Not the level's fraction: where no level is taken it is left as it fell, and is not used.)
             for (int k = 0; k < 18; k++) if (k != 16 && mine[k] != left[k]) { printf("; and what is left behind parts (number %d: %x here, %x the board's)", k, mine[k], left[k]); break; }
         }

@@ -431,7 +431,7 @@ fn fuzz() {
         let end = (at + list.len() * 8) as u32;
         for v in [at as u32, end, at as u32, 0] { trace.extend(v.to_le_bytes()); }
         let seed_at = trace.len();
-        trace.extend([0u8; 4 * 19 + 0x1000]);
+        trace.extend(vec![0u8; 4 * 19 + 0x1000 + 8 + PART / 2]);
         trace.extend(&b.sp.dmem);
         trace.extend(&b.rdram.cells[..PART]);
         (b.dp.start, b.dp.current, b.dp.end, b.dp.start_valid, b.dp.asked) = (at as u32, at as u32, end, false, true);
@@ -444,6 +444,9 @@ fn fuzz() {
         for (k, v) in left.iter().enumerate() { trace[seed_at + k * 4..seed_at + k * 4 + 4].copy_from_slice(&v.to_le_bytes()); }
         let texture = sys.board().dp.tmem.clone();
         trace[seed_at + 76..seed_at + 76 + 0x1000].copy_from_slice(&texture);
+        let d = &sys.board().dp;
+        let ninth: Vec<u8> = d.hid_old.iter().copied().chain(d.hidden[..PART / 2].iter().copied()).collect();
+        trace[seed_at + 76 + 0x1000..seed_at + 76 + 0x1000 + 8 + PART / 2].copy_from_slice(&ninth);
         text.push_str(&format!("list {case}:{}\n", list.iter().map(|w| format!(" {w:016x}")).collect::<String>()));
         if cut { break; }
     }

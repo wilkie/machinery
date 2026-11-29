@@ -294,24 +294,22 @@ to the eye). The graphics processor's own time a frame is not measured.
      pictures of 8, 16 and 32 bits over one memory, every mode bit,
      tiles, loads, rectangles, triangles with every attribute) are
      held the same way, and there the oracle also checks the random
-     state, what a dot leaves for the next, and texture memory. Of
-     48 seeds, 33 agree through all their lists (10 or 20 each);
-     the other 15 part at some list, most by a few bytes. Three
-     were looked into: all in two-cycle mode, by memory's ninth bits
-     (which the oracle keeps through rejected dots and byte writes
-     in ways not yet described), by coverage times alpha across
-     dots, and by a dot the oracle rejects. Not yet found out.
+     state, what a dot leaves for the next, texture memory, and
+     memory's ninth bits with the eight the rasteriser remembers.
+     Seeds 1 to 300, of twenty lists each, agree throughout.
 
    Two things in the oracle were corrected, both in `research/n64/
    oracle` and said there: an 8-bit fill's byte, and the set-up of
-   its first state. One combination is kept out of the random lists
-   (a palette on a 4-bit YUV tile, unfiltered), where the oracle
-   takes entry 0 for every texel by what reads as a slip.
+   its first state. One choice is made in it: its full span loops
+   are always used (its shortened ones, for a combiner that uses no
+   texel or one, part from them across a line's end). One
+   combination is kept out of the random lists (a palette on a
+   4-bit YUV tile, unfiltered), where the oracle takes entry 0 for
+   every texel by what reads as a slip.
 
-   One test fails and is marked so in the harness (`RDPModeInput`):
-   its menus are drawn and its lists leave memory as the oracle
-   does, but the picture it shows behind them is not there. Not
-   found out; it may not be the display processor's fault at all.
+   `RDPModeInput` draws the picture behind its menus only when a
+   menu is moved: the harness presses down and up, each through one
+   reading of the controller, and its shapes are the collection's.
 
    What the oracle cannot say: whether angrylion is the console's
    in a corner no one compared (it is the best there is, not the

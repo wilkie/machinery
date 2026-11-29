@@ -892,6 +892,13 @@ component N64Dp {
                     fetch(tn, s1, t0, s1 + cs.step); keep(1);
                     fetch(tn, cs.c, t1, cs.c); keep(2);
                     fetch(tn, s1, t1, s1 + cs.step); keep(3);
+                    if yuv && tf(tn, 51, 2) < 2 && upper != upper_rg {
+                        // (The narrow YUV sizes with no palette do the same.)
+                        for c in 2..4 {
+                            let a: i32 = quad[c as u32]; quad[c as u32] = quad[12 + (c as u32)]; quad[12 + (c as u32)] = a;
+                            let b: i32 = quad[4 + (c as u32)]; quad[4 + (c as u32)] = quad[8 + (c as u32)]; quad[8 + (c as u32)] = b;
+                        }
+                    }
                 }
                 for c in 0..4 {
                     let a: i32 = quad[c as u32];

@@ -1100,7 +1100,7 @@ component N64Dp {
             let rgb = ((modes >> 38) & 3) as u8;
             let alpha = ((modes >> 36) & 3) as u8;
             let uses_noise = alpha == 2 || (((combine >> 37) & 15) == 7) || (cycle_type() == 1 && ((combine >> 52) & 15) == 7);
-            if !uses_noise && rgb == 3 && alpha == 3 { return; }
+            if !uses_noise && rgb == 3 && alpha == 3 { cdith = 7; adith = 0; return; }
             if uses_noise { noise = ((random() & 7) << 6) | 0x20; }
             let magic: [u8; 16] = [0, 6, 1, 7, 4, 2, 5, 3, 3, 5, 2, 4, 7, 1, 6, 0];
             let bayer: [u8; 16] = [0, 4, 1, 5, 4, 0, 5, 1, 3, 7, 2, 6, 7, 3, 6, 2];

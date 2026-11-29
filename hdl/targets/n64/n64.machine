@@ -645,10 +645,14 @@ component N64Dp {
                 let j: u32 = (y & 0x3FF) as u32;
                 if span_valid[j] == 1 {
                     if (mode(6) || mode(4)) && span_right[j] >= span_left[j] { crashed = true; return; }
-                    let mut x: u32 = span_left[j] as u32;
-                    while x <= (span_right[j] as u32) {
+                    // (From the minor edge towards the major one, as every mode goes:
+                    // the order tells in an 8-bit picture's ninth bits.)
+                    let mut n: i32 = (span_right[j] as i32) - (span_left[j] as i32);
+                    let mut x: u32 = if flipped { span_left[j] as u32 } else { span_right[j] as u32 };
+                    while n >= 0 {
                         fill_dot(ci_width * j + x);
-                        x = x + 1;
+                        x = if flipped { x + 1 } else { x - 1 };
+                        n = n - 1;
                     }
                     if mode(5) && !mode(2) && span_right[j] >= span_left[j] { crashed = true; return; }
                 }
